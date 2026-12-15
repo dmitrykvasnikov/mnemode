@@ -6,7 +6,7 @@ The first offline workflow is verified. The CLI can create a format-v1 library, 
 
 ## Continue the project
 
-Open this directory as the project root and use the [Task 08 restart prompt](sessions/08.md#pasteable-restart-prompt). [Task 09](tasks/09.md) follows once Task 08 is committed and merged into local `master`. Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
+The shared Markdown reader exposes [structure and exact source ranges](docs/BUILD.md#read-markdown-structure-and-edit-by-source-range). Open this directory as the project root and use the [Task 09 restart prompt](sessions/09.md#pasteable-restart-prompt). [Task 10](tasks/10.md) follows once Task 09 is committed and merged into local `master`. Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
 
 ## Where to look
 

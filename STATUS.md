@@ -1,8 +1,8 @@
 # Session ledger
 
-Tasks **00–08** are complete. Task 08 is verified on `task/08` and awaits owner approval to commit and merge into local `master`. The [handoff](sessions/08.md) records grouped crash recovery, checked undo, revision restore and retention. Continue with **09** after the merge using the [restart prompt](sessions/08.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
+Tasks **00–09** are complete. Task 09 is verified on `task/09` and awaits owner approval to commit and merge into local `master`. The [handoff](sessions/09.md) records the shared Markdown projection, source-map tests and remaining limits. Continue with **10** after the merge using the [restart prompt](sessions/09.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
 
-The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 07 at `45f9818`.
+The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 08 at `d67a876`.
 
 Suggested states include **ready**, **queued**, **in progress**, **awaiting owner**, **partial**, **blocked**, **done** and **deferred**. When finishing a session, update its status and link the evidence in the last column. For a verified, completed task, append `[done]` to its file heading. Check the actual files if the ledger is stale.
 
@@ -17,7 +17,7 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [06 · First terminal editor loop](tasks/06.md) | Skeleton | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/06.md) |
 | [07 · Concurrent writes and draft recovery](tasks/07.md) | Preview | GPT-6.3 Astra | Extra high | done | [Verification and handoff](sessions/07.md) · [Recovery procedure](docs/BUILD.md#recover-an-interrupted-edit) |
 | [08 · Reversible multi-file edits and revisions](tasks/08.md) | Preview | GPT-6.3 Astra | Extra high | done | [Verification and handoff](sessions/08.md) · [Revision commands](docs/BUILD.md#inspect-and-restore-revisions) |
-| [09 · Markdown structure and exact ranges](tasks/09.md) | Preview | GPT-6.2 Sol | Extra high | queued | [Restart prompt](sessions/08.md#pasteable-restart-prompt) |
+| [09 · Markdown structure and exact ranges](tasks/09.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/09.md) · [Source positions](docs/BUILD.md#read-markdown-structure-and-edit-by-source-range) |
 | [10 · Rebuildable index and external changes](tasks/10.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
 | [11 · Libraries, virtual folders and overviews](tasks/11.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
 | [12 · Properties, tag filters and aliases](tasks/12.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |

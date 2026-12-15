@@ -1,3 +1,4 @@
+use mnemode::markdown::{DiagnosticKind, SourceEdit, SourceMap};
 use mnemode::{Error, Library, NoteEdit};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,74 @@ fn copy_tree(from: &Path, to: &Path) {
             fs::copy(entry.path(), target).unwrap();
         }
     }
+}
+
+#[test]
+fn markdown_uses_saved_snapshot_offsets_and_keeps_unsupported_source() {
+    let fixture = Fixture::golden();
+    let source = String::from_utf8(fixture.bytes(MONAD)).unwrap();
+    let source = source
+        .replace(
+            "    Первая строка\n",
+            "    Первая строка\n    ## TODO В метаданных\n    [[yaml]]\n",
+        )
+        .replace("## Monad laws", "## TODO Законы")
+        .replace('\n', "\r\n");
+    let source = format!("\u{feff}{source}\r\n:::unknown\r\n<br>\r\n:::");
+    fs::write(fixture.0.join(MONAD), &source).unwrap();
+    let library = Library::open(&fixture.0).unwrap();
+    let note = library.read_note("a7f3k9m2").unwrap();
+    assert_eq!(note.source(), source);
+    assert_eq!(&source[note.body_range()], note.body());
+    let markdown = note.markdown();
+    assert!(std::ptr::eq(markdown, note.markdown()));
+    assert_eq!(markdown.headings.len(), 1);
+    assert_eq!(markdown.tasks.len(), 1);
+    assert!(markdown.native_links.is_empty());
+    assert!(
+        markdown
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == DiagnosticKind::UnsupportedDirective)
+    );
+    let group = library
+        .edit_notes(&[(
+            &note,
+            NoteEdit {
+                body: Some(note.body()),
+                title: None,
+            },
+        )])
+        .unwrap();
+    assert!(group.operation.is_none());
+    assert_eq!(fixture.bytes(MONAD), source.as_bytes());
+    let map = SourceMap::new(note.source());
+    let new_source = map
+        .apply(&[SourceEdit {
+            span: markdown.tasks[0].marker.clone(),
+            expected: "TODO",
+            replacement: "DONE",
+        }])
+        .unwrap();
+    let saved = library
+        .edit_note(
+            &note,
+            NoteEdit {
+                body: Some(&new_source[note.body_range().start..]),
+                title: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        saved.body(),
+        note.body().replacen("TODO Законы", "DONE Законы", 1)
+    );
+    assert!(saved.markdown().tasks[0].completed);
+    assert!(!note.markdown().tasks[0].completed);
+    assert_eq!(
+        library.read_note(note.id()).unwrap().source(),
+        saved.source()
+    );
 }
 
 #[test]

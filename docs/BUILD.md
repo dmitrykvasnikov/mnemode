@@ -189,3 +189,16 @@ cargo test --frozen --test library
 cargo test --frozen --test cli
 cargo clippy --frozen --all-targets -- -D warnings
 ```
+
+## Read Markdown structure and edit by source range
+
+Use `Note::markdown()` with `Note::source()` to read the shared projection of a saved snapshot, or `Markdown::parse(body)` with the original body for an unsaved buffer. The snapshot caches its projection on first access. It skips format-v1 front matter and reports all ranges in the entire file. A standalone parse starts at byte zero of its input. `Note::body_range()` locates the saved body within the complete source.
+
+- A span is a zero-based, half-open UTF-8 byte range. Slice the same source used to obtain it. Heading markers, anchors, task state and link labels have their own ranges. Code and HTML remain literal. Parsed text and decoded labels may differ from the raw slice.
+- `SourceMap` converts UTF-8 byte offsets to zero-based physical lines and Unicode scalar columns. Tabs and combining marks each occupy one scalar column. An initial BOM occupies one scalar column in the full-file coordinates. LF, CRLF and lone CR each end one line. The final line may be empty. Offsets inside a multibyte character or between CR and LF are invalid. Editor grapheme and terminal-cell coordinates require their own mapping.
+- Section spans start at the physical heading line and end just before the next document-level heading of equal or shallower depth, or at EOF. Duplicate heading titles keep separate source positions. Headings inside containers appear in the parse with their markers and text. Their enclosing Markdown supplies context, so their section ranges are absent.
+- Nodes provide the CommonMark structure. Native links and highlights supply additional inline ranges. Use the native link projection for plain labels and retain the original slice for malformed tokens. Discovery stays within a single line of Markdown text. Inline code, HTML tags and ordinary Markdown links or images bound that text. A table pipe divides cells unless escaped. An escaped pipe can appear in the label of a colon link inside a table.
+- Diagnostics identify literal HTML, unsupported callout markers and directive lines, malformed native links, invalid or duplicate anchors and duplicate footnote definitions. HTML block contents and inline tags retain their source ranges. Ordinary Markdown between inline tags follows CommonMark. Math stays ordinary text. Other unknown dialect extensions also retain their source bytes.
+- `SourceMap::apply` checks boundaries, expected text and overlap before applying replacements. Empty and identical edits return the original source. After preparing a body edit, submit it with the original `Note` to `Library::edit_note` so the library still checks the entire saved snapshot for conflicts.
+
+Run the structure and source-map fixture with `cargo test --frozen --test markdown`. The library test `markdown_uses_saved_snapshot_offsets_and_keeps_unsupported_source` checks the same API on a disposable format-v1 note with BOM and CRLF.

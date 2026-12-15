@@ -4,7 +4,11 @@ pub use revisions::{Revision, RevisionEntry, RevisionPreview};
 use crate::{
     Error,
     domain::{allocate_short_id, digest, name_key, random_hex_id, slug, valid_short_id},
-    format::{companion::Companion, note::Document},
+    format::{
+        companion::Companion,
+        markdown::{Markdown, Span},
+        note::Document,
+    },
     store::{
         Directory,
         history::{Version, note_path},
@@ -17,6 +21,7 @@ use std::{
     fs::File,
     num::NonZeroUsize,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -39,6 +44,7 @@ pub struct Note {
     path: PathBuf,
     doc: Document,
     digest: [u8; 32],
+    markdown: OnceLock<Markdown>,
 }
 
 impl fmt::Debug for Note {
@@ -97,6 +103,14 @@ impl Note {
     }
     pub fn source(&self) -> &str {
         &self.doc.source
+    }
+    pub fn body_range(&self) -> Span {
+        self.doc.body_range()
+    }
+    /// Shared, lazily parsed Markdown with ranges into this snapshot's complete source.
+    pub fn markdown(&self) -> &Markdown {
+        self.markdown
+            .get_or_init(|| Markdown::parse_body(self.body(), self.body_range().start))
     }
     pub fn relative_path(&self) -> &Path {
         &self.path
@@ -396,6 +410,7 @@ impl Library {
             path: entry.path,
             digest: digest(entry.doc.source.as_bytes()),
             doc: entry.doc,
+            markdown: OnceLock::new(),
         }
     }
 
