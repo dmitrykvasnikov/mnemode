@@ -55,6 +55,10 @@ pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+pub(crate) fn checksum(bytes: &[u8]) -> String {
+    digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub(crate) fn name_key(name: &str) -> Result<String, &'static str> {
     if name.contains(['\n', '\r', '\u{0085}', '\u{2028}', '\u{2029}', '\0']) {
         return Err("names must occupy one line and contain no NUL");

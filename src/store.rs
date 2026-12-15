@@ -1,7 +1,6 @@
-use crate::{
-    Error,
-    domain::{digest, random_hex_id},
-};
+mod transaction;
+
+use crate::{Error, domain::digest};
 use rustix::fs::{self, AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags};
 use std::{
     ffi::{OsStr, OsString},
@@ -68,6 +67,26 @@ impl Directory {
         self.child(name)
     }
 
+    pub fn private_child(&self, name: &str) -> Result<Self, Error> {
+        let dir = self.ensure_child(name)?;
+        let meta = dir
+            .file
+            .metadata()
+            .map_err(|source| io_error("check permissions", &dir.path, source))?;
+        if meta.mode() & 0o077 != 0 {
+            return Err(Error::invalid(
+                Some(&dir.path),
+                "private directory requires mode 0700",
+            ));
+        }
+        Ok(dir)
+    }
+
+    pub fn swap(&self, left: &OsStr, right: &OsStr) -> Result<(), Error> {
+        fs::renameat_with(&self.file, left, &self.file, right, RenameFlags::EXCHANGE)
+            .map_err(|source| io_error("exchange", &self.path.join(right), source))
+    }
+
     pub fn identity(&self) -> Result<(u64, u64), Error> {
         let meta = self
             .file
@@ -102,19 +121,7 @@ impl Directory {
     }
 
     pub fn lock(&self, write: bool) -> Result<File, Error> {
-        let state = match self.optional_child(".mnemode")? {
-            Some(dir) => dir,
-            None => match self.mkdir(".mnemode") {
-                Ok(dir) => {
-                    self.sync()?;
-                    dir
-                }
-                Err(error) if error.is_io(io::ErrorKind::AlreadyExists) => {
-                    self.child(".mnemode")?
-                }
-                Err(error) => return Err(error),
-            },
-        };
+        let state = self.ensure_child(".mnemode")?;
         let (file, _) = state.open_regular("lock".as_ref(), OFlags::CREATE | OFlags::RDWR)?;
         let result = if write {
             file.lock()
@@ -126,14 +133,6 @@ impl Directory {
             file.sync_all()
                 .map_err(|source| io_error("sync lock file", &state.path.join("lock"), source))?;
             state.sync()?;
-        }
-        if let Some(transactions) = state.optional_child("transactions")?
-            && !transactions.entries()?.is_empty()
-        {
-            return Err(Error::conflict(format!(
-                "pending transaction in {}; recovery is required",
-                transactions.path.display()
-            )));
         }
         Ok(file)
     }
@@ -150,7 +149,11 @@ impl Directory {
         Ok((bytes, meta))
     }
 
-    fn open_regular(&self, name: &OsStr, flags: OFlags) -> Result<(File, Metadata), Error> {
+    pub(crate) fn open_regular(
+        &self,
+        name: &OsStr,
+        flags: OFlags,
+    ) -> Result<(File, Metadata), Error> {
         let path = self.path.join(name);
         let file = fs::openat(
             &self.file,
@@ -196,45 +199,6 @@ impl Directory {
             .map_err(|source| io_error("publish to absent path", &self.path.join(to), source))
     }
 
-    pub fn publish_new(&self, name: &OsStr, note_id: &str, bytes: &[u8]) -> Result<(), Error> {
-        let staged = format!(".mn-{}-{note_id}.new", random_hex_id()?);
-        self.write_new(staged.as_ref(), bytes, None)?;
-        self.sync()?;
-        if let Err(error) = self.rename_absent(staged.as_ref(), name) {
-            self.remove_stage(staged.as_ref())?;
-            return Err(error);
-        }
-        self.sync()
-    }
-
-    pub fn replace(
-        &self,
-        name: &OsStr,
-        note_id: &str,
-        base: &[u8; 32],
-        bytes: &[u8],
-    ) -> Result<(), Error> {
-        let (current, meta) = self.read_with_meta(name)?;
-        if &digest(&current) != base {
-            return Err(Error::conflict(format!(
-                "{} changed before save",
-                self.path.join(name).display()
-            )));
-        }
-        let stem = format!(".mn-{}-{note_id}", random_hex_id()?);
-        let staged = format!("{stem}.new");
-        let retained = format!("{stem}.old");
-        self.write_new(staged.as_ref(), bytes, Some(meta.permissions()))?;
-        self.sync()?;
-        self.exchange(
-            name,
-            staged.as_ref(),
-            retained.as_ref(),
-            base,
-            &digest(bytes),
-        )
-    }
-
     fn exchange(
         &self,
         name: &OsStr,
@@ -257,6 +221,8 @@ impl Directory {
             ));
         }
         self.sync()?;
+        #[cfg(test)]
+        crash_tests::barrier("exchanged");
         for (file, expected) in [(staged, base), (name, proposed)] {
             if !matches!(self.read(file), Ok(bytes) if digest(&bytes) == *expected) {
                 return Err(Error::conflict(format!(
@@ -270,11 +236,28 @@ impl Directory {
         self.sync()
     }
 
-    fn remove_stage(&self, name: &OsStr) -> Result<(), Error> {
-        fs::unlinkat(&self.file, name, AtFlags::empty()).map_err(|source| {
-            io_error("remove unpublished stage", &self.path.join(name), source)
-        })?;
-        self.sync()
+    pub fn ensure_child(&self, name: &str) -> Result<Self, Error> {
+        if let Some(child) = self.optional_child(name)? {
+            return Ok(child);
+        }
+        match self.mkdir(name) {
+            Ok(dir) => {
+                self.sync()?;
+                Ok(dir)
+            }
+            Err(error) if error.is_io(io::ErrorKind::AlreadyExists) => self.child(name),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn remove(&self, name: &str, directory: bool) -> Result<(), Error> {
+        let flags = if directory {
+            AtFlags::REMOVEDIR
+        } else {
+            AtFlags::empty()
+        };
+        fs::unlinkat(&self.file, name, flags)
+            .map_err(|source| io_error("remove retired entry", &self.path.join(name), source))
     }
 
     pub fn sync(&self) -> Result<(), Error> {
@@ -288,7 +271,7 @@ fn directory_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
-fn io_error(action: &'static str, path: &Path, source: impl Into<io::Error>) -> Error {
+pub(crate) fn io_error(action: &'static str, path: &Path, source: impl Into<io::Error>) -> Error {
     Error::Io {
         action,
         path: path.into(),
@@ -299,6 +282,7 @@ fn io_error(action: &'static str, path: &Path, source: impl Into<io::Error>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::random_hex_id;
 
     #[test]
     fn exchange_retains_a_write_that_arrived_after_the_base_check() {
@@ -337,3 +321,6 @@ mod tests {
         assert!(!sandbox.exists(retained).unwrap());
     }
 }
+
+#[cfg(test)]
+mod crash_tests;

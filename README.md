@@ -2,11 +2,11 @@
 
 A terminal-first Markdown knowledge system. Capture a thought, give it structure over time and find it again without depending on a server.
 
-The first offline workflow is verified. The CLI can create a format-v1 library, capture text to Inbox and retrieve its Markdown. Open that Inbox in the terminal editor to find, edit and save text. See the [build and smoke test guide](docs/BUILD.md), [architecture](decisions/ARCHITECTURE.md), [durable format](decisions/FORMAT.md) and [golden examples](examples/format-v1/README.md).
+The first offline workflow is verified. The CLI can create a format-v1 library, capture text to Inbox and retrieve its Markdown. The terminal editor autosaves Inbox after two idle seconds. It can [recover a draft or compare competing edits](docs/BUILD.md#recover-an-interrupted-edit). See the [build and smoke test guide](docs/BUILD.md), [architecture](decisions/ARCHITECTURE.md), [durable format](decisions/FORMAT.md) and [golden examples](examples/format-v1/README.md).
 
 ## Continue the project
 
-Open this directory as the project root and use the [Task 06 restart prompt](sessions/06.md#pasteable-restart-prompt). [Task 07](tasks/07.md) follows once Task 06 is committed and merged into local `master`. Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
+Open this directory as the project root and use the [Task 07 restart prompt](sessions/07.md#pasteable-restart-prompt). [Task 08](tasks/08.md) follows once Task 07 is committed and merged into local `master`. Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
 
 ## Where to look
 

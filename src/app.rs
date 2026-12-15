@@ -9,7 +9,6 @@ use std::{
     ffi::OsStr,
     fmt,
     fs::File,
-    io,
     path::{Path, PathBuf},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -51,6 +50,18 @@ pub struct NoteEdit<'a> {
 }
 
 impl Note {
+    pub(crate) fn library_path(&self) -> &Path {
+        &self.scope.path
+    }
+
+    pub(crate) fn library_id(&self) -> &str {
+        &self.scope.id
+    }
+
+    pub(crate) fn draft_source(&self, body: &str) -> String {
+        self.doc.draft_source(body)
+    }
+
     pub fn id(&self) -> &str {
         &self.doc.id
     }
@@ -216,6 +227,9 @@ impl Library {
                 format!("-{sequence}")
             };
             let name = format!("{slug}{suffix}--{id}.md");
+            if notes.exists(name.as_ref())? {
+                continue;
+            }
             let path = Path::new("notes").join(&name);
             let doc = Document::parse(&root.path.join(&path), bytes.clone())?;
             if doc.id != id || doc.folder != folder || doc.title != title || doc.body() != body {
@@ -224,15 +238,23 @@ impl Library {
                     "new note failed round-trip validation",
                 ));
             }
-            match notes.publish_new(name.as_ref(), &id, &bytes) {
-                Ok(()) => return Ok(self.snapshot(Entry { path, doc })),
-                Err(error) if error.is_io(io::ErrorKind::AlreadyExists) => (),
-                Err(error) => return Err(error),
-            }
+            // Only retry a pre-existing filename. Once preparation starts
+            // any failure may have left a journal that must be checked first.
+            root.publish(self.id(), &path, None, &bytes)?;
+            return Ok(self.snapshot(Entry { path, doc }));
         }
         Err(Error::conflict(
             "could not find an unused filename for the note",
         ))
+    }
+
+    /// Keep a competing body as a separate note, leaving the original untouched.
+    pub fn copy_draft(&self, base: &Note, body: &str) -> Result<Note, Error> {
+        if base.scope != self.scope {
+            return Err(Error::conflict("draft belongs to another local library"));
+        }
+        let title = format!("Draft of {} ({})", base.title(), now()?);
+        self.create_note(&title, Some(base.folder()), body)
     }
 
     /// Apply a title or body edit only while the snapshot's raw digest matches disk.
@@ -278,16 +300,7 @@ impl Library {
         expected: &[u8; 32],
         revised: Document,
     ) -> Result<Note, Error> {
-        let mut dir = root;
-        for component in path
-            .parent()
-            .expect("inventory paths are below notes")
-            .components()
-        {
-            dir = dir.child(component.as_os_str())?;
-        }
-        let filename = path.file_name().expect("inventory path is a file");
-        dir.replace(filename, &revised.id, expected, revised.source.as_bytes())?;
+        root.publish(self.id(), &path, Some(expected), revised.source.as_bytes())?;
         Ok(self.snapshot(Entry { path, doc: revised }))
     }
 
@@ -307,12 +320,22 @@ impl Library {
                 "library directory has changed since it was opened",
             ));
         }
-        let guard = root.lock(write)?;
+        let mut guard = root.lock(write)?;
+        // Do not upgrade a shared lock in place. Another reader may also
+        // have seen pending work. Recheck under exclusive access.
+        let recover = write || root.has_pending()?;
+        if recover && !write {
+            drop(guard);
+            guard = root.lock(true)?;
+        }
         let companion = read_companion(&root)?;
         if companion.id != self.scope.id {
             return Err(Error::conflict(
                 "library identity has changed since it was opened",
             ));
+        }
+        if recover {
+            root.recover(&companion.id)?;
         }
         let inventory = Inventory::load(&root, &companion, write)?;
         Ok((root, guard, companion, inventory))

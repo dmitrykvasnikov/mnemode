@@ -153,7 +153,7 @@ impl Companion {
 }
 
 // serde_json::Value alone would discard earlier values for duplicate member names.
-struct CheckedJson(Value);
+pub(crate) struct CheckedJson(pub Value);
 
 impl<'de> Deserialize<'de> for CheckedJson {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

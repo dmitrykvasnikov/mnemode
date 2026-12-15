@@ -248,3 +248,56 @@ fn misuse_exits_two_with_a_plain_diagnostic() {
         assert!(diagnostic.contains(expected), "{diagnostic}");
     }
 }
+
+#[test]
+fn pending_capture_requires_known_versions_before_cli_can_resume() {
+    use sha2::{Digest, Sha256};
+    let sandbox = Sandbox::new();
+    success(sandbox.invoke(&["--library", "lib", "library", "create"], None));
+    let root = sandbox.0.join("lib");
+    let library = mnemode::Library::open(&root).unwrap();
+    let inbox = library.inbox().unwrap();
+    let op = "0123456789abcdef0123456789abcdef";
+    let journal = root.join(".mnemode/transactions").join(op);
+    let objects = journal.join("objects");
+    fs::create_dir_all(&objects).unwrap();
+    let proposed = format!("{}Мой черновик", inbox.source());
+    let before = Sha256::digest(inbox.source())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let after = Sha256::digest(&proposed)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    fs::write(objects.join(&before), inbox.source()).unwrap();
+    fs::write(objects.join(&after), &proposed).unwrap();
+    let plan = serde_json::json!({
+        "format": 1, "library_id": library.id(), "operation": op,
+        "changes": [{"path": inbox.relative_path(), "before": before, "after": after}]
+    });
+    fs::write(journal.join("prepared.json"), plan.to_string()).unwrap();
+    let stage = root.join(format!("notes/.mn-{op}-0.new"));
+    fs::write(&stage, &proposed).unwrap();
+    let live = root.join(inbox.relative_path());
+    fs::write(&live, format!("{}Внешняя правка", inbox.source())).unwrap();
+    let evidence = library_bytes(&root);
+    let failed = sandbox.invoke(&["--library", "lib", "capture", "Ещё"], None);
+    assert_eq!(failed.status.code(), Some(4));
+    assert!(failed.stdout.is_empty());
+    assert!(!failed.stderr.is_empty());
+    assert_eq!(library_bytes(&root), evidence);
+
+    // After the owner sets aside the third version and restores the verified base.
+    fs::write(&live, inbox.source()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            success(sandbox.invoke(&["--library", "lib", "show"], None)),
+            ""
+        );
+        assert_eq!(
+            fs::read_to_string(stage.with_extension("old")).unwrap(),
+            proposed
+        );
+    }
+}

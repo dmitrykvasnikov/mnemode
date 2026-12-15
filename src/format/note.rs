@@ -182,6 +182,16 @@ impl Document {
         &self.source[self.body_start..]
     }
 
+    // A checkpoint is a private source image, without a new save timestamp.
+    pub fn draft_source(&self, body: &str) -> String {
+        let mut source = self.source[..self.body_start].to_owned();
+        if !body.is_empty() {
+            source.push_str(self.separator);
+        }
+        source.push_str(body);
+        source
+    }
+
     pub fn edit(
         &self,
         path: &Path,

@@ -91,7 +91,8 @@ def editor(args):
         with subprocess.Popen(
             args, stdin=slave, stdout=slave, stderr=slave,
             preexec_fn=claim_terminal,
-            env={"TERM": "xterm-256color", "LANG": "C.UTF-8"},
+            env={"TERM": "xterm-256color", "LANG": "C.UTF-8",
+                 "XDG_STATE_HOME": str(Path(args[-1]).parent / "state")},
         ) as process:
             try:
                 yield Terminal(process, master, slave, modes)
@@ -154,9 +155,9 @@ def reject_stale_save(args):
         cli(args, "capture", "Другое изменение")
         disk = cli(args, "show")
         term.send(SAVE)
-        term.expect(b"failed.")
+        term.expect(b"Conflict")
         assert cli(args, "show") == disk
-        term.send(QUIT)
+        term.send(b"\x04")  # Ctrl+D
         term.expect(b"Unsaved")
         term.send(b"d")
         term.finish()

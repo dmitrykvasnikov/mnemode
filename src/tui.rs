@@ -1,6 +1,9 @@
-use std::{io, time::Duration};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
-use mnemode::{Library, Note, NoteEdit};
+use mnemode::{DraftSession, Error, Library, Note, NoteEdit};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
@@ -27,10 +30,15 @@ pub(crate) fn run(library: Library, inbox: Note) -> io::Result<()> {
     let result = (|| {
         let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         loop {
+            editor.tick();
             let area = terminal.draw(|frame| editor.render(frame))?.area;
             let size = Size::new(area.width, area.height);
             loop {
-                if event::poll(Duration::from_millis(150))? {
+                let deadline = editor
+                    .save_at
+                    .map_or(editor.next_check, |at| at.min(editor.next_check));
+                let wait = deadline.saturating_duration_since(Instant::now());
+                if event::poll(wait.min(Duration::from_millis(150)))? {
                     if editor.handle(event::read()?) {
                         return Ok(());
                     }
@@ -38,7 +46,7 @@ pub(crate) fn run(library: Library, inbox: Note) -> io::Result<()> {
                 }
                 // Some terminal sessions update their size without waking the
                 // event reader. Redraw if the dimensions have changed.
-                if terminal.size()? != size {
+                if terminal.size()? != size || deadline <= Instant::now() {
                     break;
                 }
             }
@@ -93,26 +101,61 @@ enum Mode {
     ConfirmDiscard,
 }
 
+const IDLE: Duration = Duration::from_secs(2);
+const CHECK_INTERVAL: Duration = Duration::from_millis(400);
+
+struct Review {
+    disk: TextArea<'static>,
+    show_disk: bool,
+    can_resume: bool,
+}
+
 struct Editor {
     library: Library,
     base: Note,
     text: TextArea<'static>,
     mode: Mode,
     message: String,
+    drafts: Option<DraftSession>,
+    warning: Option<String>,
+    review: Option<Review>,
+    save_at: Option<Instant>,
+    next_check: Instant,
+}
+
+fn textarea(body: &str) -> TextArea<'static> {
+    // Splitting explicitly keeps the final empty line and existing CRLF bytes.
+    let mut text = TextArea::new(body.split('\n').map(str::to_owned).collect());
+    text.set_cursor_line_style(Style::default());
+    text.set_hard_tab_indent(true);
+    text
 }
 
 impl Editor {
     fn new(library: Library, base: Note) -> Self {
-        // Splitting explicitly keeps the final empty line and existing CRLF bytes.
-        let mut text = TextArea::new(base.body().split('\n').map(str::to_owned).collect());
-        text.set_cursor_line_style(Style::default());
-        text.set_hard_tab_indent(true);
+        let (drafts, recovered, warning) = match DraftSession::open(&base) {
+            Ok((session, body)) => (Some(session), body, None),
+            Err(error) => (None, None, Some(error.to_string())),
+        };
+        let text = textarea(recovered.as_deref().unwrap_or_else(|| base.body()));
+        let review = recovered.map(|_| Review {
+            disk: textarea(base.body()),
+            show_disk: false,
+            can_resume: drafts
+                .as_ref()
+                .is_some_and(|session| session.matches_base(&base)),
+        });
         Self {
             library,
             base,
             text,
+            drafts,
+            review,
+            warning,
             mode: Mode::Edit,
             message: String::new(),
+            save_at: None,
+            next_check: Instant::now() + CHECK_INTERVAL,
         }
     }
 
@@ -123,10 +166,85 @@ impl Editor {
             .ne(self.text.lines().iter().map(String::as_str))
     }
 
-    fn save(&mut self) {
+    fn changed(&mut self) {
+        self.message.clear();
+        let dirty = self.dirty();
+        self.save_at = dirty.then(|| Instant::now() + IDLE);
+        if let Some(session) = &mut self.drafts {
+            let result = if dirty {
+                session.checkpoint(&self.base, &self.text.lines().join("\n"))
+            } else {
+                session.clear()
+            };
+            self.warning = result.err().map(|e| e.to_string());
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        if self.review.is_some() || matches!(self.mode, Mode::ConfirmDiscard) {
+            self.next_check = now + CHECK_INTERVAL;
+            return;
+        }
+        if self.save_at.is_some_and(|deadline| deadline <= now) {
+            self.save();
+        } else if now >= self.next_check {
+            self.refresh();
+        } else {
+            return;
+        }
+        self.next_check = now + CHECK_INTERVAL;
+    }
+
+    fn refresh(&mut self) {
+        match self.library.read_note(self.base.id()) {
+            Ok(note) if self.base.digest() != note.digest() => {
+                if self.dirty() {
+                    self.review = Some(Review {
+                        disk: textarea(note.body()),
+                        show_disk: false,
+                        can_resume: false,
+                    });
+                    self.mode = Mode::Edit;
+                    self.save_at = None;
+                    self.message.clear();
+                } else {
+                    self.text = textarea(note.body());
+                    self.base = note;
+                    self.message = "Reloaded disk changes".into();
+                }
+            }
+            Err(error) => self.message = format!("Read failed. {error}"),
+            _ => {}
+        }
+    }
+
+    fn clear_draft(&mut self) -> bool {
+        if let Some(session) = &mut self.drafts {
+            self.warning = session.clear().err().map(|e| e.to_string());
+            return self.warning.is_none();
+        }
+        true
+    }
+
+    fn keep_draft(&mut self) -> bool {
+        if let Some(session) = &self.drafts
+            && self.warning.is_none()
+        {
+            self.warning = session
+                .verify_checkpoint()
+                .err()
+                .map(|error| error.to_string());
+            return self.warning.is_none();
+        }
+        false
+    }
+
+    fn save(&mut self) -> bool {
+        self.save_at = None;
         if !self.dirty() {
             self.message = "No changes to save".into();
-            return;
+            return true;
         }
         let body = self.text.lines().join("\n");
         match self.library.edit_note(
@@ -139,14 +257,75 @@ impl Editor {
             Ok(note) => {
                 self.base = note;
                 self.message = "Saved".into();
+                self.clear_draft()
             }
-            Err(error) => self.message = format!("Save failed. {error}"),
+            Err(error) => {
+                self.message = format!("Save failed. {error}");
+                if matches!(error, Error::Conflict { .. }) {
+                    self.refresh();
+                }
+                false
+            }
         }
+    }
+
+    fn review_key(&mut self, key: KeyEvent) -> bool {
+        let review = self.review.as_mut().expect("in review");
+        match (key.code, key.modifiers) {
+            (KeyCode::Tab, _) => review.show_disk = !review.show_disk,
+            (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
+                if self.warning.is_some() {
+                    self.mode = Mode::ConfirmDiscard;
+                } else {
+                    return self.keep_draft();
+                }
+            }
+            (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.mode = Mode::ConfirmDiscard,
+            (KeyCode::Char('r'), KeyModifiers::NONE) if review.can_resume => {
+                self.review = None;
+                self.message = "Resumed. Ctrl+S to save".into();
+                self.refresh();
+            }
+            (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
+                let body = self.text.lines().join("\n");
+                match self.library.copy_draft(&self.base, &body) {
+                    Ok(copy) => {
+                        self.clear_draft();
+                        self.review = None;
+                        self.text = textarea(self.base.body());
+                        self.refresh();
+                        self.message = format!("Copied draft to {}", copy.id());
+                    }
+                    Err(error) => self.message = format!("Copy failed. {error}"),
+                }
+            }
+            (
+                KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Home
+                | KeyCode::End,
+                KeyModifiers::NONE,
+            ) => {
+                let view = if review.show_disk {
+                    &mut review.disk
+                } else {
+                    &mut self.text
+                };
+                view.input(key);
+            }
+            _ => {}
+        }
+        false
     }
 
     fn handle(&mut self, event: Event) -> bool {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => match &mut self.mode {
+                Mode::Edit if self.review.is_some() => return self.review_key(key),
                 Mode::Edit => return self.edit_key(key),
                 Mode::Find(query) => match (key.code, key.modifiers) {
                     (KeyCode::Esc, _) => self.mode = Mode::Edit,
@@ -166,15 +345,23 @@ impl Editor {
                     _ => {}
                 },
                 Mode::ConfirmDiscard => match key.code {
-                    KeyCode::Char('d') if key.modifiers.is_empty() => return true,
+                    KeyCode::Char('d') if key.modifiers.is_empty() => {
+                        self.mode = Mode::Edit;
+                        return self.clear_draft();
+                    }
+                    KeyCode::Char('k') if self.warning.is_none() => {
+                        self.mode = Mode::Edit;
+                        return self.keep_draft();
+                    }
                     KeyCode::Esc => self.mode = Mode::Edit,
                     _ => {}
                 },
             },
             Event::Paste(paste) => match &mut self.mode {
+                Mode::Edit if self.review.is_some() => (),
                 Mode::Edit => {
                     self.text.insert_str(paste);
-                    self.message.clear();
+                    self.changed();
                 }
                 Mode::Find(query) => query.extend(paste.chars().filter(|ch| !ch.is_control())),
                 Mode::ConfirmDiscard => {}
@@ -187,12 +374,16 @@ impl Editor {
 
     fn edit_key(&mut self, key: KeyEvent) -> bool {
         match (key.code, key.modifiers) {
-            (KeyCode::Char('s'), KeyModifiers::CONTROL) => self.save(),
+            (KeyCode::Char('s'), KeyModifiers::CONTROL) => {
+                self.save();
+            }
             (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
-                if !self.dirty() {
+                if self.save() {
                     return true;
                 }
-                self.mode = Mode::ConfirmDiscard;
+                if self.review.is_none() {
+                    self.mode = Mode::ConfirmDiscard;
+                }
             }
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => self.mode = Mode::Find(String::new()),
             (KeyCode::F(3), KeyModifiers::NONE) => self.find_next(false),
@@ -203,7 +394,7 @@ impl Editor {
             }
             _ => {
                 if self.delete_crlf(key) || self.text.input(key) {
-                    self.message.clear();
+                    self.changed();
                 }
                 self.skip_crlf_interior();
             }
@@ -265,8 +456,8 @@ impl Editor {
 
     fn render(&self, frame: &mut Frame) {
         let area = frame.area();
-        let status_rows = if matches!(self.mode, Mode::Edit)
-            && self.message.starts_with("Save failed.")
+        let status_rows = if !matches!(self.mode, Mode::Find(_))
+            && (self.message.contains("failed.") || self.warning.is_some() || self.review.is_some())
             && area.height >= 8
         {
             3
@@ -282,23 +473,44 @@ impl Editor {
         .areas(area);
         let title_line = Line::from(format!("{} [{}]", self.base.title(), self.base.id())).bold();
         frame.render_widget(title_line, title);
-        frame.render_widget(&self.text, body);
+        let visible = match &self.review {
+            Some(review) if review.show_disk => &review.disk,
+            _ => &self.text,
+        };
+        frame.render_widget(visible, body);
 
         let status_line = match &self.mode {
             Mode::Edit => {
-                let state = if self.dirty() { "Modified" } else { "Clean" };
-                if self.message.is_empty() {
-                    Line::from(state)
+                let mut status = if let Some(review) = &self.review {
+                    let state = if review.can_resume {
+                        "Recovered draft"
+                    } else {
+                        "Conflict"
+                    };
+                    let view = if review.show_disk { "Disk" } else { "Draft" };
+                    format!("{state}  |  {view} (read only)")
+                } else if self.dirty() {
+                    "Modified".into()
                 } else {
-                    Line::from(format!("{state}  |  {}", self.message))
+                    "Clean".into()
+                };
+                if !self.message.is_empty() {
+                    status.push_str(&format!("  |  {}", self.message));
                 }
+                if let Some(warning) = &self.warning {
+                    status.push_str(&format!("  |  Unprotected draft. {warning}"));
+                }
+                Line::from(status)
             }
             Mode::Find(query) => Line::from(vec![
                 Span::raw("Find: "),
                 Span::raw(query),
                 Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
             ]),
-            Mode::ConfirmDiscard => Line::from("Unsaved changes. d Discard and quit   Esc Cancel"),
+            Mode::ConfirmDiscard => Line::from(format!(
+                "Unsaved changes. d Discard and quit   Esc Cancel  {}",
+                self.message
+            )),
         };
         frame.render_widget(
             Paragraph::new(status_line).wrap(Wrap { trim: false }),
@@ -306,6 +518,17 @@ impl Editor {
         );
         let keys = match self.mode {
             Mode::Find(_) => "Enter Find   Esc Cancel",
+            Mode::ConfirmDiscard if self.warning.is_none() => "k Keep draft and quit",
+            Mode::ConfirmDiscard => "No safe checkpoint. Esc to return",
+            Mode::Edit if self.review.is_some() => match &self.review {
+                Some(review) if review.can_resume => {
+                    "Tab Compare   r Resume   Ctrl+N Copy   Ctrl+D Discard   Ctrl+Q Keep draft"
+                }
+                _ if self.warning.is_some() => {
+                    "Tab Compare   Ctrl+N Copy to note   Ctrl+D Discard   Ctrl+Q Quit"
+                }
+                _ => "Tab Compare   Ctrl+N Copy to note   Ctrl+D Discard   Ctrl+Q Keep draft",
+            },
             _ => "Ctrl+S Save   Ctrl+F Find   F3 Next   Ctrl+Q Quit",
         };
         frame.render_widget(Line::from(keys), help);
