@@ -445,3 +445,318 @@ fn pending_stage_blocks_reopen_and_preserves_every_version() {
     assert_eq!(fixture.bytes(MONAD), base.source().as_bytes());
     assert_eq!(fixture.bytes(stage), retained.as_bytes());
 }
+
+#[test]
+fn three_edits_share_one_checked_undo_and_a_reversible_restore() {
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let notes = [
+        library.read_note("a7f").unwrap(),
+        library.read_note("t2j").unwrap(),
+        library.inbox().unwrap(),
+    ];
+    let edits = [
+        (
+            &notes[0],
+            NoteEdit {
+                title: Some("Монада"),
+                body: Some("Начало"),
+            },
+        ),
+        (
+            &notes[1],
+            NoteEdit {
+                title: Some("Inbox"),
+                body: Some("Середина"),
+            },
+        ),
+        (
+            &notes[2],
+            NoteEdit {
+                title: Some("Study log"),
+                body: Some("Конец"),
+            },
+        ),
+    ];
+    let changed = library.edit_notes(&edits).unwrap();
+    let revisions = library.revisions().unwrap();
+    assert_eq!(revisions.len(), 1);
+    let op = changed.operation.as_ref().unwrap();
+    assert_eq!(op, &revisions[0].operation);
+    assert_eq!(revisions[0].notes.len(), 3);
+    let preview = library.preview_revision(op).unwrap();
+    for ((entry, old), new) in preview.entries.iter().zip(&notes).zip(&changed.notes) {
+        assert_eq!(entry.before.as_ref().unwrap().source(), old.source());
+        assert_eq!(entry.after.source(), new.source());
+    }
+    let pins = library.revision_pins().unwrap();
+    assert_eq!(pins.len(), 1);
+    assert!(pins.contains("e3ac43b23572483155878923a9eb092f3a7c296d622a84b00cfc57ddee183302"));
+    assert!(matches!(
+        library.edit_notes(&edits),
+        Err(Error::Conflict { .. })
+    ));
+    let undo = library.undo_revision(op).unwrap();
+    assert_ne!(&undo, op);
+    for note in &notes {
+        let saved = library.read_note(note.id()).unwrap();
+        assert_eq!(saved.body(), note.body());
+        assert_eq!(saved.title(), note.title());
+        assert_eq!(saved.created(), note.created());
+        assert_ne!(saved.modified(), note.modified());
+    }
+    assert!(matches!(
+        library.restore_revision(op, &preview.expected),
+        Err(Error::Conflict { .. })
+    ));
+    let preview = library.preview_revision(op).unwrap();
+    let restored = library.restore_revision(op, &preview.expected).unwrap();
+    assert_ne!(&restored, op);
+    assert_eq!(library.revisions().unwrap().len(), 3);
+    for note in &changed.notes {
+        let saved = library.read_note(note.id()).unwrap();
+        assert_eq!(saved.body(), note.body());
+        assert_eq!(saved.title(), note.title());
+        assert_ne!(saved.modified(), note.modified());
+    }
+    let fresh = library.preview_revision(&undo).unwrap();
+    let last = library.inbox().unwrap();
+    fs::write(
+        fixture.0.join(last.relative_path()),
+        format!("{}Чужая правка", last.source()),
+    )
+    .unwrap();
+    let first = fixture.bytes(MONAD);
+    let second = fixture.bytes(STUDY);
+    assert!(matches!(
+        library.undo_revision(&restored),
+        Err(Error::Conflict { .. })
+    ));
+    assert!(matches!(
+        library.restore_revision(&undo, &fresh.expected),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(fixture.bytes(MONAD), first);
+    assert_eq!(fixture.bytes(STUDY), second);
+    assert_eq!(library.revisions().unwrap().len(), 3);
+}
+
+#[test]
+fn rapid_idle_saves_keep_the_first_base_and_stop_at_an_explicit_edit() {
+    let fixture = Fixture::new();
+    let library = Library::create(fixture.0.join("lib")).unwrap();
+    let base = library.inbox().unwrap();
+    let first = library.autosave(&base, "Чер").unwrap();
+    let second = library.autosave(&first, "Черновик").unwrap();
+    let last = library.autosave(&second, "Черновик 3").unwrap();
+    let noop = library.autosave(&last, last.body()).unwrap();
+    assert_eq!(noop.digest(), last.digest());
+    let groups = library.revisions().unwrap();
+    assert_eq!(groups.len(), 1);
+    let op = &groups[0].operation;
+    assert!(groups[0].autosave);
+    let preview = library.preview_revision(op).unwrap();
+    let entry = &preview.entries[0];
+    assert_eq!(entry.before.as_ref().unwrap().source(), base.source());
+    assert_eq!(entry.after.source(), last.source());
+    library.undo_revision(op).unwrap();
+    let restored = library.inbox().unwrap();
+    assert_eq!(restored.body(), base.body());
+    library.autosave(&restored, "Снова").unwrap();
+    assert_eq!(library.revisions().unwrap().len(), 3);
+
+    let disk = library.inbox().unwrap();
+    fs::write(
+        fixture.0.join("lib").join(disk.relative_path()),
+        format!("{}!", disk.source()),
+    )
+    .unwrap();
+    let external = library.inbox().unwrap();
+    library.autosave(&external, "Затем").unwrap();
+    let groups = library.revisions().unwrap();
+    assert_eq!(groups.len(), 4);
+    let preview = library.preview_revision(&groups[0].operation).unwrap();
+    assert_eq!(preview.entries[0].before.as_ref().unwrap().body(), "Снова!");
+}
+
+#[test]
+fn default_limit_keeps_the_last_twenty_distinct_saves() {
+    let fixture = Fixture::new();
+    let library = Library::create(fixture.0.join("lib")).unwrap();
+    for i in 1..=21 {
+        library.capture(&format!("Запись {i}")).unwrap();
+    }
+    let groups = library.revisions().unwrap();
+    assert_eq!(groups.len(), 20);
+    assert_eq!(
+        fs::read_dir(fixture.0.join("lib/history")).unwrap().count(),
+        20
+    );
+    for (group, end) in [(&groups[0], 21), (&groups[19], 2)] {
+        let view = library.preview_revision(&group.operation).unwrap();
+        assert!(
+            view.entries[0]
+                .after
+                .body()
+                .ends_with(&format!("Запись {end}"))
+        );
+    }
+}
+
+#[test]
+fn expiry_is_whole_group_and_pins_cover_both_sides_until_expiry() {
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0)
+        .unwrap()
+        .with_revision_limit(1.try_into().unwrap());
+    let monad = library.read_note("a7f").unwrap();
+    let inbox = library.inbox().unwrap();
+    let body = |s| NoteEdit {
+        title: None,
+        body: Some(s),
+    };
+    let updated = library
+        .edit_notes(&[(&monad, body("А")), (&inbox, body("Б"))])
+        .unwrap();
+    let group = library.revisions().unwrap().remove(0);
+    let key = "e3ac43b23572483155878923a9eb092f3a7c296d622a84b00cfc57ddee183302";
+    // Simulate removing a reference independently. The older group is the
+    // only record still retaining it. Do not modify the managed file.
+    let path = fixture.0.join(MONAD);
+    let source = updated.notes[0].source();
+    let detached = format!(
+        "{}{}",
+        source.split_once("attachments:").unwrap().0,
+        &source[source.find("x-reader:").unwrap()..]
+    );
+    fs::write(&path, detached).unwrap();
+    let external = library.read_note(monad.id()).unwrap();
+    library.edit_note(&external, body("В")).unwrap();
+    assert_eq!(library.revisions().unwrap().len(), 2);
+    assert_eq!(
+        library
+            .preview_revision(&group.operation)
+            .unwrap()
+            .entries
+            .len(),
+        2
+    );
+    assert!(library.revision_pins().unwrap().contains(key));
+    library.edit_note(&updated.notes[1], body("Г")).unwrap();
+    assert_eq!(library.revisions().unwrap().len(), 2);
+    assert!(matches!(
+        library.preview_revision(&group.operation),
+        Err(Error::Missing { .. })
+    ));
+    assert!(library.revision_pins().unwrap().is_empty());
+    assert!(fixture.0.join("files").join(key).exists());
+}
+
+#[test]
+fn damaged_history_prevents_pruning_restore_and_pin_collection() {
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0)
+        .unwrap()
+        .with_revision_limit(1.try_into().unwrap());
+    let before = library.read_note("a7f").unwrap();
+    let updated = library
+        .edit_note(
+            &before,
+            NoteEdit {
+                title: None,
+                body: Some("Часть"),
+            },
+        )
+        .unwrap();
+    let op = &library.revisions().unwrap()[0].operation;
+    let token = library.preview_revision(op).unwrap().expected;
+    let dir = fixture.0.join("history").join(op);
+    let object = fs::read_dir(dir.join("objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(&object, "Чужая версия").unwrap();
+    assert!(library.revision_pins().is_err());
+    assert!(library.undo_revision(op).is_err());
+    assert!(library.restore_revision(op, &token).is_err());
+    assert!(library.capture("И ещё").is_err());
+    assert_eq!(fixture.bytes(MONAD), updated.source().as_bytes());
+    assert_eq!(fs::read_to_string(&object).unwrap(), "Чужая версия");
+}
+
+#[test]
+fn grouped_title_and_snapshot_conflicts_are_detected_before_publication() {
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let a = library.inbox().unwrap();
+    let b = library.read_note("t2j").unwrap();
+    let title = |s| NoteEdit {
+        title: Some(s),
+        body: None,
+    };
+    for edits in [
+        [(&a, title("Одинаково")), (&b, title("одинаково"))],
+        [(&a, title("A")), (&a, title("B"))],
+    ] {
+        assert!(matches!(
+            library.edit_notes(&edits),
+            Err(Error::Conflict { .. })
+        ));
+    }
+    let edits = [(&a, NoteEdit::default()), (&b, NoteEdit::default())];
+    let unchanged = library.edit_notes(&edits).unwrap();
+    assert_eq!(unchanged.notes.len(), 2);
+    assert_eq!(unchanged.operation, None);
+    assert!(library.revisions().unwrap().is_empty());
+    assert_eq!(library.inbox().unwrap().digest(), a.digest());
+    assert_eq!(library.read_note(b.id()).unwrap().digest(), b.digest());
+}
+
+#[test]
+fn confirmation_is_bound_to_the_local_copy() {
+    let fixture = Fixture::new();
+    let original = fixture.0.join("original");
+    let duplicate = fixture.0.join("duplicate");
+    let library = Library::create(&original).unwrap();
+    library.capture("Раз").unwrap();
+    let op = &library.revisions().unwrap()[0].operation;
+    library.capture("Два").unwrap();
+    let preview = library.preview_revision(op).unwrap();
+    fs::create_dir(&duplicate).unwrap();
+    copy_tree(&original, &duplicate);
+    let copy = Library::open(&duplicate).unwrap();
+    assert!(matches!(
+        copy.restore_revision(op, &preview.expected),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(
+        copy.inbox().unwrap().digest(),
+        library.inbox().unwrap().digest()
+    );
+}
+
+#[test]
+fn unknown_managed_reference_never_authorizes_collection() {
+    let fixture = Fixture::golden();
+    let path = fixture.0.join(MONAD);
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("sha256: \"e3ac", "sha256: \"?");
+    fs::write(&path, text).unwrap();
+    let library = Library::open(&fixture.0).unwrap();
+    library
+        .edit_note(
+            &library.read_note("a7f").unwrap(),
+            NoteEdit {
+                title: None,
+                body: Some("Текст"),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        library.revision_pins(),
+        Err(Error::Conflict { .. })
+    ));
+}

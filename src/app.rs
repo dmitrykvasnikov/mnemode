@@ -1,14 +1,21 @@
+mod revisions;
+pub use revisions::{Revision, RevisionEntry, RevisionPreview};
+
 use crate::{
     Error,
     domain::{allocate_short_id, digest, name_key, random_hex_id, slug, valid_short_id},
     format::{companion::Companion, note::Document},
-    store::Directory,
+    store::{
+        Directory,
+        history::{Version, note_path},
+    },
 };
 use rustix::fs::FileType;
 use std::{
     ffi::OsStr,
     fmt,
     fs::File,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -23,6 +30,7 @@ struct Scope {
 /// A local library at an explicit filesystem path.
 pub struct Library {
     scope: Scope,
+    revision_limit: usize,
 }
 
 /// An owned, versioned snapshot of a note as read from disk.
@@ -40,6 +48,13 @@ impl fmt::Debug for Note {
             .field("path", &self.path)
             .finish_non_exhaustive()
     }
+}
+
+/// Result of a checked group of edits. No operation is created for a no-op.
+#[derive(Debug)]
+pub struct ChangeSet {
+    pub operation: Option<String>,
+    pub notes: Vec<Note>,
 }
 
 /// Edit only the supplied fields. Use an empty body to clear the body.
@@ -134,6 +149,7 @@ impl Library {
         let root = Directory::open(path.as_ref())?;
         let companion = read_companion(&root)?;
         let library = Self {
+            revision_limit: 20,
             scope: Scope {
                 path: root.path.clone(),
                 directory: root.identity()?,
@@ -146,6 +162,12 @@ impl Library {
 
     pub fn id(&self) -> &str {
         &self.scope.id
+    }
+
+    /// Apply a per-note revision limit to future commits through this handle.
+    pub fn with_revision_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.revision_limit = limit.get();
+        self
     }
 
     pub fn inbox(&self) -> Result<Note, Error> {
@@ -178,8 +200,16 @@ impl Library {
             &body,
             &timestamp,
         )?;
-        let expected = digest(current.doc.source.as_bytes());
-        self.publish_edit(root, current.path, &expected, revised)
+        let version = Version {
+            path: note_path(&current.path)?,
+            before: Some(current.doc),
+            after: revised.clone(),
+        };
+        root.publish(self.id(), vec![version], false, self.revision_limit)?;
+        Ok(self.snapshot(Entry {
+            path: current.path,
+            doc: revised,
+        }))
     }
 
     /// Read by full note ID or by an unambiguous leading substring.
@@ -210,12 +240,13 @@ impl Library {
         body: &str,
     ) -> Result<Note, Error> {
         let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
-        let (root, _guard, companion, inventory) = self.scan(true)?;
+        let (root, _guard, companion, mut inventory) = self.scan(true)?;
         let folder = folder.unwrap_or(&companion.inbox_folder);
         if !companion.folders.contains(folder) {
             return Err(Error::missing(format!("folder {folder:?} does not exist")));
         }
-        inventory.check_title(folder, &key, None)?;
+        inventory.check_title(folder, &key)?;
+        inventory.reserve_retained(&root)?;
         let id = allocate_short_id(|id| inventory.reserves(id, &companion))?;
         let bytes = Document::new_source(&id, title, folder, &now()?, body);
         let notes = root.child("notes")?;
@@ -240,7 +271,12 @@ impl Library {
             }
             // Only retry a pre-existing filename. Once preparation starts
             // any failure may have left a journal that must be checked first.
-            root.publish(self.id(), &path, None, &bytes)?;
+            let version = Version {
+                path: note_path(&path)?,
+                before: None,
+                after: doc.clone(),
+            };
+            root.publish(self.id(), vec![version], false, self.revision_limit)?;
             return Ok(self.snapshot(Entry { path, doc }));
         }
         Err(Error::conflict(
@@ -259,49 +295,99 @@ impl Library {
 
     /// Apply a title or body edit only while the snapshot's raw digest matches disk.
     pub fn edit_note(&self, base: &Note, edit: NoteEdit<'_>) -> Result<Note, Error> {
-        if base.scope != self.scope {
-            return Err(Error::conflict(
-                "note snapshot belongs to another local library",
-            ));
-        }
-        let (root, _guard, companion, mut inventory) = self.scan(true)?;
-        let current = match inventory.lookup(base.id(), &companion) {
-            Err(Error::Missing { .. }) => {
-                return Err(Error::conflict(format!(
-                    "note {} disappeared since it was read",
-                    base.id()
-                )));
-            }
-            result => result?,
-        };
-        if digest(current.doc.source.as_bytes()) != base.digest {
-            return Err(Error::conflict(format!(
-                "{} has changed since it was read",
-                current.path.display()
-            )));
-        }
-        let title = edit.title.unwrap_or(&current.doc.title);
-        let body = edit.body.unwrap_or_else(|| current.doc.body());
-        let title_key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
-        inventory.check_title(&current.doc.folder, &title_key, Some(base.id()))?;
-        if title == current.doc.title && body == current.doc.body() {
-            return Ok(self.snapshot(current));
-        }
-        let revised = current
-            .doc
-            .edit(&root.path.join(&current.path), title, body, &now()?)?;
-        self.publish_edit(root, current.path, &base.digest, revised)
+        Ok(self.edit_notes(&[(base, edit)])?.notes.remove(0))
     }
 
-    fn publish_edit(
+    /// The terminal uses this only for an idle save, never an explicit flush.
+    pub fn autosave(&self, base: &Note, body: &str) -> Result<Note, Error> {
+        let (root, _guard, companion, inventory) = self.scan(true)?;
+        let edit = NoteEdit {
+            title: None,
+            body: Some(body),
+        };
+        let mut change = self.apply_edits(&root, &companion, inventory, &[(base, edit)], true)?;
+        Ok(change.notes.remove(0))
+    }
+
+    /// Apply a checked group of edits. Results follow input order. Unchanged
+    /// participants are checked but don't acquire new timestamps or history.
+    pub fn edit_notes(&self, edits: &[(&Note, NoteEdit<'_>)]) -> Result<ChangeSet, Error> {
+        let (root, _guard, companion, inventory) = self.scan(true)?;
+        self.apply_edits(&root, &companion, inventory, edits, false)
+    }
+
+    fn apply_edits(
         &self,
-        root: Directory,
-        path: PathBuf,
-        expected: &[u8; 32],
-        revised: Document,
-    ) -> Result<Note, Error> {
-        root.publish(self.id(), &path, Some(expected), revised.source.as_bytes())?;
-        Ok(self.snapshot(Entry { path, doc: revised }))
+        root: &Directory,
+        companion: &Companion,
+        mut inventory: Inventory,
+        edits: &[(&Note, NoteEdit<'_>)],
+        autosave: bool,
+    ) -> Result<ChangeSet, Error> {
+        // Remove all participants before validating their final titles. This
+        // allows swaps while still rejecting duplicate IDs and collisions.
+        let mut current = Vec::new();
+        for (base, _) in edits {
+            if base.scope != self.scope {
+                return Err(Error::conflict(
+                    "note snapshot belongs to another local library",
+                ));
+            }
+            let entry = match inventory.lookup(base.id(), companion) {
+                Err(Error::Missing { .. }) => {
+                    return Err(Error::conflict(format!(
+                        "note {} disappeared or occurs twice in the edit",
+                        base.id()
+                    )));
+                }
+                result => result?,
+            };
+            if digest(entry.doc.source.as_bytes()) != base.digest {
+                return Err(Error::conflict(format!(
+                    "{} has changed since it was read",
+                    entry.path.display()
+                )));
+            }
+            current.push(entry);
+        }
+        let timestamp = now()?;
+        let mut names = std::collections::HashSet::new();
+        let mut versions = Vec::new();
+        let mut result = Vec::new();
+        for (entry, (_, edit)) in current.into_iter().zip(edits) {
+            let title = edit.title.unwrap_or(&entry.doc.title);
+            let body = edit.body.unwrap_or_else(|| entry.doc.body());
+            let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
+            inventory.check_title(&entry.doc.folder, &key)?;
+            if !names.insert((entry.doc.folder.clone(), key)) {
+                return Err(Error::conflict("duplicate folder-local title in edit"));
+            }
+            if title == entry.doc.title && body == entry.doc.body() {
+                result.push(self.snapshot(entry));
+                continue;
+            }
+            let doc = entry
+                .doc
+                .edit(&root.path.join(&entry.path), title, body, &timestamp)?;
+            versions.push(Version {
+                path: note_path(&entry.path)?,
+                before: Some(entry.doc),
+                after: doc.clone(),
+            });
+            result.push(self.snapshot(Entry {
+                path: entry.path,
+                doc,
+            }));
+        }
+        let operation = if versions.is_empty() {
+            None
+        } else {
+            Some(root.publish(self.id(), versions, autosave, self.revision_limit)?)
+        };
+        Ok(ChangeSet {
+            notes: result,
+            operation,
+        })
     }
 
     fn snapshot(&self, entry: Entry) -> Note {
@@ -370,9 +456,6 @@ impl Inventory {
         let mut result = Self::default();
         let notes = root.child("notes")?;
         walk(&notes, Path::new("notes"), &mut |dir, name, path| {
-            if write && is_stage(name, ".old") {
-                result.retained.push(dir.read(name)?);
-            }
             if path.extension() == Some("md".as_ref()) {
                 let doc = Document::parse(&dir.path.join(name), dir.read(name)?)?;
                 if !companion.folders.contains(&doc.folder) {
@@ -396,16 +479,32 @@ impl Inventory {
                 Ok(())
             })?;
         }
-        if write && let Some(history) = root.optional_child("history")? {
-            walk(&history, Path::new("history"), &mut |dir, name, _| {
-                result.retained.push(dir.read(name)?);
-                Ok(())
-            })?;
-        }
         if write {
             result.validate_ids(companion)?;
         }
         Ok(result)
+    }
+
+    // Only allocating a new identity needs a conservative search of old
+    // inodes and opaque fields. Normal saves validate history in the store.
+    fn reserve_retained(&mut self, root: &Directory) -> Result<(), Error> {
+        walk(
+            &root.child("notes")?,
+            Path::new("notes"),
+            &mut |dir, name, _| {
+                if is_stage(name, ".old") {
+                    self.retained.push(dir.read(name)?);
+                }
+                Ok(())
+            },
+        )?;
+        if let Some(history) = root.optional_child("history")? {
+            walk(&history, Path::new("history"), &mut |dir, name, _| {
+                self.retained.push(dir.read(name)?);
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     fn validate_ids(&self, companion: &Companion) -> Result<(), Error> {
@@ -495,12 +594,12 @@ impl Inventory {
         Ok(self.active.swap_remove(index))
     }
 
-    fn check_title(&self, folder: &str, key: &str, except: Option<&str>) -> Result<(), Error> {
-        if let Some(entry) = self.active.iter().find(|entry| {
-            entry.doc.folder == folder
-                && entry.doc.title_key == key
-                && Some(entry.doc.id.as_str()) != except
-        }) {
+    fn check_title(&self, folder: &str, key: &str) -> Result<(), Error> {
+        if let Some(entry) = self
+            .active
+            .iter()
+            .find(|entry| entry.doc.folder == folder && entry.doc.title_key == key)
+        {
             return Err(Error::conflict(format!(
                 "title already exists in this folder at {}",
                 entry.path.display()

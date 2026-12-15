@@ -1,11 +1,12 @@
 use crate::{
     Error,
-    domain::{name_key, valid_short_id},
+    domain::{name_key, valid_digest, valid_short_id},
 };
 use std::{collections::HashMap, ops::Range, path::Path};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use yaml_edit::{Mapping, SyntaxKind, YamlFile, YamlNode, lex};
 
+#[derive(Clone)]
 pub(crate) struct Document {
     pub id: String,
     pub title: String,
@@ -14,6 +15,9 @@ pub(crate) struct Document {
     pub modified: String,
     pub title_key: String,
     pub source: String,
+    // Unknown attachment syntax must block a future purge even if the
+    // enclosing document can still be read and edited losslessly.
+    pub managed: Result<Vec<String>, String>,
     body_start: usize,
     title_span: Option<Range<usize>>,
     modified_span: Option<Range<usize>>,
@@ -154,6 +158,7 @@ impl Document {
         let (created, _) = timestamp("created")?;
         let (modified, modified_span) = timestamp("modified")?;
         Ok(Self {
+            managed: managed_digests(fields.get("attachments")),
             id,
             title,
             folder,
@@ -246,6 +251,35 @@ impl Document {
         }
         Ok(parsed)
     }
+}
+
+fn managed_digests(node: Option<&YamlNode>) -> Result<Vec<String>, String> {
+    let mut pins = Vec::new();
+    let Some(YamlNode::Sequence(items)) = node else {
+        return Ok(pins);
+    };
+    for item in items.values() {
+        let YamlNode::Mapping(mapping) = item else {
+            return Err("invalid attachment entry".into());
+        };
+        let fields = mapping_fields(&mapping)?;
+        let field = |key| {
+            fields
+                .get(key)
+                .and_then(|v| v.as_scalar())
+                .map(decode_scalar)
+        };
+        match field("kind").as_deref() {
+            Some("external") => (),
+            Some("managed") => pins.push(
+                field("sha256")
+                    .filter(|s| valid_digest(s))
+                    .ok_or("invalid managed attachment digest")?,
+            ),
+            _ => return Err("unknown attachment kind".into()),
+        }
+    }
+    Ok(pins)
 }
 
 fn mapping_fields(mapping: &Mapping) -> Result<HashMap<String, YamlNode>, String> {

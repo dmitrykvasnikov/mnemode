@@ -187,7 +187,7 @@ impl Editor {
             return;
         }
         if self.save_at.is_some_and(|deadline| deadline <= now) {
-            self.save();
+            self.save(true);
         } else if now >= self.next_check {
             self.refresh();
         } else {
@@ -240,20 +240,25 @@ impl Editor {
         false
     }
 
-    fn save(&mut self) -> bool {
+    fn save(&mut self, idle: bool) -> bool {
         self.save_at = None;
         if !self.dirty() {
             self.message = "No changes to save".into();
             return true;
         }
         let body = self.text.lines().join("\n");
-        match self.library.edit_note(
-            &self.base,
-            NoteEdit {
-                body: Some(&body),
-                title: None,
-            },
-        ) {
+        let saved = if idle {
+            self.library.autosave(&self.base, &body)
+        } else {
+            self.library.edit_note(
+                &self.base,
+                NoteEdit {
+                    body: Some(&body),
+                    title: None,
+                },
+            )
+        };
+        match saved {
             Ok(note) => {
                 self.base = note;
                 self.message = "Saved".into();
@@ -375,10 +380,10 @@ impl Editor {
     fn edit_key(&mut self, key: KeyEvent) -> bool {
         match (key.code, key.modifiers) {
             (KeyCode::Char('s'), KeyModifiers::CONTROL) => {
-                self.save();
+                self.save(false);
             }
             (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
-                if self.save() {
+                if self.save(false) {
                     return true;
                 }
                 if self.review.is_none() {

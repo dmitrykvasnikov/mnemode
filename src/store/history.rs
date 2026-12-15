@@ -1,0 +1,398 @@
+//! Immutable format-v1 revision groups. A group is published or retired by
+//! moving one directory. Its manifest describes content only, never history.
+use super::Directory;
+use crate::{
+    Error,
+    domain::{checksum, valid_digest, valid_library_id},
+    format::{companion::CheckedJson, note::Document},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path,
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Change {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: String,
+}
+
+impl Change {
+    pub fn json(&self) -> Value {
+        json!({"path": self.path, "before": self.before, "after": self.after})
+    }
+
+    pub fn parse(plan: &Value, library: &str, operation: &str) -> Result<Vec<Self>, Error> {
+        if plan["format"] != 1 || plan["library_id"] != library || plan["operation"] != operation {
+            return Err(invalid());
+        }
+        let changes = plan["changes"]
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .ok_or_else(invalid)?;
+        let mut paths = HashSet::new();
+        changes
+            .iter()
+            .map(|value| {
+                let path = value["path"].as_str().ok_or_else(invalid)?;
+                let before = match value.get("before") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(s)) if valid_digest(s) => Some(s.clone()),
+                    _ => return Err(invalid()),
+                };
+                let after = value["after"]
+                    .as_str()
+                    .filter(|s| valid_digest(s))
+                    .ok_or_else(invalid)?;
+                if before.as_deref() == Some(after) || !paths.insert(path) {
+                    return Err(invalid());
+                }
+                Ok(Self {
+                    path: path.into(),
+                    before,
+                    after: after.into(),
+                })
+            })
+            .collect()
+    }
+}
+
+fn invalid() -> Error {
+    Error::conflict("invalid or unsupported revision or transaction")
+}
+
+pub(crate) fn note_path(path: &Path) -> Result<String, Error> {
+    path.to_str()
+        .filter(|p| {
+            p.starts_with("notes/")
+                && p.ends_with(".md")
+                && !p.contains('\0')
+                && !p.split('/').any(|s| matches!(s, "" | "." | ".."))
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| Error::invalid(Some(path), "unsafe or non-UTF-8 note path"))
+}
+
+pub(crate) struct Version {
+    pub path: String,
+    pub before: Option<Document>,
+    pub after: Document,
+}
+
+impl Version {
+    pub(super) fn change(&self) -> Change {
+        Change {
+            path: self.path.clone(),
+            before: self
+                .before
+                .as_ref()
+                .map(|doc| checksum(doc.source.as_bytes())),
+            after: checksum(self.after.source.as_bytes()),
+        }
+    }
+
+    pub(super) fn read(changes: &[Change], objects: &Directory) -> Result<Vec<Self>, Error> {
+        let mut ids = HashSet::new();
+        changes
+            .iter()
+            .map(|change| {
+                let path = note_path(Path::new(&change.path))?;
+                let read = |key: &str| {
+                    let bytes = objects.read(key.as_ref())?;
+                    if checksum(&bytes) != key {
+                        return Err(Error::conflict(format!(
+                            "damaged image at {}",
+                            objects.path.join(key).display()
+                        )));
+                    }
+                    Document::parse(&objects.path.join(key), bytes)
+                };
+                let after = read(&change.after)?;
+                let before = change.before.as_deref().map(read).transpose()?;
+                if !ids.insert(after.id.clone())
+                    || before.as_ref().is_some_and(|doc| {
+                        doc.id != after.id
+                            || doc.created != after.created
+                            || doc.folder != after.folder
+                    })
+                {
+                    return Err(invalid());
+                }
+                Ok(Self {
+                    path,
+                    before,
+                    after,
+                })
+            })
+            .collect()
+    }
+}
+
+pub(super) fn images(versions: &[Version]) -> BTreeMap<String, &[u8]> {
+    versions
+        .iter()
+        .flat_map(|v| v.before.iter().chain([&v.after]))
+        .map(|doc| (checksum(doc.source.as_bytes()), doc.source.as_bytes()))
+        .collect()
+}
+
+const WINDOW_NS: i128 = 30_000_000_000;
+
+pub(crate) struct Group {
+    pub operation: String,
+    pub saved: String,
+    pub versions: Vec<Version>,
+    pub autosave: bool,
+    instant: i128,
+    coalesces: Option<String>,
+}
+
+fn timestamp(saved: &str) -> Result<i128, Error> {
+    OffsetDateTime::parse(saved, &Rfc3339)
+        .ok()
+        .filter(|_| saved.ends_with('Z'))
+        .map(|t| t.unix_timestamp_nanos())
+        .ok_or_else(invalid)
+}
+
+impl Group {
+    pub(super) fn new(
+        operation: String,
+        saved: String,
+        versions: Vec<Version>,
+        autosave: bool,
+    ) -> Result<Self, Error> {
+        let instant = timestamp(&saved)?;
+        Ok(Self {
+            operation,
+            saved,
+            versions,
+            autosave,
+            instant,
+            coalesces: None,
+        })
+    }
+
+    // Only successive idle saves to the very same base form a burst.
+    // The transaction still rolls back to the immediate predecessor.
+    pub(super) fn coalesce(&mut self, prior: &Self) {
+        if self.autosave
+            && prior.autosave
+            && (1..=WINDOW_NS).contains(&(self.instant - prior.instant))
+            && let ([next], [last]) = (&mut self.versions[..], &prior.versions[..])
+            && next.path == last.path
+            && next
+                .before
+                .as_ref()
+                .is_some_and(|d| d.source == last.after.source)
+            && last
+                .before
+                .as_ref()
+                .is_some_and(|d| d.source != next.after.source)
+        {
+            next.before = last.before.clone();
+            self.coalesces = Some(prior.operation.clone());
+        }
+    }
+
+    pub(crate) fn manifest(&self, library: &str) -> Vec<u8> {
+        let mut value = json!({
+            "format": 1, "library_id": library, "operation": self.operation, "saved": self.saved,
+            "notes": self.versions.iter().map(|v| &v.after.id).collect::<Vec<_>>(),
+            "changes": self.versions.iter().map(|v| v.change().json()).collect::<Vec<_>>(),
+        });
+        if self.autosave {
+            value["autosave"] = true.into();
+        }
+        if let Some(id) = &self.coalesces {
+            value["coalesces"] = id.clone().into();
+        }
+        value.to_string().into_bytes()
+    }
+
+    pub(super) fn stage(&self, journal: &Directory, manifest: &[u8]) -> Result<(), Error> {
+        let dir = journal.mkdir("revision")?;
+        let objects = dir.mkdir("objects")?;
+        for (key, bytes) in images(&self.versions) {
+            objects.write_new(key.as_ref(), bytes, None)?;
+        }
+        objects.sync()?;
+        dir.write_new("revision.json".as_ref(), manifest, None)?;
+        dir.sync()
+    }
+
+    pub(super) fn read(dir: &Directory, library: &str, operation: &str) -> Result<Self, Error> {
+        let raw = dir.read("revision.json".as_ref())?;
+        let CheckedJson(value) = serde_json::from_slice(&raw).map_err(|_| invalid())?;
+        let changes = Change::parse(&value, library, operation)?;
+        let objects = dir.child("objects")?;
+        let versions = Version::read(&changes, &objects)?;
+        let saved = value["saved"].as_str().ok_or_else(invalid)?;
+        let autosave = value.get("autosave").is_some_and(|v| v == true);
+        let mut group = Self::new(operation.into(), saved.into(), versions, autosave)?;
+        if let Some(id) = value.get("coalesces") {
+            let id = id
+                .as_str()
+                .filter(|id| valid_library_id(id) && *id != operation && autosave)
+                .ok_or_else(invalid)?;
+            group.coalesces = Some(id.into());
+        }
+        // Never garbage-collect unknown fields, encodings or extra files.
+        if (autosave && (group.versions.len() != 1 || group.versions[0].before.is_none()))
+            || dir.entries()?.len() != 2
+            || objects.entries()?.len() != images(&group.versions).len()
+            || value.to_string().as_bytes() != group.manifest(library)
+        {
+            return Err(invalid());
+        }
+        Ok(group)
+    }
+
+    fn verify_predecessor(&self, prior: &Self) -> Result<(), Error> {
+        if !self.autosave
+            || !prior.autosave
+            || !(1..=WINDOW_NS).contains(&(self.instant - prior.instant))
+            || self.versions[0].path != prior.versions[0].path
+            || self.versions[0].change().before != prior.versions[0].change().before
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_content(
+        &self,
+        versions: &[Version],
+        history: &Directory,
+        library: &str,
+    ) -> Result<(), Error> {
+        let mut actual = self
+            .versions
+            .iter()
+            .map(Version::change)
+            .collect::<Vec<_>>();
+        if let Some(id) = &self.coalesces {
+            let prior = Self::read(&history.child(id)?, library, id)?;
+            self.verify_predecessor(&prior)?;
+            actual[0].before = Some(prior.versions[0].change().after);
+        }
+        if actual.into_iter().ne(versions.iter().map(Version::change)) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    // The manifest and every object are explicit creation entries in the
+    // prepared plan. One guarded directory rename publishes them together.
+    pub(super) fn history_changes(&self, manifest: &[u8]) -> Vec<Change> {
+        let root = format!("history/{}", self.operation);
+        let mut changes = vec![Change {
+            path: format!("{root}/revision.json"),
+            before: None,
+            after: checksum(manifest),
+        }];
+        for key in images(&self.versions).into_keys() {
+            changes.push(Change {
+                path: format!("{root}/objects/{key}"),
+                before: None,
+                after: key,
+            });
+        }
+        changes
+    }
+
+    fn expire(&self, root: &Directory, history: &Directory, library: &str) -> Result<(), Error> {
+        let state = root.child(".mnemode")?;
+        let name = format!("{}.expired", self.operation);
+        history.move_to(&self.operation, &state, &name)?;
+        let dir = state.child(&name)?;
+        let displaced = Self::read(&dir, library, &self.operation)?;
+        if displaced.manifest(library) != self.manifest(library) {
+            return Err(invalid());
+        }
+        let objects = dir.child("objects")?;
+        for key in images(&self.versions).into_keys() {
+            objects.remove(&key, false)?;
+        }
+        dir.remove("objects", true)?;
+        dir.remove("revision.json", false)?;
+        state.remove(&name, true)
+    }
+}
+
+impl Directory {
+    fn all_groups(&self, library: &str) -> Result<Vec<Group>, Error> {
+        let Some(history) = self.optional_child("history")? else {
+            return Ok(Vec::new());
+        };
+        let mut groups = Vec::new();
+        for (name, _) in history.entries()? {
+            let id = name
+                .to_str()
+                .filter(|s| valid_library_id(s))
+                .ok_or_else(invalid)?;
+            let dir = history.child(&name)?;
+            groups.push(Group::read(&dir, library, id).map_err(|e| {
+                Error::conflict(format!("cannot validate {}: {e}", dir.path.display()))
+            })?);
+        }
+        groups.sort_by_key(|g| std::cmp::Reverse(g.instant));
+        let by_id: HashMap<_, _> = groups.iter().map(|g| (&g.operation, g)).collect();
+        for group in &groups {
+            if let Some(id) = &group.coalesces
+                && let Some(prior) = by_id.get(id)
+            {
+                group.verify_predecessor(prior)?;
+            }
+        }
+        Ok(groups)
+    }
+
+    pub(crate) fn history(&self, library: &str) -> Result<Vec<Group>, Error> {
+        // Retirement can be interrupted before physical expiry. Readers
+        // still see one undo for the burst from the moment it commits.
+        let mut groups = self.all_groups(library)?;
+        let superseded: HashSet<_> = groups.iter().filter_map(|g| g.coalesces.clone()).collect();
+        groups.retain(|g| !superseded.contains(&g.operation));
+        Ok(groups)
+    }
+
+    // Keep an entire group if even one member needs it. Scan newest first.
+    // The caller has already retired the journal and still holds the lock.
+    pub(super) fn prune(&self, library: &str, limit: usize, latest: &str) -> Result<(), Error> {
+        let groups = self.all_groups(library)?;
+        // A backwards or ambiguous clock must not expire the latest save.
+        if groups.first().is_none_or(|g| g.operation != latest)
+            || groups
+                .windows(2)
+                .any(|pair| pair[0].instant == pair[1].instant)
+        {
+            return Ok(());
+        }
+        let history = self.child("history")?;
+        let mut counts: HashMap<&str, HashSet<String>> = HashMap::new();
+        let superseded: HashSet<_> = groups.iter().filter_map(|g| g.coalesces.as_ref()).collect();
+        let mut expired = Vec::new();
+        for group in &groups {
+            let mut keep = false;
+            if !superseded.contains(&group.operation) {
+                for v in &group.versions {
+                    let seen = counts.entry(&v.after.id).or_default();
+                    if seen.len() < limit && seen.insert(checksum(v.after.source.as_bytes())) {
+                        keep = true;
+                    }
+                }
+            }
+            if !keep {
+                expired.push(group);
+            }
+        }
+        for group in expired.into_iter().rev() {
+            group.expire(self, &history, library)?;
+        }
+        Ok(())
+    }
+}

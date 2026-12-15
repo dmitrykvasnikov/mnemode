@@ -301,3 +301,82 @@ fn pending_capture_requires_known_versions_before_cli_can_resume() {
         );
     }
 }
+
+#[test]
+fn revision_preview_is_read_only_and_restore_rechecks_the_whole_preview() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "lib"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    assert_eq!(success(run(&["history", "list"])), "");
+    let id = success(run(&["capture", "Первый текст"]));
+    let first = success(run(&["show"]));
+    let list = success(run(&["history", "list"]));
+    let op = list.split_whitespace().next().unwrap();
+    assert_eq!(op.len(), 32);
+    let root = sandbox.0.join("lib");
+    let source = fs::read_to_string(
+        fs::read_dir(root.join("notes"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().unwrap() == "md")
+            .unwrap(),
+    )
+    .unwrap();
+    success(run(&["capture", "Вторая запись"]));
+    let preview = || success(run(&["history", "preview", op]));
+    let before = library_bytes(&root);
+    let stale = preview();
+    assert!(stale.contains(id.trim()));
+    assert_eq!(success(run(&["history", "show", op, id.trim()])), source);
+    assert_eq!(library_bytes(&root), before);
+    success(run(&["capture", "Третья запись"]));
+    let current = success(run(&["show"]));
+    let before = library_bytes(&root);
+    let restore = |preview: &str| {
+        run(&[
+            "history",
+            "restore",
+            op,
+            "--expect",
+            preview.split_whitespace().next().unwrap(),
+        ])
+    };
+    for (output, code) in [
+        (restore(&stale), 4),
+        (run(&["history", "undo", op]), 4),
+        (run(&["history", "restore", op]), 2),
+        (
+            run(&["history", "preview", "00000000000000000000000000000000"]),
+            3,
+        ),
+        (run(&["--revision-limit", "0", "capture", "Ошибка"]), 2),
+    ] {
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(library_bytes(&root), before);
+    }
+    let restored = success(restore(&preview()));
+    assert_ne!(restored.trim(), op);
+    assert_eq!(success(run(&["show"])), first);
+    assert_eq!(success(run(&["history", "list"])).lines().count(), 4);
+    success(run(&["history", "undo", restored.trim()]));
+    assert_eq!(success(run(&["show"])), current);
+    let token = preview();
+    let inverse = success(run(&[
+        "history",
+        "restore",
+        op,
+        "--before",
+        "--expect",
+        token.lines().next().unwrap(),
+    ]));
+    assert_eq!(success(run(&["show"])), "");
+    success(run(&["history", "undo", inverse.trim()]));
+    assert_eq!(success(run(&["show"])), current);
+    success(run(&["capture", "Новое", "--revision-limit", "1"]));
+    assert_eq!(success(run(&["history", "list"])).lines().count(), 1);
+}

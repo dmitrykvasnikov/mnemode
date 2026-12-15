@@ -1,6 +1,6 @@
 //! Exercise the real writer in a separate test process. Only this test build
 //! has barriers. No environment variable can stop a shipped application.
-use crate::{Error, Library, domain::random_hex_id};
+use crate::{Error, Library, NoteEdit, domain::random_hex_id};
 use std::{
     fs,
     os::unix::process::ExitStatusExt,
@@ -10,7 +10,15 @@ use std::{
 };
 
 pub(super) fn barrier(point: &str) {
-    if std::env::var("MN_TEST_BARRIER").as_deref() == Ok(point) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    let Ok(target) = std::env::var("MN_TEST_BARRIER") else {
+        return;
+    };
+    let (stage, ordinal) = target.split_once(':').unwrap_or((&target, "1"));
+    if stage == point
+        && HITS.fetch_add(1, Ordering::Relaxed) + 1 == ordinal.parse::<usize>().unwrap()
+    {
         fs::write("ready", point).unwrap();
         loop {
             std::thread::park();
@@ -31,6 +39,26 @@ fn writer() {
         "create" => {
             library.create_note("Новая", None, "Предложение").unwrap();
         }
+        "group" => {
+            let notes = library.list_notes().unwrap();
+            let edits = notes
+                .iter()
+                .zip(["Один", "Два", "Три"])
+                .map(|(note, body)| {
+                    (
+                        note,
+                        NoteEdit {
+                            title: None,
+                            body: Some(body),
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            library.edit_notes(&edits).unwrap();
+        }
+        "idle" => {
+            library.autosave(&library.inbox().unwrap(), "Два").unwrap();
+        }
         "recover" => (),
         _ => unreachable!(),
     }
@@ -44,6 +72,14 @@ impl Fixture {
         fs::create_dir(&root).unwrap();
         Library::create(root.join("library")).unwrap();
         Self(root)
+    }
+
+    fn three() -> (Self, Library) {
+        let fixture = Self::new();
+        let library = Library::open(fixture.0.join("library")).unwrap();
+        library.create_note("A", None, "Начало").unwrap();
+        library.create_note("B", None, "Конец").unwrap();
+        (fixture, library)
     }
 
     fn kill(&self, action: &str, point: &str) {
@@ -198,6 +234,223 @@ fn uncertain_recovery_preserves_live_and_displaced_bytes() {
             );
             assert!(journal.exists());
             assert_eq!((fs::read(&note).unwrap(), fs::read(&slot).ok()), bytes);
+        }
+    }
+}
+
+fn check_group(stage: &str, recovery: Option<&str>, forward: bool) {
+    let (fixture, reader) = Fixture::three();
+    let root = fixture.0.join("library");
+    let original = reader.list_notes().unwrap();
+    let previous: Vec<_> = reader
+        .revisions()
+        .unwrap()
+        .into_iter()
+        .map(|g| g.operation)
+        .collect();
+    fixture.kill("group", stage);
+    let committed = matches!(stage, "marked" | "committed" | "retired");
+    if forward {
+        // Model a committed plan with known opposite pairs still on disk.
+        // Recreate both legal slot permutations, including history.
+        let journal = fixture.journal();
+        let operation = journal.file_name().unwrap().to_str().unwrap();
+        let notes = super::Directory::open(&root.join("notes")).unwrap();
+        for (i, note) in original.iter().enumerate() {
+            notes
+                .swap(
+                    note.relative_path().file_name().unwrap(),
+                    format!(".mn-{operation}-{i}.old").as_ref(),
+                )
+                .unwrap();
+        }
+        fs::rename(
+            root.join("history").join(operation),
+            journal.join("revision"),
+        )
+        .unwrap();
+    }
+    if let Some(point) = recovery {
+        fixture.kill("recover", point);
+    }
+    // A long-lived reader must recover too. Compare exact sources, the
+    // complete previous history and the membership of the one new group.
+    let mut snapshot = None;
+    for attempt in 0..3 {
+        let reopened;
+        let library = if attempt == 0 {
+            &reader
+        } else {
+            reopened = Library::open(&root).unwrap();
+            &reopened
+        };
+        let live = library.list_notes().unwrap();
+        let mut groups = library.revisions().unwrap();
+        assert_eq!(
+            groups.len(),
+            previous.len() + usize::from(committed),
+            "{stage}"
+        );
+        let mut expected = original
+            .iter()
+            .map(|n| n.source().to_owned())
+            .collect::<Vec<_>>();
+        if committed {
+            let group = groups.remove(0);
+            let preview = library.preview_revision(&group.operation).unwrap();
+            assert_eq!(preview.entries.len(), 3);
+            for (i, entry) in preview.entries.iter().enumerate() {
+                assert_eq!(
+                    entry.before.as_ref().unwrap().source(),
+                    original[i].source()
+                );
+                assert_eq!(entry.after.body(), ["Один", "Два", "Три"][i]);
+                expected[i] = entry.after.source().to_owned();
+            }
+        }
+        assert_eq!(
+            groups.into_iter().map(|g| g.operation).collect::<Vec<_>>(),
+            previous
+        );
+        let sources = live
+            .iter()
+            .map(|n| n.source().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(sources, expected, "{stage}/{recovery:?}");
+        assert_eq!(&sources, snapshot.get_or_insert(sources.clone()));
+        assert!(
+            fs::read_dir(root.join(".mnemode/transactions"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn three_documents_and_revision_survive_each_publication_boundary() {
+    for point in [
+        "building",
+        "staged",
+        "history",
+        "marker",
+        "marked",
+        "committed",
+        "retired",
+    ] {
+        check_group(point, None, false);
+    }
+    for stage in [
+        "staging",
+        "prepared",
+        "swapped",
+        "exchanged",
+        "retaining",
+        "published",
+    ] {
+        for ordinal in 1..=3 {
+            check_group(&format!("{stage}:{ordinal}"), None, false);
+        }
+    }
+}
+
+#[test]
+fn interrupted_group_recovery_resumes_in_both_directions() {
+    for (stage, forward) in [("history", false), ("committed", true)] {
+        for point in [
+            "classified",
+            "restored:1",
+            "restored:2",
+            "restored:3",
+            "selected:1",
+            "selected:2",
+            "selected:3",
+            "recovered-history",
+            "retired",
+        ] {
+            check_group(stage, Some(point), forward);
+        }
+    }
+}
+
+#[test]
+fn damaged_last_member_or_history_blocks_every_recovery_write() {
+    for damage in ["third", "slot", "history", "duplicate", "omitted", "link"] {
+        let (fixture, library) = Fixture::three();
+        let root = fixture.0.join("library");
+        let notes = library.list_notes().unwrap();
+        fixture.kill("group", "history");
+        let journal = fixture.journal();
+        let operation = journal.file_name().unwrap().to_str().unwrap();
+        let plan = journal.join("prepared.json");
+        let manifest = root.join("history").join(operation).join("revision.json");
+        let slot = root.join(format!("notes/.mn-{operation}-2.old"));
+        let last = root.join(notes[2].relative_path());
+        match damage {
+            "third" => fs::write(&last, "Другая версия").unwrap(),
+            "slot" => fs::write(&slot, "Запоздавшая правка").unwrap(),
+            "link" => {
+                fs::remove_file(&slot).unwrap();
+                std::os::unix::fs::symlink(&last, &slot).unwrap();
+            }
+            "history" => fs::write(&manifest, "{}").unwrap(),
+            "duplicate" | "omitted" => {
+                let mut value: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+                if damage == "duplicate" {
+                    value["changes"][2]["path"] = value["changes"][1]["path"].clone();
+                } else {
+                    value["changes"].as_array_mut().unwrap().remove(2);
+                }
+                fs::write(&plan, value.to_string()).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let evidence = || {
+            let mut paths = notes
+                .iter()
+                .map(|n| root.join(n.relative_path()))
+                .collect::<Vec<_>>();
+            paths.extend((0..3).map(|i| root.join(format!("notes/.mn-{operation}-{i}.old"))));
+            paths.extend([manifest.clone(), plan.clone()]);
+            paths
+                .into_iter()
+                .map(|p| fs::read(p).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let before = evidence();
+        for _ in 0..2 {
+            assert!(
+                matches!(library.revision_pins(), Err(Error::Conflict { .. })),
+                "{damage}"
+            );
+            assert_eq!(before, evidence(), "{damage}");
+        }
+    }
+}
+
+#[test]
+fn interrupted_coalescing_preserves_immediate_and_original_bases() {
+    for (stage, expected) in [
+        ("history", "Один"),
+        ("committed", "Два"),
+        ("retired", "Два"),
+    ] {
+        let fixture = Fixture::new();
+        let library = Library::open(fixture.0.join("library")).unwrap();
+        let base = library.inbox().unwrap();
+        library.autosave(&base, "Один").unwrap();
+        fixture.kill("idle", stage);
+        for _ in 0..2 {
+            assert_eq!(library.inbox().unwrap().body(), expected);
+            assert_eq!(library.revisions().unwrap().len(), 1, "{stage}");
+            let op = &library.revisions().unwrap()[0].operation;
+            let group = library.preview_revision(op).unwrap();
+            assert_eq!(
+                group.entries[0].before.as_ref().unwrap().source(),
+                base.source()
+            );
+            assert_eq!(group.entries[0].after.body(), expected);
         }
     }
 }

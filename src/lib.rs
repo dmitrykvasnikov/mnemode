@@ -6,6 +6,6 @@ mod format;
 mod local;
 mod store;
 
-pub use app::{Library, Note, NoteEdit};
+pub use app::{ChangeSet, Library, Note, NoteEdit, Revision, RevisionEntry, RevisionPreview};
 pub use error::Error;
 pub use local::DraftSession;

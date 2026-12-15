@@ -43,6 +43,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | `library create` | Initializes a fresh directory under an existing parent. |
 | `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox. Prints the full Inbox ID. An omitted argument reads stdin through EOF. |
 | `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
+| [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
 
 Quote text containing spaces and use `capture -- '…'` for text beginning with a hyphen. Pass quoted text or a pipe to capture. An empty or whitespace-only capture is a usage error. Commands print data to stdout and diagnostics to stderr.
@@ -74,6 +75,51 @@ Run this example from the repository root with the staged Cargo cache. Each comm
 )
 ```
 
+## Inspect and restore revisions
+
+Run the following commands with `mnemode --library PATH`. Use the full operation and note IDs printed by `history list`. History records changed saves, captures and new notes. Each row represents one complete operation, even when it affected several notes.
+
+| Command | Result |
+|---|---|
+| `history list` | Newest first, with tab-separated operation ID, UTC time, save type and comma-separated note IDs. |
+| `history preview OP` | A confirmation token on the first line, followed by each note ID and SHA-256 values for the original, saved and current sources. A dash means absent. |
+| `history show OP ID` | Exact saved Markdown including front matter. Add `--before` to see the original. No original exists for a new note. |
+| `history undo OP` | Reverse all edits in the group if every saved version still matches disk. Undo cannot delete a newly created note. |
+| `history restore OP --expect TOKEN` | Restore the saved titles and bodies across the group. Add `--before` to select the originals after reviewing intervening edits. |
+
+Review every member with `history show` and compare against the live sources before using the token. Restore rechecks the operation, local library, current paths and raw digests under the write lock. If the preview is stale, review a fresh one. An absent note, different creation time or home, duplicate identity or conflicting title stops the edit. Undo and restore preserve other current header fields, stamp changed notes with a fresh modification time and print the new operation ID. A request that would change nothing leaves history alone and reports a conflict. The history viewer has no Markdown execution or rendering step.
+
+This disposable example restores the first capture after a second save, then undoes the restore.
+
+```sh
+(
+  set -eu
+  mn_bin="${CARGO_TARGET_DIR:-target}/debug/mnemode"
+  demo_dir="$(mktemp -d)"
+  trap 'rm -rf -- "$demo_dir"' EXIT
+  demo_library() { "$mn_bin" --library "$demo_dir/library" "$@"; }
+  demo_library library create
+  id="$(printf '%s\n' 'Привет' | demo_library capture)"
+  first="$(demo_library show "$id")"
+  op="$(demo_library history list | cut -f1)"
+  printf '%s\n' 'Ещё одна запись' | demo_library capture
+  second="$(demo_library show "$id")"
+  demo_library history show "$op" "$id"
+  demo_library show "$id"
+  preview="$(demo_library history preview "$op")"
+  printf '%s\n' "$preview"
+  token="$(printf '%s\n' "$preview" | head -n 1)"
+  restored="$(demo_library history restore "$op" --expect "$token")"
+  test "$(demo_library show "$id")" = "$first"
+  demo_library history undo "$restored"
+  test "$(demo_library show "$id")" = "$second"
+)
+```
+
+**Retention.** By default the store keeps the latest 20 distinct saved sources per note, identified by their raw digest. It keeps both images of a group while any member needs it. A note can therefore appear in more than 20 groups. Pass `--revision-limit N` with a positive integer to a writing command or terminal invocation to change the limit for that run. Lowering it can expire older groups throughout the library on the next save. A later increase cannot recover them. Read-only history commands never request expiry.
+
+Consecutive idle saves to the same note within 30 seconds coalesce when the previous saved source and path match the new base. The newest group keeps the first original and the latest result. Captures, explicit saves, exit flushes that write changes and other operations break the chain. Retention runs after commit and journal retirement. An interrupted cleanup can leave extra data until the next successful save. Preserve any leftovers for inspection.
+
 ## Terminal Inbox editor
 
 Run `mnemode --library /path/to/library` from a terminal. The editor opens the Inbox selected by the library and displays its Markdown source. Use the arrow keys, Home, End, Page Up and Page Down to move. Type or paste to edit, and use Backspace or Delete to remove text.
@@ -87,7 +133,7 @@ Run `mnemode --library /path/to/library` from a terminal. The editor opens the I
 
 The editor periodically checks the open note by ID. A clean buffer reloads automatically. A dirty buffer keeps its text and stops autosaving on conflict. Each edit also checkpoints a private draft. **Unprotected draft** means that recovery cannot be relied on. Keep the editor open until you can save, copy the text or restore access to private storage. See [recovery](#recover-an-interrupted-edit) for the controls.
 
-Run W1 and the single-note part of W11 on Linux with Python 3.11 or later. These tests use disposable CLI libraries, isolated private state and 80×24 pseudo-terminals.
+Run W1, the terminal part of W11 and the idle revision checks on Linux with Python 3.11 or later. These tests use disposable CLI libraries, isolated private state and 80×24 pseudo-terminals.
 
 ```sh
 cargo build --frozen
@@ -112,14 +158,34 @@ Private files live under `$XDG_STATE_HOME/mnemode`, defaulting to `$HOME/.local/
 
 ## Recover an interrupted library write
 
-Normal opens and subsequent operations check for a pending transaction under `.mnemode/transactions/<operation>/`. Leave `.mnemode/lock` in place. Recovery takes exclusive access. It validates the single-note plan, the required images in `objects/`, the live path and its sibling slot. A prepared plan without a commit marker selects the previous state, including absence for a new note. A valid `committed` marker selects the new state. Reopening again leaves the result unchanged. Check `show` before retrying an interrupted capture. A fresh shell invocation is a new append.
+Run `mnemode --library PATH list` to resume recovery. Normal opens and subsequent operations check for pending work, including in an already running editor. Leave `.mnemode/lock` in place. Recovery takes the exclusive library lock and checks the complete plan, required objects, revision directory and every live and displaced file before changing any pair. A second interruption follows the same rule. Reopen twice and check `show` and `history list` before retrying an interrupted capture. Each fresh invocation appends again.
 
-- Keep hidden files alongside the notes. `.mn-<operation>-0.old` retains the displaced inode or the rolled-back proposal. An external program with an open handle may still write to it. Earlier saves may have a note ID in place of the ordinal. Unpublished `.part` files and `.building` directories can contain work that never reached preparation.
-- If access or space runs out, restore it and retry opening. On a conflict, batch commands exit 4 with a diagnostic on stderr. Stop writers, preserve the complete directory including hidden files and private drafts, and investigate on a separate copy. Compare the live note, `.part`, `.new` or `.old` slot and the objects named by `prepared.json`. Use `sha256sum` on those files. The marker must contain the prepared file's SHA-256 and one line feed.
-- Keep any third version separately. If the expected files can be independently verified, restore the matching pair on the copy, reopen twice and check both versions. For an older unclaimed `.new`, preserve it outside the copy's notes tree before reopening the copy. Never guess a marker, discard a suspect slot or edit a damaged plan to force recovery. If the pair is uncertain, keep the original evidence and recover the text manually into a fresh library.
+| Evidence on disk | What survives reopening |
+|---|---|
+| Only `.mnemode/<operation>.building/` and sibling `.part` files | The original notes and history remain active. Unclaimed staging stays available for inspection. |
+| `.mnemode/transactions/<operation>/prepared.json` without `committed` | The complete previous set, including absence for a new note. The proposed revision is withdrawn. A `marker.tmp` file alone has no authority. |
+| A matching `committed` marker | The complete new set and its one revision group. The marker contains the SHA-256 of `prepared.json` followed by a line feed. |
+| Retired or expired directories under `.mnemode/` | The selected state has already been published. An interrupted cleanup can leave `<operation>.retired` or `<operation>.expired`. Neither authorizes replay. |
+| An unknown version, unrelated digest, missing object or ambiguous slot | Recovery stops. Batch commands report the conflict on stderr and return 4. Preserve all versions. |
+
+- A prepared journal contains synchronized `objects/<sha256>` images and ordered changes. The first entries identify note paths. Each zero-based ordinal selects its sibling `.mn-<operation>-<ordinal>.part`, `.new` or `.old` slot. A replacement keeps the actual displaced file or rolled-back proposal in `.old`. Earlier saves may use a note ID in the slot name. These hidden files can receive late writes through an external handle and are outside history expiry.
+- The remaining entries describe a complete revision staged in the journal's `revision/` directory and published together at `history/<operation>/`. Its `revision.json` lists only authored changes. Its `objects/` stores both sides by SHA-256. During an autosave burst the journal preserves the immediate rollback base and the revision preserves the start of the burst. Older single-note journals without a revision remain recoverable.
+- For space or permission failures restore access or free space and reopen. For a conflict stop writers, preserve the entire directory including hidden files and private drafts, and investigate on a separate copy. Compare each live file, slot and object against the plan with `sha256sum`. Check the revision at both possible locations. Exactly one should exist for a pending operation with history.
+- Keep any third version separately. If all expected pairs can be independently verified, restore them on the copy, reopen twice and compare every member and history entry. For an older unclaimed `.new`, preserve it outside the copy's notes tree before reopening. Never guess a marker, discard a suspect slot or edit a damaged plan to force recovery. If uncertain, keep the evidence and recover the text manually into a fresh library. Uncoordinated external programs can observe intermediate files.
 
 ## Shared library operations
 
 The shared Rust API lives in `src/lib.rs`. `Library::create` takes a fresh path under an existing directory and initializes an empty Inbox. `Library::open` opens existing libraries. Use `inbox` or `read_note` to obtain a snapshot and pass it to `edit_note` with the title or body fields to change. `create_note` defaults to Inbox when given no folder ID.
 
-Run `cargo test --frozen --test library` for the process-exit check and golden-fixture tests. Run `cargo test --frozen --lib store::crash_tests` for the disposable writer and recovery kills and `cargo test --frozen --test cli` for separate capture processes and conflict exit codes. The crash barriers exist only in the unit-test build. The store needs Linux no-replace rename, atomic exchange, file locking and directory sync. Single-note recovery currently retains displaced versions without pruning. Grouped changes and revision retention belong to Task 08.
+Pass a slice of snapshot and `NoteEdit` pairs to `Library::edit_notes`. The returned `ChangeSet` contains snapshots in input order and one operation ID, or no ID for a no-op. Use `revisions`, `preview_revision`, `undo_revision`, `restore_revision` and `restore_before` for the same operations as the CLI. Configure a handle with `with_revision_limit`. The editor calls `autosave` only for idle saves.
+
+`revision_pins` reports managed digests on either side of retained revisions after pending recovery. It never follows external paths or deletes files. Treat any error as an incomplete inventory. A future purge must recheck references under its own write lock, including active notes, Trash and any new pending work.
+
+Run these checks using disposable libraries. The kill barriers exist only in the unit-test build. The store requires Linux no-replace rename, atomic exchange, file locking and directory sync. Keep history and the journal on the same filesystem.
+
+```sh
+cargo test --frozen --lib store::crash_tests
+cargo test --frozen --test library
+cargo test --frozen --test cli
+cargo clippy --frozen --all-targets -- -D warnings
+```

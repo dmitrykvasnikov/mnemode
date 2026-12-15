@@ -13,10 +13,16 @@ pub(crate) fn valid_short_id(id: &str) -> bool {
 }
 
 pub(crate) fn valid_library_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    id.len() == 32 && lower_hex(id)
+}
+
+pub(crate) fn valid_digest(id: &str) -> bool {
+    id.len() == 64 && lower_hex(id)
+}
+
+fn lower_hex(id: &str) -> bool {
+    id.bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub(crate) fn random_hex_id() -> Result<String, Error> {

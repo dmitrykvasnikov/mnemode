@@ -49,6 +49,31 @@ def idle_and_flush(args):
     assert not drafts(args)
 
 
+def idle_history(args):
+    with editor(args) as term:
+        term.expect(b"Quit")
+        for text in ["Начало", " фразы"]:
+            since = len(term.output)
+            term.paste(text)
+            term.expect(b"Modified", since)
+            term.expect(b"Saved", since)
+        row, = cli(args, "history", "list").splitlines()
+        op, _, kind, note_id = row.split(b"\t")
+        assert kind == b"idle"
+        assert cli(args, "history", "show", op, note_id).endswith("Начало фразы".encode())
+        assert cli(args, "history", "show", op, note_id, "--before").endswith(b"---\n")
+        since = len(term.output)
+        term.paste("!")
+        term.send(SAVE)
+        term.expect(b"Saved", since)
+        term.paste(" Ещё")
+        term.send(QUIT)
+        term.finish()
+    rows = cli(args, "history", "list").splitlines()
+    assert [row.split(b"\t")[2] for row in rows] == [b"save", b"save", b"idle"]
+    assert cli(args, "show") == "Начало фразы! Ещё".encode()
+
+
 def clean_external_then_dirty_capture(args):
     path = note(args)
     with editor(args) as term:
@@ -232,7 +257,7 @@ def unavailable_private_storage(args):
 
 
 def main(binary):
-    for case in [idle_and_flush, killed_editor, clean_external_then_dirty_capture,
+    for case in [idle_and_flush, idle_history, killed_editor, clean_external_then_dirty_capture,
                  two_dirty_sessions, failed_exit_flush, damaged_checkpoint,
                  unavailable_private_storage]:
         with tempfile.TemporaryDirectory(prefix="mnemode-07-") as root:

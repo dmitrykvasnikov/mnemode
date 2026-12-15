@@ -1,16 +1,21 @@
-//! Single-note format-v1 transactions. A replacement always has two inodes.
-//! Before commit, an exchange in either direction is itself restartable.
-use super::{Directory, io_error};
+//! The commit marker selects one side of the entire prepared plan.
+//! Validate every pair before recovery moves even the first inode.
+use super::{
+    Directory,
+    history::{Change, Group, Version, images},
+    io_error,
+};
 use crate::{
     Error,
     domain::{checksum, digest, random_hex_id, valid_library_id},
-    format::{companion::CheckedJson, note::Document},
+    format::companion::CheckedJson,
 };
 use rustix::fs::{self, RenameFlags};
-use serde_json::{Value, json};
-use std::{ffi::OsStr, io, path::Path};
+use serde_json::json;
+use std::{collections::BTreeMap, ffi::OsStr, io};
 
 struct Target<'a> {
+    change: &'a Change,
     dir: Directory,
     name: &'a OsStr,
     part: String,
@@ -18,23 +23,28 @@ struct Target<'a> {
     old: String,
 }
 
+struct Pair<'a> {
+    published: bool,
+    slot: Option<&'a str>,
+}
+
 impl<'a> Target<'a> {
-    fn open(root: &Directory, path: &'a str, operation: &str) -> Result<Self, Error> {
-        let invalid = || Error::conflict(format!("unsafe note path {path:?}"));
-        let mut parts = path.split('/');
-        if parts.next() != Some("notes") || !path.ends_with(".md") || path.contains('\0') {
-            return Err(invalid());
-        }
-        let name = parts.next_back().ok_or_else(invalid)?;
+    // All paths have already passed history::note_path. Walk with NOFOLLOW.
+    fn open(
+        root: &Directory,
+        change: &'a Change,
+        operation: &str,
+        ordinal: usize,
+    ) -> Result<Self, Error> {
+        let mut parts = change.path.split('/');
+        let name = parts.next_back().unwrap();
         let mut dir = root.child("notes")?;
-        for component in parts {
-            if matches!(component, "" | "." | "..") {
-                return Err(invalid());
-            }
+        for component in parts.skip(1) {
             dir = dir.child(component)?;
         }
-        let stem = format!(".mn-{operation}-0");
+        let stem = format!(".mn-{operation}-{ordinal}");
         Ok(Self {
+            change,
             dir,
             name: name.as_ref(),
             part: format!("{stem}.part"),
@@ -51,60 +61,168 @@ impl<'a> Target<'a> {
         }
     }
 
-    // Only the two exact permutations of the prepared images are legal.
-    // Unknown bytes, duplicate slots and missing displaced inodes all stop here.
-    fn select(&self, before: Option<&str>, after: &str, committed: bool) -> Result<(), Error> {
-        let conflict = || {
-            Error::conflict(format!(
-                "compare {} with {} and retained slots in {}",
-                self.dir.path.join(self.name).display(),
-                self.new,
-                self.dir.path.display()
-            ))
+    fn conflict(&self) -> Error {
+        Error::conflict(format!(
+            "compare {} with {} and retained slots in {}",
+            self.dir.path.join(self.name).display(),
+            self.new,
+            self.dir.path.display()
+        ))
+    }
+
+    fn stage(&self, version: &Version) -> Result<(), Error> {
+        let permissions = if let Some(expected) = &self.change.before {
+            let (current, meta) = self.dir.read_with_meta(self.name)?;
+            if checksum(&current) != *expected {
+                return Err(self.conflict());
+            }
+            Some(meta.permissions())
+        } else {
+            if self.dir.exists(self.name)? {
+                return Err(self.conflict());
+            }
+            None
         };
+        self.dir.write_new(
+            self.part.as_ref(),
+            version.after.source.as_bytes(),
+            permissions,
+        )?;
+        self.dir.sync()
+    }
+
+    // The displaced file may itself have a writer. Missing, additional and
+    // unrelated inodes are conflicts even if the live path already matches.
+    fn inspect(&self) -> Result<Pair<'_>, Error> {
         let live = self.image(self.name)?;
         let mut slot = None;
         for name in [&self.part, &self.new, &self.old] {
             if let Some(image) = self.image(name.as_ref())?
-                && slot.replace((name, image)).is_some()
+                && slot.replace((name.as_str(), image)).is_some()
             {
-                return Err(conflict());
+                return Err(self.conflict());
             }
         }
-        let desired = if committed { Some(after) } else { before };
-        let other = if committed { before } else { Some(after) };
         let retained = slot.as_ref().map(|(_, image)| image.as_str());
-        if (live.as_deref(), retained) == (other, desired) {
-            match (desired, slot.as_ref()) {
-                (Some(_), Some((name, _))) => {
-                    if other.is_some() {
-                        self.dir.swap(name.as_ref(), self.name)?;
+        let before = self.change.before.as_deref();
+        let after = Some(self.change.after.as_str());
+        let pair = (live.as_deref(), retained);
+        if pair != (before, after) && pair != (after, before) {
+            return Err(self.conflict());
+        }
+        Ok(Pair {
+            published: pair == (after, before),
+            slot: slot.map(|(name, _)| name),
+        })
+    }
+
+    fn verify(&self, committed: bool) -> Result<(), Error> {
+        let pair = self.inspect()?;
+        if pair.published != committed || pair.slot.is_some_and(|s| s != self.old) {
+            return Err(self.conflict());
+        }
+        Ok(())
+    }
+
+    fn publish(&self, version: &Version) -> Result<(), Error> {
+        let pair = self.inspect()?;
+        if pair.published || pair.slot != Some(self.new.as_str()) {
+            return Err(self.conflict());
+        }
+        if let Some(base) = &version.before {
+            self.dir.exchange(
+                self.name,
+                self.new.as_ref(),
+                self.old.as_ref(),
+                &digest(base.source.as_bytes()),
+                &digest(version.after.source.as_bytes()),
+            )?;
+        } else {
+            self.dir
+                .rename_absent(self.new.as_ref(), self.name)
+                .map_err(|error| {
+                    if error.is_io(io::ErrorKind::AlreadyExists) {
+                        self.conflict()
                     } else {
-                        self.dir.rename_absent(name.as_ref(), self.name)?;
+                        error
                     }
+                })?;
+            self.dir.sync()?;
+        }
+        self.verify(true)
+    }
+
+    fn select(&self, committed: bool) -> Result<(), Error> {
+        let pair = self.inspect()?;
+        let mut slot = pair.slot;
+        if pair.published != committed {
+            match (self.change.before.is_some(), slot) {
+                (true, Some(name)) => self.dir.swap(name.as_ref(), self.name)?,
+                (false, Some(name)) => {
+                    self.dir.rename_absent(name.as_ref(), self.name)?;
+                    slot = None;
                 }
-                (None, None) => self.dir.rename_absent(self.name, self.old.as_ref())?,
-                _ => return Err(conflict()),
+                (false, None) => self.dir.rename_absent(self.name, self.old.as_ref())?,
+                _ => return Err(self.conflict()),
             }
             self.dir.sync()?;
             #[cfg(test)]
             super::crash_tests::barrier("restored");
-        } else if (live.as_deref(), retained) != (desired, other) {
-            return Err(conflict());
         }
-        if other.is_some()
-            && let Some((name, _)) = slot
-            && name != &self.old
+        if let Some(name) = slot
+            && name != self.old
         {
             self.dir.rename_absent(name.as_ref(), self.old.as_ref())?;
         }
         self.dir.sync()?;
-        if self.image(self.name)?.as_deref() != desired
-            || self.image(self.old.as_ref())?.as_deref() != other
-        {
-            return Err(conflict());
+        self.verify(committed)
+    }
+}
+
+// One immutable revision directory represents all history file creations.
+// Exactly one location must hold all of its verified contents.
+struct RevisionSlot<'a> {
+    history: Directory,
+    journal: &'a Directory,
+    operation: &'a str,
+    library: &'a str,
+    changes: &'a [Change],
+}
+
+impl RevisionSlot<'_> {
+    fn inspect(&self, versions: &[Version]) -> Result<(bool, Group, Vec<u8>), Error> {
+        let live = self.history.exists(self.operation.as_ref())?;
+        if live == self.journal.exists("revision".as_ref())? {
+            return Err(Error::conflict("missing or duplicate revision directory"));
         }
-        Ok(())
+        let dir = if live {
+            self.history.child(self.operation)?
+        } else {
+            self.journal.child("revision")?
+        };
+        let group = Group::read(&dir, self.library, self.operation)?;
+        let manifest = dir.read("revision.json".as_ref())?;
+        if group.history_changes(&manifest) != self.changes {
+            return Err(Error::conflict(
+                "revision files disagree with prepared plan",
+            ));
+        }
+        group.verify_content(versions, &self.history, self.library)?;
+        Ok((live, group, manifest))
+    }
+
+    fn select(&self, live: bool, committed: bool) -> Result<(), Error> {
+        if live != committed {
+            if committed {
+                self.journal
+                    .move_to("revision", &self.history, self.operation)?;
+            } else {
+                self.history
+                    .move_to(self.operation, self.journal, "revision")?;
+            }
+        }
+        self.history.sync()?;
+        self.journal.sync()
     }
 }
 
@@ -118,109 +236,129 @@ impl Directory {
         )
     }
 
-    pub fn publish(
+    pub(crate) fn publish(
         &self,
         library: &str,
-        path: &Path,
-        base: Option<&[u8; 32]>,
-        bytes: &[u8],
-    ) -> Result<(), Error> {
+        versions: Vec<Version>,
+        autosave: bool,
+        limit: usize,
+    ) -> Result<String, Error> {
         let operation = random_hex_id()?;
-        let path = path
-            .to_str()
-            .ok_or_else(|| Error::invalid(Some(path), "cannot journal a non-UTF-8 path"))?;
-        let target = Target::open(self, path, &operation)?;
-        let dir = &target.dir;
-        let name = target.name;
-        let (current, permissions) = if let Some(expected) = base {
-            let (current, meta) = dir.read_with_meta(name)?;
-            if &digest(&current) != expected {
-                return Err(Error::conflict(format!("{path} changed before save")));
-            }
-            (Some(current), Some(meta.permissions()))
-        } else {
-            if dir.exists(name)? {
-                return Err(Error::conflict(format!("{path} appeared before creation")));
-            }
-            (None, None)
-        };
-        let before = current.as_deref().map(checksum);
-        let after = checksum(bytes);
-        let plan = json!({
-            "format": 1, "library_id": library, "operation": operation,
-            "changes": [{"path": path, "before": before, "after": after}]
-        })
-        .to_string();
+        let saved = versions[0].after.modified.clone();
+        let prior = self.history(library)?;
+        let mut changes = versions.iter().map(Version::change).collect::<Vec<_>>();
+        let count = changes.len();
+        let mut group = Group::new(operation.clone(), saved, versions, autosave)?;
         let state = self.child(".mnemode")?;
         let pending = state.ensure_child("transactions")?;
         let building = format!("{operation}.building");
         let journal = state.mkdir(&building)?;
         let objects = journal.mkdir("objects")?;
-        if let (Some(key), Some(data)) = (&before, current) {
-            objects.write_new(key.as_ref(), &data, None)?;
+        let history = self.ensure_child("history")?;
+        if history.exists(operation.as_ref())? {
+            return Err(Error::conflict("revision ID already exists"));
         }
-        objects.write_new(after.as_ref(), bytes, None)?;
+        // Capture immediate before images before extending an autosave burst.
+        let mut data = images(&group.versions)
+            .into_iter()
+            .map(|(key, bytes)| (key, bytes.to_owned()))
+            .collect::<BTreeMap<_, _>>();
+        if autosave && let Some(last) = prior.first() {
+            group.coalesce(last);
+        }
+        let manifest = group.manifest(library);
+        changes.extend(group.history_changes(&manifest));
+        let plan = json!({
+            "format": 1, "library_id": library, "operation": operation,
+            "changes": changes.iter().map(Change::json).collect::<Vec<_>>(),
+        })
+        .to_string();
+        data.insert(checksum(&manifest), manifest.clone());
+        for (key, bytes) in images(&group.versions) {
+            data.entry(key).or_insert_with(|| bytes.to_owned());
+        }
+        for (key, bytes) in &data {
+            objects.write_new(key.as_ref(), bytes, None)?;
+        }
         objects.sync()?;
-        dir.write_new(target.part.as_ref(), bytes, permissions)?;
-        dir.sync()?;
+        group.stage(&journal, &manifest)?;
+        let versions = Version::read(&changes[..count], &objects)?;
+        let targets = changes[..count]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Target::open(self, c, &operation, i))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (target, version) in targets.iter().zip(&versions) {
+            target.stage(version)?;
+            #[cfg(test)]
+            super::crash_tests::barrier("staging");
+        }
         journal.write_new("prepared.json".as_ref(), plan.as_bytes(), None)?;
         journal.sync()?;
-        // Publish the whole prepared directory at once. Unclaimed .part and
-        // .building files cannot authorize a write, even on a later open.
+        #[cfg(test)]
+        super::crash_tests::barrier("building");
         state.move_to(&building, &pending, &operation)?;
         #[cfg(test)]
         super::crash_tests::barrier("staged");
-        dir.rename_absent(target.part.as_ref(), target.new.as_ref())?;
-        dir.sync()?;
-        #[cfg(test)]
-        super::crash_tests::barrier("prepared");
-        if target.image(name)? != before
-            || target.image(target.new.as_ref())?.as_ref() != Some(&after)
-        {
-            return Err(Error::conflict(format!(
-                "changed during preparation: {path} and {}",
-                target.new
-            )));
+        for target in &targets {
+            target
+                .dir
+                .rename_absent(target.part.as_ref(), target.new.as_ref())?;
+            target.dir.sync()?;
+            #[cfg(test)]
+            super::crash_tests::barrier("prepared");
         }
-        if let Some(expected) = base {
-            dir.exchange(
-                name,
-                target.new.as_ref(),
-                target.old.as_ref(),
-                expected,
-                &digest(bytes),
-            )?;
-        } else {
-            dir.rename_absent(target.new.as_ref(), name)
-                .map_err(|error| {
-                    if error.is_io(io::ErrorKind::AlreadyExists) {
-                        Error::conflict(format!(
-                            "{path} appeared during creation. Compare with {}",
-                            target.new
-                        ))
-                    } else {
-                        error
-                    }
-                })?;
-            dir.sync()?;
+        let revision = RevisionSlot {
+            history,
+            journal: &journal,
+            operation: &operation,
+            library,
+            changes: &changes[count..],
+        };
+        if revision.inspect(&versions)?.0 {
+            return Err(Error::conflict("revision already published"));
         }
+        for target in &targets {
+            target.inspect()?;
+        }
+        for (target, version) in targets.iter().zip(&versions) {
+            target.publish(version)?;
+            #[cfg(test)]
+            super::crash_tests::barrier("published");
+        }
+        revision.select(false, true)?;
         #[cfg(test)]
-        super::crash_tests::barrier("published");
-        if target.image(name)?.as_ref() != Some(&after)
-            || target.image(target.old.as_ref())? != before
-        {
-            return Err(Error::conflict(format!(
-                "changed during publication: {path} and {}",
-                target.old
-            )));
+        super::crash_tests::barrier("history");
+        if !revision.inspect(&versions)?.0 {
+            return Err(Error::conflict("missing published revision"));
+        }
+        for target in &targets {
+            target.verify(true)?;
+        }
+        if journal.read("prepared.json".as_ref())? != plan.as_bytes() {
+            return Err(Error::conflict("prepared plan changed during publication"));
+        }
+        for (key, bytes) in &data {
+            if objects.read(key.as_ref())? != *bytes {
+                return Err(Error::conflict(format!(
+                    "recovery image {key} changed during publication"
+                )));
+            }
         }
         let marker = format!("{}\n", checksum(plan.as_bytes()));
         journal.write_new("marker.tmp".as_ref(), marker.as_bytes(), None)?;
+        #[cfg(test)]
+        super::crash_tests::barrier("marker");
         journal.rename_absent("marker.tmp".as_ref(), "committed".as_ref())?;
+        #[cfg(test)]
+        super::crash_tests::barrier("marked");
         journal.sync()?;
         #[cfg(test)]
         super::crash_tests::barrier("committed");
-        pending.retire(&state, &operation, before.as_deref(), &after)
+        pending.retire(&state, &operation, &data.keys().collect::<Vec<_>>(), None)?;
+        // A cleanup error must never make a committed append look retryable.
+        let _ = self.prune(library, limit, &operation);
+        Ok(operation)
     }
 
     pub fn recover(&self, library: &str) -> Result<(), Error> {
@@ -252,55 +390,102 @@ impl Directory {
     }
 
     fn recover_one(&self, pending: &Self, library: &str, operation: &str) -> Result<(), Error> {
-        let invalid = || Error::conflict("invalid or unsupported single-note transaction");
         let journal = pending.child(operation)?;
         let raw = journal.read("prepared.json".as_ref())?;
-        let CheckedJson(plan) = serde_json::from_slice(&raw).map_err(|_| invalid())?;
-        let [change] = plan["changes"].as_array().ok_or_else(invalid)?.as_slice() else {
-            return Err(invalid());
-        };
-        if plan["format"] != 1 || plan["library_id"] != library || plan["operation"] != operation {
-            return Err(invalid());
-        }
-        let path = change["path"].as_str().ok_or_else(invalid)?;
-        let target = Target::open(self, path, operation)?;
-        let before = match change.get("before") {
-            Some(Value::Null) => None,
-            Some(Value::String(key)) => Some(key.as_str()),
-            _ => return Err(invalid()),
-        };
-        let after = change["after"].as_str().ok_or_else(invalid)?;
-        if before == Some(after) {
-            return Err(invalid());
+        let CheckedJson(plan) = serde_json::from_slice(&raw)
+            .map_err(|_| Error::conflict("invalid transaction JSON"))?;
+        let changes = Change::parse(&plan, library, operation)?;
+        let count = changes
+            .iter()
+            .take_while(|c| c.path.starts_with("notes/"))
+            .count();
+        if count == 0 {
+            return Err(Error::conflict("missing note changes"));
         }
         let objects = journal.child("objects")?;
-        let verify = |key: &str| {
-            if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(invalid());
-            }
-            let bytes = objects.read(key.as_ref())?;
-            if checksum(&bytes) != key {
-                return Err(Error::conflict(format!("damaged recovery image {key}")));
-            }
-            Document::parse(&objects.path.join(key), bytes)
-        };
-        let proposed = verify(after)?;
-        if let Some(key) = before
-            && verify(key)?.id != proposed.id
-        {
-            return Err(invalid());
-        }
+        let versions = Version::read(&changes[..count], &objects)?;
+        let targets = changes[..count]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Target::open(self, c, operation, i))
+            .collect::<Result<Vec<_>, _>>()?;
         let committed = journal.exists("committed".as_ref())?;
         if committed
             && journal.read("committed".as_ref())? != format!("{}\n", checksum(&raw)).as_bytes()
         {
             return Err(Error::conflict("damaged commit marker"));
         }
-        target.select(before, after, committed)?;
-        pending.retire(&self.child(".mnemode")?, operation, before, after)
+        let mut keys = images(&versions).into_keys().collect::<Vec<_>>();
+        let revision = if count < changes.len() {
+            let slot = RevisionSlot {
+                history: self.child("history")?,
+                journal: &journal,
+                operation,
+                library,
+                changes: &changes[count..],
+            };
+            let (live, group, manifest) = slot.inspect(&versions)?;
+            let mut required = images(&group.versions);
+            required.insert(checksum(&manifest), &manifest);
+            for (key, bytes) in required {
+                if objects.read(key.as_ref())? != bytes {
+                    return Err(Error::conflict(format!("damaged recovery image {key}")));
+                }
+                keys.push(key);
+            }
+            Some((slot, live, group))
+        } else {
+            // Task 07 journals have no revision directory.
+            if journal.exists("revision".as_ref())? {
+                return Err(Error::conflict("unclaimed revision in journal"));
+            }
+            None
+        };
+        keys.sort_unstable();
+        keys.dedup();
+        if objects.entries()?.len() != keys.len() {
+            return Err(Error::conflict("unexpected recovery images"));
+        }
+        for target in &targets {
+            target.inspect()?;
+        }
+        #[cfg(test)]
+        super::crash_tests::barrier("classified");
+        for target in &targets {
+            target.select(committed)?;
+            #[cfg(test)]
+            super::crash_tests::barrier("selected");
+        }
+        if let Some((slot, live, _)) = &revision {
+            slot.select(*live, committed)?;
+            #[cfg(test)]
+            super::crash_tests::barrier("recovered-history");
+            if slot.inspect(&versions)?.0 != committed {
+                return Err(Error::conflict("revision recovery failed"));
+            }
+        }
+        for target in &targets {
+            target.verify(committed)?;
+        }
+        let aborted = revision
+            .as_ref()
+            .filter(|_| !committed)
+            .map(|(_, _, group)| group);
+        pending.retire(
+            &self.child(".mnemode")?,
+            operation,
+            &keys.iter().collect::<Vec<_>>(),
+            aborted,
+        )?;
+        if committed && revision.is_some() {
+            // Complete coalescing without assuming the interrupted writer's
+            // private limit. Otherwise leave expiry to the next normal save.
+            let _ = self.prune(library, usize::MAX, operation);
+        }
+        Ok(())
     }
 
-    fn move_to(&self, name: &str, destination: &Self, to: &str) -> Result<(), Error> {
+    pub(super) fn move_to(&self, name: &str, destination: &Self, to: &str) -> Result<(), Error> {
         fs::renameat_with(
             &self.file,
             name,
@@ -317,21 +502,36 @@ impl Directory {
         &self,
         state: &Self,
         operation: &str,
-        before: Option<&str>,
-        after: &str,
+        keys: &[&String],
+        aborted: Option<&Group>,
     ) -> Result<(), Error> {
         let retired = format!("{operation}.retired");
         self.move_to(operation, state, &retired)?;
-        // Cleanup is optional once retirement is durable. Never turn a
-        // committed capture into a retry because garbage collection failed.
-        let _ = state.clean_retired(&retired, before, after);
+        #[cfg(test)]
+        super::crash_tests::barrier("retired");
+        let _ = state.clean_retired(&retired, keys, aborted);
         Ok(())
     }
 
-    fn clean_retired(&self, name: &str, before: Option<&str>, after: &str) -> Result<(), Error> {
+    fn clean_retired(
+        &self,
+        name: &str,
+        keys: &[&String],
+        aborted: Option<&Group>,
+    ) -> Result<(), Error> {
         let journal = self.child(name)?;
+        if let Some(group) = aborted {
+            let revision = journal.child("revision")?;
+            let objects = revision.child("objects")?;
+            for key in images(&group.versions).into_keys() {
+                objects.remove(&key, false)?;
+            }
+            revision.remove("objects", true)?;
+            revision.remove("revision.json", false)?;
+            journal.remove("revision", true)?;
+        }
         let objects = journal.child("objects")?;
-        for key in before.into_iter().chain([after]) {
+        for key in keys {
             objects.remove(key, false)?;
         }
         journal.remove("objects", true)?;

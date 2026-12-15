@@ -2,6 +2,7 @@ use clap::{Arg, ArgMatches, Command, value_parser};
 use mnemode::{Error, Library};
 use std::{
     io::{self, IsTerminal, Read, Write},
+    num::NonZeroUsize,
     path::PathBuf,
     process::ExitCode,
 };
@@ -20,6 +21,10 @@ pub(crate) fn run() -> ExitCode {
                 .global(true)
                 .help("Select a library directory for this invocation"),
         )
+        .arg(Arg::new("revision-limit").long("revision-limit").global(true)
+            .value_name("N").value_parser(value_parser!(NonZeroUsize))
+            .help("Retain N distinct saves per note after writes (default 20, minimum 1)"))
+        .subcommand(history_command())
         .subcommand(
             Command::new("library")
                 .about("Manage libraries")
@@ -56,8 +61,18 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
             code: 3,
             detail: "select a library with --library PATH".into(),
         })?;
-    let Some((command, args)) = matches.subcommand() else {
+    let open = || -> Result<Library, Error> {
         let library = Library::open(path)?;
+        Ok(
+            if let Some(limit) = matches.get_one::<NonZeroUsize>("revision-limit") {
+                library.with_revision_limit(*limit)
+            } else {
+                library
+            },
+        )
+    };
+    let Some((command, args)) = matches.subcommand() else {
+        let library = open()?;
         let inbox = library.inbox()?;
         return Ok(crate::tui::run(library, inbox)?);
     };
@@ -66,13 +81,14 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "library" => {
             Library::create(path)?;
         }
+        "history" => history(&open()?, args, &mut output)?,
         "capture" => {
             let text = capture_text(args)?;
-            let inbox = Library::open(path)?.capture(&text)?;
+            let inbox = open()?.capture(&text)?;
             writeln!(output, "{}", inbox.id())?;
         }
         "show" => {
-            let library = Library::open(path)?;
+            let library = open()?;
             let note = match args.get_one::<String>("id") {
                 Some(id) => library.read_note(id)?,
                 None => library.inbox()?,
@@ -80,7 +96,7 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
             output.write_all(note.body().as_bytes())?;
         }
         "list" => {
-            for note in Library::open(path)?.list_notes()? {
+            for note in open()?.list_notes()? {
                 let mut title = String::new();
                 for ch in note.title().chars() {
                     if ch.is_control() || ch == '\\' {
@@ -95,6 +111,133 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         _ => unreachable!("clap validates subcommands"),
     }
     Ok(output.flush()?)
+}
+
+fn history_command() -> Command {
+    let operation = || {
+        Arg::new("operation")
+            .required(true)
+            .help("Full operation ID from history list")
+    };
+    let before = || {
+        Arg::new("before")
+            .long("before")
+            .action(clap::ArgAction::SetTrue)
+            .help("Select the version before the edit")
+    };
+    Command::new("history")
+        .about("Inspect and reverse saved note edits")
+        .subcommand_required(true)
+        .subcommand(Command::new("list").about("List retained groups, newest first"))
+        .subcommand(
+            Command::new("preview")
+                .arg(operation())
+                .about("Print a restore token and the affected note versions"),
+        )
+        .subcommand(
+            Command::new("show")
+                .arg(operation())
+                .arg(Arg::new("id").required(true).help("Full note ID"))
+                .arg(before())
+                .about("Write one saved Markdown source including its header"),
+        )
+        .subcommand(
+            Command::new("restore")
+                .arg(operation())
+                .arg(before())
+                .arg(
+                    Arg::new("expect")
+                        .long("expect")
+                        .required(true)
+                        .value_name("TOKEN")
+                        .help("First line of history preview for this group"),
+                )
+                .about("Restore the group's saved titles and bodies as a new change"),
+        )
+        .subcommand(
+            Command::new("undo")
+                .arg(operation())
+                .about("Reverse the entire edit if all saved versions are still current"),
+        )
+}
+
+fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Result<(), Failure> {
+    let (command, args) = args.subcommand().expect("required history command");
+    if command == "list" {
+        for revision in library.revisions()? {
+            let kind = if revision.autosave { "idle" } else { "save" };
+            writeln!(
+                output,
+                "{}\t{}\t{kind}\t{}",
+                revision.operation,
+                revision.saved,
+                revision.notes.join(",")
+            )?;
+        }
+        return Ok(());
+    }
+    let op = args.get_one::<String>("operation").unwrap();
+    match command {
+        "show" => {
+            let id = args.get_one::<String>("id").unwrap();
+            let entry = library
+                .preview_revision(op)?
+                .entries
+                .into_iter()
+                .find(|e| e.after.id() == id)
+                .ok_or_else(|| Failure {
+                    code: 3,
+                    detail: format!("note {id:?} is absent from the revision"),
+                })?;
+            let note = if args.get_flag("before") {
+                entry.before.ok_or_else(|| Failure {
+                    code: 3,
+                    detail: "note did not exist before creation".into(),
+                })?
+            } else {
+                entry.after
+            };
+            output.write_all(note.source().as_bytes())?;
+        }
+        "preview" => {
+            let preview = library.preview_revision(op)?;
+            writeln!(output, "{}", preview.expected)?;
+            writeln!(output, "note\tbefore\tsaved\tcurrent")?;
+            let hash = |note: Option<&mnemode::Note>| {
+                note.map_or_else(
+                    || "-".into(),
+                    |n| {
+                        n.digest()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>()
+                    },
+                )
+            };
+            for entry in preview.entries {
+                writeln!(
+                    output,
+                    "{}\t{}\t{}\t{}",
+                    entry.after.id(),
+                    hash(entry.before.as_ref()),
+                    hash(Some(&entry.after)),
+                    hash(entry.current.as_ref())
+                )?;
+            }
+        }
+        "restore" => {
+            let expected = args.get_one::<String>("expect").unwrap();
+            let operation = if args.get_flag("before") {
+                library.restore_before(op, expected)?
+            } else {
+                library.restore_revision(op, expected)?
+            };
+            writeln!(output, "{operation}")?;
+        }
+        "undo" => writeln!(output, "{}", library.undo_revision(op)?)?,
+        _ => unreachable!("clap validates history commands"),
+    }
+    Ok(())
 }
 
 fn capture_text(args: &ArgMatches) -> Result<String, Failure> {

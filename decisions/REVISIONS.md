@@ -1,0 +1,24 @@
+# Task 08 · Revision groups in format v1
+
+**Implemented 15 December 2026.** This clarifies [format v1](FORMAT.md#publication-and-recovery) for active note edits and creation under the [transaction rules](ARCHITECTURE.md#transaction-and-restart-rules). It supersedes no product decision. The [handoff](../sessions/08.md) records verification and limits.
+
+## Publication
+
+A new prepared plan lists the note files in edit order, then `history/<operation>/revision.json` and every `history/<operation>/objects/<sha256>` in digest order. Each history entry is a creation with an absent base. The journal stores all images by digest, including the revision manifest. Notes use individual sibling slots. The complete immutable history directory uses one slot at `revision/` in the journal and one no-replace directory rename to its live name. This keeps incomplete groups out of the history namespace and requires the journal and history to share a filesystem.
+
+Recovery validates both the structure and bytes of the group against the plan, including every note ID and image, before touching any live file. The marker selects the same side for the notes and revision. Rollback moves a published group back into the journal. Ordinary readers take the library lock and recover first. A writer that saved history separately after commit could lose the entire undo record in a crash.
+
+## Coalescing and expiry
+
+The manifest records the operation, library ID, format, saved UTC time, ordered note IDs and content changes. It never contains history writes. Two optional fields refine the v1 record.
+
+- `autosave: true` identifies an idle save of one existing note.
+- `coalesces` names the previous autosave operation when the two saves are consecutive, at most 30 seconds apart with increasing timestamps, and have a matching path and exact connecting source. The interval is an implementation choice. It spans multiple two-second idle saves. Explicit changes remain separate.
+
+Every save commits independently. The journal's before image is always the last disk version. A coalesced revision instead carries the first before image and the newest after image, so undo reverses the burst. The predecessor stays intact until journal retirement. Readers can suppress a superseded group even if cleanup stopped after retirement. The predecessor ID remains in the manifest after expiry and is unnecessary for ordinary restore.
+
+Expiry keeps a whole group while any member needs it among its latest distinct raw source digests. Both sides of retained revisions pin managed bytes. A moved group is revalidated under its `.expired` name before removal. Cleanup is best effort after commit. A later write retries retention according to its own limit. Backwards time or tied save times can defer expiry. Retained sibling inodes are outside the revision limit because independent processes may still hold them open.
+
+## Current editing boundary
+
+A grouped edit accepts checked snapshots and title or body changes. A restore binds confirmation to the local directory, manifest and each current source and path. It patches supported fields in the current document so unrelated metadata survives. Undo requires exact saved sources. An intervening edit needs a fresh review before restoring either side. Undo cannot remove a new note. Structural changes, Trash and attachment moves need their own validated plans in later tasks.

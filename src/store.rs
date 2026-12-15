@@ -1,3 +1,4 @@
+pub(crate) mod history;
 mod transaction;
 
 use crate::{Error, domain::digest};
@@ -220,6 +221,8 @@ impl Directory {
                 source,
             ));
         }
+        #[cfg(test)]
+        crash_tests::barrier("swapped");
         self.sync()?;
         #[cfg(test)]
         crash_tests::barrier("exchanged");
@@ -233,6 +236,8 @@ impl Directory {
             }
         }
         self.rename_absent(staged, retained)?;
+        #[cfg(test)]
+        crash_tests::barrier("retaining");
         self.sync()
     }
 
