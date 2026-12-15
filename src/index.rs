@@ -1,0 +1,615 @@
+//! Disposable, library-scoped projections over committed sources.
+mod db;
+mod projection;
+mod source;
+#[cfg(test)]
+mod tests;
+
+pub use projection::{Link, LinkTarget, Metadata, NoteData, Section, Task};
+
+use crate::{
+    Error,
+    app::read_companion,
+    domain::{checksum, valid_short_id},
+    format::{companion::Companion, note::Document},
+    local::index_cache,
+    store::{Directory, io_error},
+};
+use db::{Db, Staged};
+use serde::{Deserialize, Serialize};
+use source::{Input, Sources};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs::{File, TryLockError},
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State {
+    Missing,
+    Current,
+    Stale,
+    Unavailable,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Current => "current",
+            Self::Stale => "stale",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoteKind {
+    Active,
+    Template,
+    Trash,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndexedNote {
+    pub path: PathBuf,
+    /// SHA-256 of the entire source. All ranges refer to these exact bytes.
+    pub digest: String,
+    pub kind: NoteKind,
+    pub data: NoteData,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Issue {
+    pub path: PathBuf,
+    pub detail: String,
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub state: State,
+    pub complete: bool,
+    pub active: usize,
+    pub templates: usize,
+    pub trash: usize,
+    pub files: usize,
+    pub pending_recovery: bool,
+    pub conflicted_ids: BTreeSet<String>,
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Debug)]
+pub struct Snapshot {
+    pub report: Report,
+    /// Unique identities in ID order, with ordinary, template and Trash roles.
+    pub notes: Vec<IndexedNote>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    Scan,
+    Verify,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Progress {
+    pub phase: Phase,
+    pub files: usize,
+}
+
+#[derive(Deserialize, Serialize)]
+enum Projection {
+    Note(Box<NoteData>),
+    Invalid(String),
+    Unexpected,
+}
+
+struct Record {
+    fingerprint: String,
+    projection: Projection,
+}
+
+type Inventory = BTreeMap<PathBuf, Record>;
+
+impl Record {
+    fn project(path: &Path, fingerprint: String, input: Input) -> (Self, String) {
+        let doc = match input {
+            Input::Unexpected => {
+                return (
+                    Self {
+                        fingerprint,
+                        projection: Projection::Unexpected,
+                    },
+                    String::new(),
+                );
+            }
+            Input::Unreadable(detail) => Err(detail.into()),
+            Input::Note(bytes) => Document::parse(path, bytes).map_err(|error| {
+                // YAML library diagnostics can contain excerpts of the input.
+                // Keep path and our own validation details in the default report.
+                match error {
+                    Error::Invalid { detail, .. } if !detail.starts_with("invalid YAML") => detail,
+                    _ => "invalid YAML front matter".into(),
+                }
+            }),
+        };
+        let (projection, text) = match doc {
+            Ok(doc) => {
+                let (data, searchable) = NoteData::project(doc);
+                (Projection::Note(Box::new(data)), searchable)
+            }
+            Err(detail) => (Projection::Invalid(detail), String::new()),
+        };
+        (
+            Self {
+                fingerprint,
+                projection,
+            },
+            text,
+        )
+    }
+
+    fn note(&self) -> Option<&NoteData> {
+        match &self.projection {
+            Projection::Note(note) => Some(note),
+            Projection::Invalid(_) | Projection::Unexpected => None,
+        }
+    }
+}
+
+/// Compare the cache with disk without creating state or replaying recovery.
+pub fn status(path: impl AsRef<Path>) -> Result<Report, Error> {
+    inspect(path.as_ref(), false)
+}
+
+/// Examine sources and their dependencies without creating state or repairing data.
+pub fn doctor(path: impl AsRef<Path>) -> Result<Report, Error> {
+    inspect(path.as_ref(), true)
+}
+
+/// Reconcile sources on open and after changes. A missing cache is created here.
+pub fn refresh(path: impl AsRef<Path>) -> Result<Snapshot, Error> {
+    update(path.as_ref(), false, None, &mut |_| true)
+}
+
+/// Return ordinary notes matching a literal token phrase. The query language
+/// and passage ranking are separate product work.
+pub fn search(path: impl AsRef<Path>, phrase: &str) -> Result<Snapshot, Error> {
+    update(path.as_ref(), false, Some(phrase), &mut |_| true)
+}
+
+/// Replace the disposable database. Returning false from progress cancels it
+/// before publication and preserves the previous cache.
+pub fn rebuild(
+    path: impl AsRef<Path>,
+    mut progress: impl FnMut(Progress) -> bool,
+) -> Result<Report, Error> {
+    Ok(update(path.as_ref(), true, None, &mut progress)?.report)
+}
+
+/// Reconcile an already initialized cache when entering the terminal editor.
+pub fn refresh_if_present(path: impl AsRef<Path>) -> Result<(), Error> {
+    let path = path.as_ref();
+    let root = Directory::open(path)?;
+    let companion = read_companion(&root)?;
+    if let Some(dir) = index_cache(&root.path, &companion.id, false)?
+        && db::present(&dir)?
+    {
+        refresh(path)?;
+    }
+    Ok(())
+}
+
+fn inspect(path: &Path, health: bool) -> Result<Report, Error> {
+    let sources = Sources::open(path, true, || Ok(()))?;
+    let cached = (|| -> Result<Option<(String, Inventory)>, Error> {
+        let Some(dir) = index_cache(&sources.root.path, &sources.companion.id, false)? else {
+            return Ok(None);
+        };
+        let _lease = db::lease(&dir, false, || Ok(()))?;
+        let Some(db) = Db::existing(&dir, &sources.companion.id, false)? else {
+            return Ok(None);
+        };
+        if health {
+            db.check()?;
+        }
+        Ok(Some(db.inventory()?))
+    })();
+    let (mut state, cached_companion, mut prior, cache_issue) = match cached {
+        Ok(Some((digest, records))) => (State::Current, digest, records, None),
+        Ok(None) => (State::Missing, String::new(), Inventory::new(), None),
+        Err(error) => (
+            State::Unavailable,
+            String::new(),
+            Inventory::new(),
+            Some(error),
+        ),
+    };
+    let mut records = Inventory::new();
+    let mut changed = cached_companion != checksum(&sources.companion.source);
+    let pending = sources.scan(Phase::Scan, &mut |_| true, |path, fingerprint, input| {
+        let old = prior
+            .remove(&path)
+            .filter(|old| old.fingerprint == fingerprint);
+        changed |= old.is_none();
+        let record = if health {
+            Record::project(&path, fingerprint, input).0
+        } else {
+            old.unwrap_or_else(|| Record::project(&path, fingerprint, input).0)
+        };
+        records.insert(path, record);
+        Ok(())
+    })?;
+    if state == State::Current && (changed || !prior.is_empty() || pending) {
+        state = State::Stale;
+    }
+    let mut snapshot = summarize(&sources.companion, records, state, pending);
+    if let Some(error) = cache_issue {
+        snapshot.report.issue("index.sqlite", error.to_string());
+    }
+    if sources.pending {
+        snapshot
+            .report
+            .issue(".mnemode/transactions", "library write recovery is pending");
+    }
+    if health {
+        diagnostics(&sources, &mut snapshot);
+    }
+    Ok(snapshot.report)
+}
+
+fn update(
+    path: &Path,
+    rebuild: bool,
+    phrase: Option<&str>,
+    progress: &mut impl FnMut(Progress) -> bool,
+) -> Result<Snapshot, Error> {
+    checkpoint(progress, Phase::Scan, 0)?;
+    for _ in 0..2 {
+        let sources = Sources::open(path, false, || checkpoint(progress, Phase::Scan, 0))?;
+        let cache = index_cache(&sources.root.path, &sources.companion.id, true)?
+            .expect("creating a cache returns its directory");
+        let _lease = db::lease(&cache, true, || checkpoint(progress, Phase::Scan, 0))?;
+        let existing = if rebuild {
+            None
+        } else {
+            Db::existing(&cache, &sources.companion.id, true)?
+        };
+        let staged = existing
+            .is_none()
+            .then(|| Staged::new(&cache))
+            .transpose()?;
+        let db = match (existing, &staged) {
+            (Some(db), _) => db,
+            (None, Some(staged)) => staged.open(&sources.companion.id)?,
+            _ => unreachable!("a missing index has a staging database"),
+        };
+        let outcome = populate(&sources, &db, phrase, progress)?;
+        drop(db);
+        if let Some(snapshot) = outcome {
+            if let Some(staged) = staged {
+                checkpoint(progress, Phase::Verify, snapshot.report.files)?;
+                staged.publish()?;
+            }
+            return Ok(snapshot);
+        }
+    }
+    Err(Error::conflict(
+        "source files changed during indexing; retry when the library is stable",
+    ))
+}
+
+fn populate(
+    sources: &Sources,
+    db: &Db,
+    phrase: Option<&str>,
+    progress: &mut impl FnMut(Progress) -> bool,
+) -> Result<Option<Snapshot>, Error> {
+    let tx = db.result(db.conn.unchecked_transaction())?;
+    let (old_companion, mut prior) = db.inventory()?;
+    let companion = checksum(&sources.companion.source);
+    let companion_changed = companion != old_companion;
+    let mut changed = companion_changed;
+    let mut records = Inventory::new();
+    let pending = sources.scan(Phase::Scan, progress, |path, fingerprint, input| {
+        let record = match prior.remove(&path) {
+            Some(record) if record.fingerprint == fingerprint => record,
+            _ => {
+                changed = true;
+                let (record, text) = Record::project(&path, fingerprint, input);
+                db.result(db::upsert(
+                    &tx,
+                    &path,
+                    &record,
+                    record.note().map(|note| (note, text.as_str())),
+                ))?;
+                record
+            }
+        };
+        records.insert(path, record);
+        Ok(())
+    })?;
+    if pending {
+        return Err(Error::conflict(
+            "pending library recovery; inspect the retained source versions with doctor",
+        ));
+    }
+    changed |= !prior.is_empty();
+    for path in prior.keys() {
+        db.result(db::remove(&tx, path))?;
+    }
+    if companion_changed {
+        db.result(tx.execute(
+            "UPDATE scope SET companion = ?1 WHERE singleton = 1",
+            [&companion],
+        ))?;
+    }
+    if changed {
+        let mut count = 0;
+        let mut same = true;
+        let pending = sources.scan(Phase::Verify, progress, |path, fingerprint, _| {
+            count += 1;
+            same &= records
+                .get(&path)
+                .is_some_and(|record| record.fingerprint == fingerprint);
+            Ok(())
+        })?;
+        if pending
+            || count != records.len()
+            || !same
+            || sources.root.has_pending()?
+            || checksum(&read_companion(&sources.root)?.source) != companion
+            || Directory::open(&sources.root.path)?.identity()? != sources.root.identity()?
+        {
+            return Ok(None);
+        }
+    }
+    let mut snapshot = summarize(&sources.companion, records, State::Current, false);
+    if let Some(phrase) = phrase {
+        let matches = db.matches(phrase)?;
+        snapshot
+            .notes
+            .retain(|note| note.kind == NoteKind::Active && matches.contains(&note.path));
+    }
+    checkpoint(progress, Phase::Verify, snapshot.report.files)?;
+    db.result(tx.commit())?;
+    Ok(Some(snapshot))
+}
+
+fn checkpoint(
+    progress: &mut impl FnMut(Progress) -> bool,
+    phase: Phase,
+    files: usize,
+) -> Result<(), Error> {
+    if progress(Progress { phase, files }) {
+        Ok(())
+    } else {
+        Err(Error::Cancelled)
+    }
+}
+
+fn wait_lock(
+    file: &File,
+    path: &Path,
+    exclusive: bool,
+    check: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    loop {
+        check()?;
+        let locked = if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match locked {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(25)),
+            Err(TryLockError::Error(error)) => return Err(io_error("lock", path, error)),
+        }
+    }
+}
+
+fn summarize(companion: &Companion, records: Inventory, state: State, pending: bool) -> Snapshot {
+    let mut report = Report {
+        state,
+        complete: !pending,
+        active: 0,
+        templates: 0,
+        trash: 0,
+        files: records.len(),
+        pending_recovery: pending,
+        conflicted_ids: BTreeSet::new(),
+        issues: Vec::new(),
+    };
+    let mut claims = BTreeMap::<String, Vec<IndexedNote>>::new();
+    for (path, record) in records {
+        let data = match record.projection {
+            Projection::Note(data) => data,
+            Projection::Invalid(detail) => {
+                report.incomplete(path, detail);
+                continue;
+            }
+            Projection::Unexpected => {
+                report.issue(path, "unexpected file in a note directory");
+                continue;
+            }
+        };
+        let kind = if path.starts_with("trash/notes") {
+            NoteKind::Trash
+        } else if companion.template_folders.contains(&data.folder) {
+            NoteKind::Template
+        } else {
+            NoteKind::Active
+        };
+        claims
+            .entry(data.id.clone())
+            .or_default()
+            .push(IndexedNote {
+                path,
+                digest: record.fingerprint,
+                kind,
+                data: *data,
+            });
+    }
+
+    let mut notes = Vec::new();
+    for (id, mut group) in claims {
+        if group.len() != 1 {
+            for note in group {
+                report.incomplete(note.path, format!("duplicate note ID {id}"));
+            }
+            report.conflicted_ids.insert(id);
+            continue;
+        }
+        let note = group.pop().expect("group of one claim");
+        if companion.retired.contains(&id) {
+            report.incomplete(note.path, format!("claims retired note ID {id}"));
+            continue;
+        }
+        if note.kind != NoteKind::Trash && !companion.folders.contains(&note.data.folder) {
+            report.incomplete(note.path, "note belongs to a missing folder");
+            continue;
+        }
+        if let Some((_, hint)) = note
+            .path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once("--"))
+            && valid_short_id(hint)
+            && hint != id
+        {
+            report.issue(
+                &note.path,
+                format!("filename suggests ID {hint}; header declares {id}"),
+            );
+        }
+        for detail in &note.data.problems {
+            report.issue(&note.path, detail);
+        }
+        match note.kind {
+            NoteKind::Active => report.active += 1,
+            NoteKind::Template => report.templates += 1,
+            NoteKind::Trash => report.trash += 1,
+        }
+        notes.push(note);
+    }
+    if !notes.iter().any(|note| {
+        note.data.id == companion.inbox_note
+            && note.kind == NoteKind::Active
+            && note.data.folder == companion.inbox_folder
+    }) {
+        report.incomplete(
+            "library.json",
+            "Inbox note is absent, conflicted or outside the Inbox folder",
+        );
+    }
+    Snapshot { report, notes }
+}
+
+impl Report {
+    fn issue(&mut self, path: impl Into<PathBuf>, detail: impl Into<String>) {
+        self.issues.push(Issue {
+            path: path.into(),
+            detail: detail.into(),
+        });
+    }
+
+    fn incomplete(&mut self, path: impl Into<PathBuf>, detail: impl Into<String>) {
+        self.complete = false;
+        self.issue(path, detail);
+    }
+}
+
+fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
+    let target: BTreeMap<_, _> = snapshot
+        .notes
+        .iter()
+        .map(|note| (note.data.id.as_str(), note))
+        .collect();
+    let mut assets = HashSet::new();
+    for note in &snapshot.notes {
+        let inline = note
+            .data
+            .links
+            .iter()
+            .filter_map(|link| match &link.target {
+                LinkTarget::Note { id, anchor } => Some((id.as_str(), anchor.as_deref())),
+                LinkTarget::Topic(_) => None,
+            });
+        let related = note
+            .data
+            .metadata
+            .related
+            .iter()
+            .map(|id| (id.as_str(), None));
+        if note.kind != NoteKind::Trash {
+            let unresolved: BTreeSet<_> = inline
+                .chain(related)
+                .filter(|(id, anchor)| match target.get(id) {
+                    None => true,
+                    Some(target) => anchor.is_some_and(|anchor| {
+                        target
+                            .data
+                            .sections
+                            .iter()
+                            .filter(|section| section.anchor.as_deref() == Some(anchor))
+                            .count()
+                            != 1
+                    }),
+                })
+                .collect();
+            for (id, anchor) in unresolved {
+                let target = match anchor {
+                    Some(anchor) => format!("{id}#{anchor}"),
+                    None => id.into(),
+                };
+                let kind = if snapshot.report.conflicted_ids.contains(id) {
+                    "conflicted"
+                } else {
+                    "unresolved"
+                };
+                snapshot
+                    .report
+                    .issue(&note.path, format!("{kind} note reference {target}"));
+            }
+        }
+
+        for digest in &note.data.managed {
+            let scope = if note.kind == NoteKind::Trash {
+                "trash/files"
+            } else {
+                "files"
+            };
+            if !assets.insert((scope, digest)) {
+                continue;
+            }
+            let bytes = if scope == "files" {
+                sources
+                    .root
+                    .child("files")
+                    .and_then(|dir| dir.read(digest.as_ref()))
+            } else {
+                // A trashed note may still share live bytes with an active one.
+                sources
+                    .root
+                    .child("files")
+                    .and_then(|dir| dir.read(digest.as_ref()))
+                    .or_else(|_| {
+                        sources
+                            .root
+                            .child("trash")?
+                            .child("files")?
+                            .read(digest.as_ref())
+                    })
+            };
+            if !matches!(bytes, Ok(bytes) if checksum(&bytes) == *digest) {
+                snapshot.report.issue(
+                    &note.path,
+                    format!("missing or damaged managed attachment {digest}"),
+                );
+            }
+        }
+    }
+}

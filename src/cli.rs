@@ -1,10 +1,14 @@
 use clap::{Arg, ArgMatches, Command, value_parser};
-use mnemode::{Error, Library};
+use mnemode::{Error, Library, index};
 use std::{
     io::{self, IsTerminal, Read, Write},
     num::NonZeroUsize,
     path::PathBuf,
     process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub(crate) fn run() -> ExitCode {
@@ -25,6 +29,8 @@ pub(crate) fn run() -> ExitCode {
             .value_name("N").value_parser(value_parser!(NonZeroUsize))
             .help("Retain N distinct saves per note after writes (default 20, minimum 1)"))
         .subcommand(history_command())
+        .subcommand(index_command())
+        .subcommand(Command::new("doctor").about("Check library health and index freshness without writing"))
         .subcommand(
             Command::new("library")
                 .about("Manage libraries")
@@ -74,6 +80,9 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
     let Some((command, args)) = matches.subcommand() else {
         let library = open()?;
         let inbox = library.inbox()?;
+        if let Err(error) = index::refresh_if_present(path) {
+            eprintln!("mnemode: index refresh failed: {error}");
+        }
         return Ok(crate::tui::run(library, inbox)?);
     };
     let mut output = io::stdout().lock();
@@ -82,6 +91,8 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
             Library::create(path)?;
         }
         "history" => history(&open()?, args, &mut output)?,
+        "doctor" => index_report(&index::doctor(path)?, &mut output)?,
+        "index" => run_index(path, args, &mut output)?,
         "capture" => {
             let text = capture_text(args)?;
             let inbox = open()?.capture(&text)?;
@@ -111,6 +122,103 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         _ => unreachable!("clap validates subcommands"),
     }
     Ok(output.flush()?)
+}
+
+fn index_command() -> Command {
+    Command::new("index")
+        .about("Inspect and rebuild the disposable index")
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("status").about("Compare the index with source files without writing"),
+        )
+        .subcommand(
+            Command::new("rebuild").about("Rebuild the index from source; press Ctrl+C to cancel"),
+        )
+        .subcommand(
+            Command::new("list")
+                .about("Refresh and list discoverable notes with source paths")
+                .arg(
+                    Arg::new("phrase")
+                        .long("phrase")
+                        .value_name("TEXT")
+                        .help("Match a literal full-text token phrase"),
+                ),
+        )
+}
+
+fn run_index(
+    path: &std::path::Path,
+    args: &ArgMatches,
+    output: &mut impl Write,
+) -> Result<(), Failure> {
+    let (command, args) = args.subcommand().expect("required index command");
+    match command {
+        "status" => index_report(&index::status(path)?, output)?,
+        "rebuild" => {
+            use signal_hook::consts::{SIGINT, SIGTERM};
+            let cancelled = Arc::new(AtomicBool::new(false));
+            for signal in [SIGINT, SIGTERM] {
+                signal_hook::flag::register(signal, Arc::clone(&cancelled))?;
+            }
+            let mut last = None;
+            let report = index::rebuild(path, |progress| {
+                if last != Some(progress) && progress.files % 100 == 0 {
+                    let phase = match progress.phase {
+                        index::Phase::Scan => "Scanning",
+                        index::Phase::Verify => "Verifying",
+                    };
+                    eprintln!("{phase} index sources ({} files)", progress.files);
+                    last = Some(progress);
+                }
+                !cancelled.load(Ordering::Relaxed)
+            })?;
+            index_report(&report, output)?;
+        }
+        "list" => {
+            let snapshot = match args.get_one::<String>("phrase") {
+                Some(phrase) => index::search(path, phrase)?,
+                None => index::refresh(path)?,
+            };
+            if !snapshot.report.complete {
+                eprintln!("mnemode: index coverage is incomplete; run doctor for affected paths");
+            }
+            for note in snapshot
+                .notes
+                .iter()
+                .filter(|note| note.kind == index::NoteKind::Active)
+            {
+                writeln!(
+                    output,
+                    "{}\t{}\t{:?}\t{:?}",
+                    note.data.id, note.data.folder, note.path, note.data.title
+                )?;
+            }
+        }
+        _ => unreachable!("clap validates index commands"),
+    }
+    Ok(())
+}
+
+fn index_report(report: &index::Report, output: &mut impl Write) -> io::Result<()> {
+    writeln!(output, "index\t{}", report.state.as_str())?;
+    writeln!(
+        output,
+        "coverage\t{}",
+        if report.complete {
+            "complete"
+        } else {
+            "incomplete"
+        }
+    )?;
+    writeln!(output, "files\t{}", report.files)?;
+    writeln!(output, "active\t{}", report.active)?;
+    writeln!(output, "templates\t{}", report.templates)?;
+    writeln!(output, "trash\t{}", report.trash)?;
+    writeln!(output, "pending_recovery\t{}", report.pending_recovery)?;
+    for issue in &report.issues {
+        eprintln!("mnemode: {:?}: {}", issue.path, issue.detail);
+    }
+    Ok(())
 }
 
 fn history_command() -> Command {
@@ -282,6 +390,7 @@ impl Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         let code = match &error {
+            Error::Cancelled => 130,
             Error::Missing { .. } => 3,
             Error::Conflict { .. } => 4,
             Error::Io { source, .. } if source.kind() == io::ErrorKind::NotFound => 3,

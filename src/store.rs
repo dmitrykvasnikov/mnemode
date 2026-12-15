@@ -69,18 +69,21 @@ impl Directory {
     }
 
     pub fn private_child(&self, name: &str) -> Result<Self, Error> {
-        let dir = self.ensure_child(name)?;
-        let meta = dir
+        self.ensure_child(name)?.check_private()
+    }
+
+    pub fn check_private(self) -> Result<Self, Error> {
+        let meta = self
             .file
             .metadata()
-            .map_err(|source| io_error("check permissions", &dir.path, source))?;
+            .map_err(|source| io_error("check permissions", &self.path, source))?;
         if meta.mode() & 0o077 != 0 {
             return Err(Error::invalid(
-                Some(&dir.path),
+                Some(&self.path),
                 "private directory requires mode 0700",
             ));
         }
-        Ok(dir)
+        Ok(self)
     }
 
     pub fn swap(&self, left: &OsStr, right: &OsStr) -> Result<(), Error> {

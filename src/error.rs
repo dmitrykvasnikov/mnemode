@@ -6,6 +6,7 @@ use std::{
 /// An operation failure with the affected path, when known.
 #[derive(Debug)]
 pub enum Error {
+    Cancelled,
     Invalid {
         path: Option<PathBuf>,
         detail: String,
@@ -55,6 +56,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => f.write_str("index rebuild cancelled"),
             Self::Invalid {
                 path: Some(path),
                 detail,

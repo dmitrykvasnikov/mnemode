@@ -443,7 +443,7 @@ impl Library {
     }
 }
 
-fn read_companion(root: &Directory) -> Result<Companion, Error> {
+pub(crate) fn read_companion(root: &Directory) -> Result<Companion, Error> {
     let path = Path::new("library.json");
     Companion::parse(&root.path.join(path), root.read(path.as_os_str())?)
 }
@@ -638,7 +638,7 @@ impl Inventory {
     }
 }
 
-fn is_stage(name: &OsStr, extension: &str) -> bool {
+pub(crate) fn is_stage(name: &OsStr, extension: &str) -> bool {
     name.to_str()
         .is_some_and(|name| name.starts_with(".mn-") && name.ends_with(extension))
 }

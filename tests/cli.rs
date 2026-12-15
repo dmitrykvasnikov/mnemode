@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,23 +32,13 @@ impl Sandbox {
     }
 
     fn invoke(&self, args: &[&str], input: Option<&[u8]>) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mnemode"))
-            .args(args)
-            .current_dir(&self.0)
-            .env_clear()
-            .env("HOME", self.0.join("home"))
-            .env("XDG_CONFIG_HOME", self.0.join("config"))
-            .env("XDG_DATA_HOME", self.0.join("data"))
-            .env("XDG_STATE_HOME", self.0.join("state"))
-            .env("XDG_CACHE_HOME", self.0.join("cache"))
-            .env("CLICOLOR_FORCE", "1")
+        let mut child = self
+            .command(args)
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
             })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .spawn()
             .expect("run mnemode");
         if let Some(input) = input {
@@ -58,6 +48,24 @@ impl Sandbox {
         assert!(!output.stdout.contains(&0x1b), "{args:?} styled stdout");
         assert!(!output.stderr.contains(&0x1b), "{args:?} styled stderr");
         output
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mnemode"));
+        command
+            .args(args)
+            .current_dir(&self.0)
+            .env_clear()
+            .env("HOME", self.0.join("home"))
+            .env("XDG_CONFIG_HOME", self.0.join("config"))
+            .env("XDG_DATA_HOME", self.0.join("data"))
+            .env("XDG_STATE_HOME", self.0.join("state"))
+            .env("XDG_CACHE_HOME", self.0.join("cache"))
+            .env("CLICOLOR_FORCE", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
     }
 }
 
@@ -282,6 +290,11 @@ fn pending_capture_requires_known_versions_before_cli_can_resume() {
     let live = root.join(inbox.relative_path());
     fs::write(&live, format!("{}Внешняя правка", inbox.source())).unwrap();
     let evidence = library_bytes(&root);
+    let doctor = sandbox.invoke(&["--library", "lib", "doctor"], None);
+    assert!(doctor.status.success());
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("pending_recovery\ttrue"));
+    assert_eq!(library_bytes(&root), evidence);
+    assert!(!sandbox.0.join("cache").exists());
     let failed = sandbox.invoke(&["--library", "lib", "capture", "Ещё"], None);
     assert_eq!(failed.status.code(), Some(4));
     assert!(failed.stdout.is_empty());
@@ -379,4 +392,292 @@ fn revision_preview_is_read_only_and_restore_rechecks_the_whole_preview() {
     assert_eq!(success(run(&["show"])), current);
     success(run(&["capture", "Новое", "--revision-limit", "1"]));
     assert_eq!(success(run(&["history", "list"])).lines().count(), 1);
+}
+
+#[test]
+fn doctor_is_read_only_before_any_index_exists() {
+    let sandbox = Sandbox::new();
+    success(sandbox.invoke(&["--library", "lib", "library", "create"], None));
+    let root = sandbox.0.join("lib");
+    let before = library_bytes(&root);
+    let output = success(sandbox.invoke(&["--library", "lib", "doctor"], None));
+    assert!(output.contains("index\tmissing\n"), "{output}");
+    assert_eq!(library_bytes(&root), before);
+    assert!(!sandbox.0.join("state").exists());
+    assert!(!sandbox.0.join("cache").exists());
+}
+
+fn seed_library(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/format-v1/library");
+    let root = sandbox.0.join(name);
+    for (path, bytes) in library_bytes(&source) {
+        let path = root.join(path.strip_prefix(&source).unwrap());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    root
+}
+
+fn cache_database(sandbox: &Sandbox) -> PathBuf {
+    let paths = library_bytes(&sandbox.0.join("cache"));
+    let databases: Vec<_> = paths
+        .into_iter()
+        .filter_map(|(path, _)| (path.file_name().unwrap() == "index.sqlite").then_some(path))
+        .collect();
+    assert_eq!(databases.len(), 1);
+    databases.into_iter().next().unwrap()
+}
+
+fn rebuild(sandbox: &Sandbox, name: &str) -> String {
+    let output = sandbox.invoke(&["--library", name, "index", "rebuild"], None);
+    assert!(output.status.success(), "{output:?}");
+    let progress = String::from_utf8_lossy(&output.stderr);
+    assert!(progress.contains("Scanning") && progress.contains("Verifying"));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn index_rebuild_recovers_the_same_results_and_source_ranges() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "lib");
+    let before = library_bytes(&root);
+    let doctor = success(sandbox.invoke(&["--library", "lib", "doctor"], None));
+    assert!(doctor.contains("index\tmissing"));
+    assert_eq!(library_bytes(&root), before);
+    assert!(!root.join(".mnemode").exists());
+
+    let first = rebuild(&sandbox, "lib");
+    for expected in ["index\tcurrent", "active\t3", "templates\t1", "trash\t1"] {
+        assert!(first.contains(expected), "{first}");
+    }
+    let database = cache_database(&sandbox);
+    let search = |phrase| {
+        success(sandbox.invoke(
+            &["--library", "lib", "index", "list", "--phrase", phrase],
+            None,
+        ))
+    };
+    let results = search("записать выводы");
+    assert!(results.contains("t2j7v4p6"));
+    assert_eq!(results.lines().count(), 1);
+    assert!(search("monadic computation").contains("t2j7v4p6"));
+
+    let projection = |path: &str| {
+        let db = rusqlite::Connection::open_with_flags(
+            &database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let data: String = db
+            .query_row(
+                "SELECT projection FROM sources WHERE path = ?1",
+                [path.as_bytes()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&data).unwrap()["Note"].clone()
+    };
+    let study_path = "notes/study-log--t2j7v4p6.md";
+    let study = projection(study_path);
+    assert_eq!(study["links"].as_array().unwrap().len(), 4);
+    assert_eq!(study["tasks"].as_array().unwrap().len(), 2);
+    let study_text = fs::read_to_string(root.join(study_path)).unwrap();
+    let slice = |span: &serde_json::Value| {
+        &study_text
+            [span["start"].as_u64().unwrap() as usize..span["end"].as_u64().unwrap() as usize]
+    };
+    assert_eq!(slice(&study["tasks"][1]["marker"]), "TODO");
+    assert_eq!(
+        slice(&study["links"][1]["span"]),
+        "[[a7f3k9m2|monadic computation]]"
+    );
+    assert_eq!(study["links"][1]["fixed"], true);
+    assert!(
+        study["preview"]
+            .as_str()
+            .unwrap()
+            .contains("compare monadic computation")
+    );
+    let monad = projection("notes/monad--a7f3k9m2.md");
+    assert_eq!(monad["sections"][0]["anchor"], "b2d8");
+    assert_eq!(monad["metadata"]["aliases"][0], "Monads");
+    assert_eq!(monad["metadata"]["tags"][1], "theory");
+    assert!(
+        monad["metadata"]["properties_yaml"]
+            .as_str()
+            .unwrap()
+            .contains("законы")
+    );
+    assert!(monad["tasks"].as_array().unwrap().is_empty());
+
+    fs::remove_file(&database).unwrap();
+    let status = success(sandbox.invoke(&["--library", "lib", "index", "status"], None));
+    assert!(status.contains("index\tmissing") && !database.exists());
+    assert_eq!(rebuild(&sandbox, "lib"), first);
+    assert_eq!(search("записать выводы"), results);
+    assert_eq!(projection(study_path), study);
+    assert_eq!(
+        library_bytes(&root)
+            .into_iter()
+            .filter(|(p, _)| !p.starts_with(root.join(".mnemode")))
+            .collect::<Vec<_>>(),
+        before,
+    );
+}
+
+#[test]
+fn index_reconciles_external_changes_and_isolates_bad_files_and_copies() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "lib");
+    rebuild(&sandbox, "lib");
+    let database = cache_database(&sandbox);
+    let original_db = fs::read(&database).unwrap();
+    let search = |phrase| {
+        sandbox.invoke(
+            &["--library", "lib", "index", "list", "--phrase", phrase],
+            None,
+        )
+    };
+    let original = root.join("notes/monad--a7f3k9m2.md");
+    let nested = root.join("notes/подпапка");
+    fs::create_dir(&nested).unwrap();
+    let renamed = nested.join("заметка.md");
+    fs::rename(original, &renamed).unwrap();
+    let status = success(sandbox.invoke(&["--library", "lib", "index", "status"], None));
+    assert!(status.contains("index\tstale"));
+    assert_eq!(fs::read(&database).unwrap(), original_db);
+    let monad = success(search("separate note"));
+    assert!(monad.contains("a7f3k9m2") && monad.contains("подпапка/заметка.md"));
+
+    let duplicate = nested.join("дубликат.md");
+    fs::copy(&renamed, &duplicate).unwrap();
+    let malformed = nested.join("сломана.md");
+    fs::write(&malformed, "Скрытый текст без заголовка\n").unwrap();
+    let unexpected = nested.join("оставить.txt");
+    fs::write(&unexpected, "Посторонний файл").unwrap();
+    let attachment = fs::read_dir(root.join("files"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let attachment_bytes = fs::read(&attachment).unwrap();
+    fs::remove_file(&attachment).unwrap();
+    let before = library_bytes(&root);
+    let doctor = sandbox.invoke(&["--library", "lib", "doctor"], None);
+    assert!(doctor.status.success());
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("coverage\tincomplete"));
+    let issues = String::from_utf8_lossy(&doctor.stderr);
+    assert_eq!(issues.matches("duplicate note ID a7f3k9m2").count(), 2);
+    for expected in [
+        "дубликат.md",
+        "заметка.md",
+        "сломана.md",
+        "оставить.txt",
+        "conflicted note reference a7f3k9m2",
+        "missing or damaged managed attachment",
+    ] {
+        assert!(issues.contains(expected), "{issues}");
+    }
+    assert!(!issues.contains("Скрытый текст"));
+    let unaffected = search("записать выводы");
+    assert!(unaffected.status.success());
+    assert!(String::from_utf8_lossy(&unaffected.stdout).contains("t2j7v4p6"));
+    assert!(String::from_utf8_lossy(&unaffected.stderr).contains("incomplete"));
+    assert!(search("separate note").stdout.is_empty());
+    assert_eq!(library_bytes(&root), before);
+
+    fs::remove_file(duplicate).unwrap();
+    fs::remove_file(malformed).unwrap();
+    fs::remove_file(unexpected).unwrap();
+    fs::write(&attachment, attachment_bytes).unwrap();
+    assert_eq!(success(search("separate note")), monad);
+    let unchanged = fs::read(&database).unwrap();
+    assert_eq!(success(search("separate note")), monad);
+    assert_eq!(fs::read(&database).unwrap(), unchanged);
+    success(sandbox.invoke(&["--library", "lib", "capture", "уникальная запись"], None));
+    assert!(success(search("уникальная запись")).contains("i1n2b3x4"));
+    let _copy = seed_library(&sandbox, "copy");
+    assert!(
+        success(sandbox.invoke(
+            &[
+                "--library",
+                "copy",
+                "index",
+                "list",
+                "--phrase",
+                "уникальная запись"
+            ],
+            None
+        ))
+        .is_empty()
+    );
+    assert!(
+        success(sandbox.invoke(
+            &[
+                "--library",
+                "copy",
+                "index",
+                "list",
+                "--phrase",
+                "separate note"
+            ],
+            None
+        ))
+        .contains("monad--a7f3k9m2.md")
+    );
+
+    let bytes = library_bytes(&root);
+    fs::write(&database, "damaged SQLite cache").unwrap();
+    let doctor = sandbox.invoke(&["--library", "lib", "doctor"], None);
+    assert!(doctor.status.success());
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("index\tunavailable"));
+    assert_eq!(
+        fs::read_to_string(&database).unwrap(),
+        "damaged SQLite cache"
+    );
+    rebuild(&sandbox, "lib");
+    assert!(success(search("уникальная запись")).contains("i1n2b3x4"));
+    assert_eq!(library_bytes(&root), bytes);
+}
+
+#[test]
+fn cancelled_cli_rebuild_preserves_the_previous_cache() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "lib");
+    rebuild(&sandbox, "lib");
+    let database = cache_database(&sandbox);
+    let before = library_bytes(&root);
+    let cache_bytes = fs::read(&database).unwrap();
+    let lock = fs::File::open(
+        database
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("index.lock"),
+    )
+    .unwrap();
+    lock.lock().unwrap();
+    let mut child = sandbox
+        .command(&["--library", "lib", "index", "rebuild"])
+        .spawn()
+        .unwrap();
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut first = String::new();
+    err.read_line(&mut first).unwrap();
+    assert!(first.starts_with("Scanning"), "{first}");
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = child.wait_with_output().unwrap();
+    drop(lock);
+    assert_eq!(output.status.code(), Some(130));
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read(database).unwrap(), cache_bytes);
+    assert_eq!(library_bytes(&root), before);
 }

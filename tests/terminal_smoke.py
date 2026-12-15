@@ -24,6 +24,11 @@ QUIT = b"\x11"
 FIND = b"\x06"
 
 
+def local_paths(args):
+    root = Path(args[-1]).parent
+    return {"XDG_STATE_HOME": str(root / "state"), "XDG_CACHE_HOME": str(root / "cache")}
+
+
 def cli(args, *command, input_bytes=None):
     return subprocess.run(
         [*args, *command],
@@ -31,6 +36,7 @@ def cli(args, *command, input_bytes=None):
         check=True,
         capture_output=True,
         timeout=TIMEOUT,
+        env={**os.environ, **local_paths(args)},
     ).stdout
 
 
@@ -91,8 +97,7 @@ def editor(args):
         with subprocess.Popen(
             args, stdin=slave, stdout=slave, stderr=slave,
             preexec_fn=claim_terminal,
-            env={"TERM": "xterm-256color", "LANG": "C.UTF-8",
-                 "XDG_STATE_HOME": str(Path(args[-1]).parent / "state")},
+            env={"TERM": "xterm-256color", "LANG": "C.UTF-8", **local_paths(args)},
         ) as process:
             try:
                 yield Terminal(process, master, slave, modes)
@@ -112,6 +117,7 @@ def capture_edit_reopen(args):
     before = cli(args, "show", note_id)
     assert re.fullmatch(rb"## \d{4}-\d\d-\d\dT[^\n]+Z\n\n", before[:-len(original)])
     assert before.endswith(original)
+    assert cli(args, "index", "list", "--phrase", "текст").startswith(note_id.encode())
 
     with editor(args) as term:
         term.expect(f"Inbox [{note_id}]".encode())
@@ -140,11 +146,13 @@ def capture_edit_reopen(args):
     expected = before.replace("текст".encode(), "слово".encode(), 1)
     assert cli(args, "show", note_id) == cli(args, "show") == expected
     assert cli(args, "list").split(b"\t", 1)[0].decode() == note_id
+    assert b"index\tstale\n" in cli(args, "index", "status")
     with editor(args) as term:
         term.expect(f"Inbox [{note_id}]".encode())
         term.expect("[слово]".encode())
         term.send(QUIT)
         term.finish()
+    assert b"index\tcurrent\n" in cli(args, "index", "status")
 
 
 def reject_stale_save(args):
@@ -202,7 +210,7 @@ def main(binary):
         with editor([*base, str(Path(root) / "missing")]) as term:
             term.finish(code=3, entered=False)
             assert b"mnemode:" in term.output and b"missing" in term.output
-    print("W1 passed. Verified 80x24, resize, exact CLI bytes, CRLF, and terminal restoration.")
+    print("W1 passed. Verified 80x24, resize, exact CLI bytes, CRLF, terminal restoration and index reconciliation on reopen.")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Build and test Mnemode
 
-Use Linux with a native linker and libc development files, stable Rust and Cargo 1.96 or later, and rustfmt. Task 03 used Rust and Cargo 1.96.0 with rustfmt 1.9.0-stable on x86-64 Arch Linux. The build uses one Cargo package. `Cargo.toml` pins clap to 4.5.53 and `Cargo.lock` pins the full dependency graph.
+Use Linux with a C compiler, a native linker and libc development files, stable Rust and Cargo 1.96 or later, and rustfmt. The build compiles SQLite with FTS5 into the binary. Task 03 used Rust and Cargo 1.96.0 with rustfmt 1.9.0-stable on x86-64 Arch Linux. The build uses one Cargo package. `Cargo.toml` pins clap to 4.5.53 and `Cargo.lock` pins the full dependency graph.
 
 ## Prepare the build environment
 
@@ -45,6 +45,8 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
+| [`index status`, `index list`, `index rebuild`](#inspect-and-rebuild-the-index) | Check cache freshness, discover indexed notes and rebuild the disposable database. |
+| [`doctor`](#inspect-and-rebuild-the-index) | Inspect source and cache health without writing. |
 
 Quote text containing spaces and use `capture -- '…'` for text beginning with a hyphen. Pass quoted text or a pipe to capture. An empty or whitespace-only capture is a usage error. Commands print data to stdout and diagnostics to stderr.
 
@@ -55,6 +57,7 @@ Quote text containing spaces and use `capture -- '…'` for text beginning with 
 | 2 | Usage error, including missing commands and empty or non-UTF-8 capture input. |
 | 3 | Missing library selection, path or note. |
 | 4 | Ambiguous ID or write conflict, including an existing destination for library creation. |
+| 130 | Index rebuild cancelled. |
 
 Run this example from the repository root with the staged Cargo cache. Each command opens the disposable library in a new process. The final `show` uses the ID returned by capture after both capture processes have exited.
 
@@ -202,3 +205,22 @@ Use `Note::markdown()` with `Note::source()` to read the shared projection of a 
 - `SourceMap::apply` checks boundaries, expected text and overlap before applying replacements. Empty and identical edits return the original source. After preparing a body edit, submit it with the original `Note` to `Library::edit_note` so the library still checks the entire saved snapshot for conflicts.
 
 Run the structure and source-map fixture with `cargo test --frozen --test markdown`. The library test `markdown_uses_saved_snapshot_offsets_and_keeps_unsupported_source` checks the same API on a disposable format-v1 note with BOM and CRLF.
+
+## Inspect and rebuild the index
+
+Run these commands with `mnemode --library PATH`.
+
+| Command | Result |
+|---|---|
+| `index status` | Inspect cache freshness and source coverage. Reports `missing`, `current`, `stale` or `unavailable`. |
+| `doctor` | Inspect the live sources, pending recovery and index status. Report malformed files, duplicate IDs, unresolved or conflicted native note references, and missing or damaged managed bytes. External attachment paths are inert. |
+| `index list` | Reconcile the cache and list discoverable ordinary notes in ID order. Each row gives the ID, folder ID, quoted relative path and quoted title. Add `--phrase TEXT` for a literal token phrase across the title, metadata text and body. |
+| `index rebuild` | Build and verify a fresh database. Follow the file counts on stderr. Press Ctrl+C to cancel before publication and retain the previous cache. |
+
+Status, doctor and rebuild give tab-separated counts and status on stdout. They give path-specific diagnostics on stderr. A current cache can have incomplete coverage when a source is unreadable or has a conflicting ID. Use `doctor` to locate the paths and compare the originals before making a repair. `index list` shows the usable notes and warns when coverage is incomplete. Direct capture and checked saves still use the authoritative files and store validation.
+
+The local registry under `$XDG_STATE_HOME/mnemode/registry` shares the library key with draft storage. The cache uses `$XDG_CACHE_HOME/mnemode/indexes/<key>/current/index.sqlite`, with `$HOME/.cache` as the cache default. Copies with the same library ID at different roots receive distinct keys. When all clients for that library are closed, the `current` directory and any SQLite sidecars in it can be set aside to test reconstruction. Keep the registry and private durable state. An interrupted rebuild may leave an inactive `.index-*` directory in the cache scope.
+
+Indexed reads reconcile external additions, edits, renames and removals. The terminal checks an initialized cache when entering the editor. Regular indexing opens finish pending library writes under the store's recovery rules before scanning. Reconciliation scans source digests and updates changed projections in one transaction. Rebuild verifies the inventory and digests before publishing the replacement. Read-only diagnostics check freshness without initializing the cache or replaying recovery. While checking pending recovery, source counts are provisional.
+
+The shared `mnemode::index` API exposes `refresh`, `search`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests and raw property YAML. It derives a 200-character prose preview when the note has no authored description. Use the original snapshots and checked store operations for writes.

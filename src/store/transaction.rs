@@ -228,12 +228,13 @@ impl RevisionSlot<'_> {
 
 impl Directory {
     pub fn has_pending(&self) -> Result<bool, Error> {
-        Ok(
-            match self.child(".mnemode")?.optional_child("transactions")? {
-                Some(pending) => !pending.entries()?.is_empty(),
-                None => false,
-            },
-        )
+        let Some(state) = self.optional_child(".mnemode")? else {
+            return Ok(false);
+        };
+        Ok(match state.optional_child("transactions")? {
+            Some(pending) => !pending.entries()?.is_empty(),
+            None => false,
+        })
     }
 
     pub(crate) fn publish(

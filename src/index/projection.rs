@@ -1,0 +1,253 @@
+use crate::{
+    format::note::Document,
+    markdown::{DiagnosticKind, Markdown, NativeTarget, NodeKind, Span, TaskKind},
+};
+use serde::{Deserialize, Serialize};
+
+pub use crate::format::note::Metadata;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub level: u8,
+    pub title: String,
+    pub heading: Span,
+    pub section: Option<Span>,
+    pub anchor: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub span: Span,
+    pub target: LinkTarget,
+    pub label: Option<String>,
+    pub fixed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum LinkTarget {
+    Note { id: String, anchor: Option<String> },
+    Topic(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub span: Span,
+    pub marker: Span,
+    pub section: bool,
+    pub completed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NoteData {
+    pub id: String,
+    pub folder: String,
+    pub title: String,
+    pub created: String,
+    pub modified: String,
+    pub metadata: Metadata,
+    pub preview: String,
+    pub sections: Vec<Section>,
+    pub links: Vec<Link>,
+    pub tasks: Vec<Task>,
+    pub managed: Vec<String>,
+    pub(crate) problems: Vec<String>,
+}
+
+impl NoteData {
+    pub(crate) fn project(doc: Document) -> (Self, String) {
+        let markdown = Markdown::parse_body(doc.body(), doc.body_range().start);
+        let mut problems = Vec::new();
+        let mut problem = |detail: &str| problems.push(detail.to_owned());
+        let metadata = doc.metadata.unwrap_or_else(|detail| {
+            problem(detail);
+            Metadata::default()
+        });
+        let managed = doc.managed.unwrap_or_else(|detail| {
+            problem(&detail);
+            Vec::new()
+        });
+        for diagnostic in &markdown.diagnostics {
+            let kind = match diagnostic.kind {
+                DiagnosticKind::DuplicateAnchor => "duplicate anchor",
+                DiagnosticKind::InvalidAnchor => "invalid anchor",
+                DiagnosticKind::MalformedNativeLink => "malformed native link",
+                _ => continue,
+            };
+            problem(&format!("{kind} at byte {}", diagnostic.span.start));
+        }
+
+        let sections = markdown
+            .headings
+            .iter()
+            .map(|heading| {
+                let node = &markdown.nodes[heading.node];
+                let NodeKind::Heading(level) = node.kind else {
+                    unreachable!("heading projection points to a heading node");
+                };
+                Section {
+                    level,
+                    title: doc.source[heading.title.clone()].to_owned(),
+                    heading: node.span.clone(),
+                    section: heading.section.clone(),
+                    anchor: heading.anchor.as_ref().map(|anchor| anchor.id.clone()),
+                }
+            })
+            .collect();
+
+        let links = markdown
+            .native_links
+            .iter()
+            .map(|link| Link {
+                span: link.span.clone(),
+                target: match &link.target {
+                    NativeTarget::Note { id, anchor } => LinkTarget::Note {
+                        id: id.clone(),
+                        anchor: anchor.clone(),
+                    },
+                    NativeTarget::Topic(topic) => LinkTarget::Topic(topic.clone()),
+                },
+                label: link.label.as_ref().map(|label| label.text.clone()),
+                fixed: link.label.as_ref().is_some_and(|label| label.fixed),
+            })
+            .collect();
+
+        let tasks = markdown
+            .tasks
+            .iter()
+            .map(|task| {
+                let (node, section) = match task.kind {
+                    TaskKind::Section { heading } => (markdown.headings[heading].node, true),
+                    TaskKind::Standalone { item } => (item, false),
+                };
+                Task {
+                    span: markdown.nodes[node].span.clone(),
+                    marker: task.marker.clone(),
+                    section,
+                    completed: task.completed,
+                }
+            })
+            .collect();
+
+        let (body, prose) = text(&markdown, &doc.source);
+        let preview = metadata.description.clone().unwrap_or_else(|| {
+            prose
+                .split_whitespace()
+                .enumerate()
+                .flat_map(|(index, word)| {
+                    (index > 0).then_some(' ').into_iter().chain(word.chars())
+                })
+                .take(200)
+                .collect()
+        });
+        let search = format!(
+            "{}\n{}\n{}\n{}",
+            metadata.aliases.join("\n"),
+            metadata.tags.join("\n"),
+            metadata.description.as_deref().unwrap_or_default(),
+            body
+        );
+        (
+            Self {
+                id: doc.id,
+                folder: doc.folder,
+                title: doc.title,
+                created: doc.created,
+                modified: doc.modified,
+                metadata,
+                preview,
+                sections,
+                links,
+                tasks,
+                managed,
+                problems,
+            },
+            search,
+        )
+    }
+}
+
+fn text(markdown: &Markdown, source: &str) -> (String, String) {
+    // Replace native link syntax with the authored label or unresolved topic.
+    // Stable IDs and anchors stay in their own projections.
+    let mut replacements: Vec<_> = markdown
+        .native_links
+        .iter()
+        .map(|link| {
+            let label =
+                link.label
+                    .as_ref()
+                    .map(|label| label.text.as_str())
+                    .or(match &link.target {
+                        NativeTarget::Topic(topic) => Some(topic.as_str()),
+                        _ => None,
+                    });
+            (link.span.clone(), label.unwrap_or(" "))
+        })
+        .chain(markdown.headings.iter().filter_map(|heading| {
+            heading
+                .anchor
+                .as_ref()
+                .map(|anchor| (anchor.span.clone(), " "))
+        }))
+        .collect();
+    replacements.sort_unstable_by_key(|(span, _)| span.start);
+
+    let mut body = String::new();
+    let mut prose = String::new();
+    let mut parents = Vec::with_capacity(markdown.nodes.len());
+    let mut edits = replacements.iter().peekable();
+    for node in &markdown.nodes {
+        let in_prose = match node.kind {
+            NodeKind::Paragraph => true,
+            _ => node.parent.is_some_and(|parent| parents[parent]),
+        };
+        parents.push(in_prose);
+
+        let value = match &node.kind {
+            NodeKind::Text(value) | NodeKind::InlineCode(value) => value.as_str(),
+            NodeKind::SoftBreak | NodeKind::HardBreak => "\n",
+            NodeKind::Paragraph
+            | NodeKind::Heading(_)
+            | NodeKind::CodeBlock { .. }
+            | NodeKind::Item
+            | NodeKind::TableCell => {
+                body.push('\n');
+                if in_prose {
+                    prose.push('\n');
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        while edits
+            .peek()
+            .is_some_and(|(span, _)| span.end <= node.span.start)
+        {
+            edits.next();
+        }
+        let mut rest = node.span.clone();
+        let mut replaced = String::new();
+        while let Some((span, label)) = edits.peek().filter(|(span, _)| span.start < rest.end) {
+            if span.start >= node.span.start {
+                replaced.push_str(&source[rest.start..span.start]);
+                replaced.push_str(label);
+            }
+            rest.start = span.end.min(rest.end);
+            if span.end > rest.end {
+                break;
+            }
+            edits.next();
+        }
+        let fragment = if rest.start == node.span.start {
+            value
+        } else {
+            replaced.push_str(&source[rest]);
+            &replaced
+        };
+        body.push_str(fragment);
+        if in_prose {
+            prose.push_str(fragment);
+        }
+    }
+    (body, prose)
+}

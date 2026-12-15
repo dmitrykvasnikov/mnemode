@@ -2,6 +2,7 @@ use crate::{
     Error,
     domain::{name_key, valid_digest, valid_short_id},
 };
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, ops::Range, path::Path};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use yaml_edit::{Mapping, SyntaxKind, YamlFile, YamlNode, lex};
@@ -15,6 +16,7 @@ pub(crate) struct Document {
     pub modified: String,
     pub title_key: String,
     pub source: String,
+    pub metadata: Result<Metadata, &'static str>,
     // Unknown attachment syntax must block a future purge even if the
     // enclosing document can still be read and edited losslessly.
     pub managed: Result<Vec<String>, String>,
@@ -22,6 +24,49 @@ pub(crate) struct Document {
     title_span: Option<Range<usize>>,
     modified_span: Option<Range<usize>>,
     separator: &'static str,
+}
+
+/// Note metadata exposed to the projection. Property values retain their YAML
+/// until library-defined property types can be applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metadata {
+    pub aliases: Vec<String>,
+    pub tags: Vec<String>,
+    pub description: Option<String>,
+    pub related: Vec<String>,
+    pub properties_yaml: Option<String>,
+}
+
+impl Metadata {
+    fn read(fields: &HashMap<String, YamlNode>) -> Result<Self, &'static str> {
+        let list = |key| match fields.get(key) {
+            Some(YamlNode::Sequence(values)) => values
+                .values()
+                .map(|node| node.as_scalar().map(decode_scalar))
+                .collect(),
+            None => Some(Vec::new()),
+            _ => None,
+        };
+        let description = fields
+            .get("description")
+            .map(|node| {
+                node.as_scalar()
+                    .map(decode_scalar)
+                    .ok_or("description must be a string")
+            })
+            .transpose()?;
+        let related = list("related").ok_or("related must contain note IDs")?;
+        if !related.iter().all(|id: &String| valid_short_id(id)) {
+            return Err("related must contain full note IDs");
+        }
+        Ok(Self {
+            aliases: list("aliases").ok_or("aliases must contain strings")?,
+            tags: list("tags").ok_or("tags must contain strings")?,
+            description,
+            related,
+            properties_yaml: fields.get("properties").map(ToString::to_string),
+        })
+    }
 }
 
 impl Document {
@@ -159,6 +204,7 @@ impl Document {
         let (modified, modified_span) = timestamp("modified")?;
         Ok(Self {
             managed: managed_digests(fields.get("attachments")),
+            metadata: Metadata::read(&fields),
             id,
             title,
             folder,

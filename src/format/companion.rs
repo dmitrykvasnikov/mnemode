@@ -14,6 +14,7 @@ pub(crate) struct Companion {
     pub id: String,
     pub inbox_folder: String,
     pub inbox_note: String,
+    pub template_folders: HashSet<String>,
     pub folders: HashSet<String>,
     pub retired: HashSet<String>,
     pub source: Vec<u8>,
@@ -106,12 +107,16 @@ impl Companion {
         {
             return Err(invalid("Inbox and Templates must be distinct root folders"));
         }
+        let mut template_folders = HashSet::new();
         for folder in parents.keys() {
             let mut visited = HashSet::new();
             let mut current = Some(folder.as_str());
             while let Some(ancestor) = current {
                 if !visited.insert(ancestor) {
                     return Err(invalid("folder parent cycle"));
+                }
+                if ancestor == templates_folder {
+                    template_folders.insert(folder.clone());
                 }
                 current = *parents
                     .get(ancestor)
@@ -145,6 +150,7 @@ impl Companion {
             id: id.into(),
             inbox_folder,
             inbox_note,
+            template_folders,
             folders: parents.into_keys().collect(),
             retired,
             source,

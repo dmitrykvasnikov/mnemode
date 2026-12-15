@@ -29,18 +29,32 @@ fn state_home() -> Result<PathBuf, Error> {
         .ok_or_else(|| {
             Error::invalid(
                 None,
-                "set an absolute XDG_STATE_HOME or HOME for private drafts",
+                "set an absolute XDG_STATE_HOME or HOME for private state",
             )
         })
 }
 
 fn drafts_dir(note: &Note) -> Result<Directory, Error> {
-    let path = state_home()?.join("mnemode");
-    if path.starts_with(note.library_path()) {
+    let path = state_home()?;
+    let (state, scope) = local_scope(&path, note.library_path(), note.library_id(), true)?
+        .expect("creating a scope returns its key");
+    state.private_child(&scope)?.private_child("drafts")
+}
+
+fn private_root(base: &Path, library: &Path, create: bool) -> Result<Option<Directory>, Error> {
+    let path = base.join("mnemode");
+    if path.starts_with(library) || library.starts_with(&path) {
         return Err(Error::invalid(
             Some(&path),
-            "choose a state directory outside the library",
+            "choose a private directory outside the library",
         ));
+    }
+    if !create {
+        return match Directory::open(&path) {
+            Ok(dir) => Ok(Some(dir.check_private()?)),
+            Err(error) if error.is_io(io::ErrorKind::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        };
     }
     let mut parent = Directory::open(Path::new("/"))?;
     for component in path.parent().unwrap().components() {
@@ -55,18 +69,38 @@ fn drafts_dir(note: &Note) -> Result<Directory, Error> {
             _ => return Err(Error::invalid(Some(&path), "unsafe state path")),
         }
     }
-    let state = parent.private_child("mnemode")?;
-    let registry = state.private_child("registry")?;
+    Ok(Some(parent.private_child("mnemode")?))
+}
+
+fn scoped_child(dir: &Directory, name: &str, create: bool) -> Result<Option<Directory>, Error> {
+    if create {
+        Ok(Some(dir.private_child(name)?))
+    } else {
+        dir.optional_child(name)?
+            .map(Directory::check_private)
+            .transpose()
+    }
+}
+
+fn local_scope(
+    base: &Path,
+    library: &Path,
+    id: &str,
+    create: bool,
+) -> Result<Option<(Directory, String)>, Error> {
+    let Some(state) = private_root(base, library, create)? else {
+        return Ok(None);
+    };
+    let Some(registry) = scoped_child(&state, "registry", create)? else {
+        return Ok(None);
+    };
     // One immutable mapping per canonical root and fixed-width library ID.
     // Racing first opens converge on the first no-replace publication.
-    let key = checksum(
-        &[
-            note.library_id().as_bytes(),
-            note.library_path().as_os_str().as_bytes(),
-        ]
-        .concat(),
-    );
+    let key = checksum(&[id.as_bytes(), library.as_os_str().as_bytes()].concat());
     if !registry.exists(key.as_ref())? {
+        if !create {
+            return Ok(None);
+        }
         let random = random_hex_id()?;
         let temp = format!(".{random}");
         registry.write_new(temp.as_ref(), random.as_bytes(), None)?;
@@ -82,7 +116,48 @@ fn drafts_dir(note: &Note) -> Result<Directory, Error> {
         .ok()
         .filter(|id| valid_library_id(id))
         .ok_or_else(|| Error::invalid(Some(&registry.path.join(key)), "invalid private scope"))?;
-    state.private_child(scope)?.private_child("drafts")
+    Ok(Some((state, scope.to_owned())))
+}
+
+pub(crate) fn index_cache(
+    library: &Path,
+    id: &str,
+    create: bool,
+) -> Result<Option<Directory>, Error> {
+    let base = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|home| home.join(".cache"))
+        });
+    let base = match base {
+        Some(base) => base,
+        None if !create => return Ok(None),
+        None => {
+            return Err(Error::invalid(
+                None,
+                "set an absolute XDG_CACHE_HOME or HOME for the index",
+            ));
+        }
+    };
+    let state = match state_home() {
+        Ok(state) => state,
+        Err(_) if !create => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Some((_, scope)) = local_scope(&state, library, id, create)? else {
+        return Ok(None);
+    };
+    match private_root(&base, library, create)? {
+        Some(cache) => match scoped_child(&cache, "indexes", create)? {
+            Some(indexes) => scoped_child(&indexes, &scope, create),
+            None => Ok(None),
+        },
+        None => Ok(None),
+    }
 }
 
 #[derive(PartialEq)]

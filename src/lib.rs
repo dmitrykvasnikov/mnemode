@@ -3,6 +3,7 @@ mod app;
 mod domain;
 mod error;
 mod format;
+pub mod index;
 mod local;
 mod store;
 
