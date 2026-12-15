@@ -7,10 +7,11 @@ use std::{
 };
 
 pub(crate) fn run() -> ExitCode {
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let matches = Command::new("mnemode")
         .version(env!("CARGO_PKG_VERSION"))
         .about(env!("CARGO_PKG_DESCRIPTION"))
-        .subcommand_required(true)
+        .subcommand_required(!interactive)
         .arg(
             Arg::new("library")
                 .long("library")
@@ -36,11 +37,10 @@ pub(crate) fn run() -> ExitCode {
                 .arg(Arg::new("id").help("Note ID or unique prefix (defaults to Inbox)")),
         )
         .subcommand(Command::new("list").about("List active note IDs, folder IDs and titles"))
-        .after_help("Example: printf '%s\\n' 'A thought' | mnemode --library ./notes capture")
+        .after_help("Open Inbox in a terminal: mnemode --library ./notes\nPipe capture: printf '%s\\n' 'A thought' | mnemode --library ./notes capture")
         .get_matches();
 
-    let mut stdout = io::stdout().lock();
-    match execute(&matches, &mut stdout).and_then(|()| Ok(stdout.flush()?)) {
+    match execute(&matches) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure { code, detail }) => {
             eprintln!("mnemode: {detail}");
@@ -49,14 +49,19 @@ pub(crate) fn run() -> ExitCode {
     }
 }
 
-fn execute(matches: &ArgMatches, output: &mut impl Write) -> Result<(), Failure> {
+fn execute(matches: &ArgMatches) -> Result<(), Failure> {
     let path = matches
         .get_one::<PathBuf>("library")
         .ok_or_else(|| Failure {
             code: 3,
             detail: "select a library with --library PATH".into(),
         })?;
-    let (command, args) = matches.subcommand().expect("a subcommand is required");
+    let Some((command, args)) = matches.subcommand() else {
+        let library = Library::open(path)?;
+        let inbox = library.inbox()?;
+        return Ok(crate::tui::run(library, inbox)?);
+    };
+    let mut output = io::stdout().lock();
     match command {
         "library" => {
             Library::create(path)?;
@@ -89,7 +94,7 @@ fn execute(matches: &ArgMatches, output: &mut impl Write) -> Result<(), Failure>
         }
         _ => unreachable!("clap validates subcommands"),
     }
-    Ok(())
+    Ok(output.flush()?)
 }
 
 fn capture_text(args: &ArgMatches) -> Result<String, Failure> {

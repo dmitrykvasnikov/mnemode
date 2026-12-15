@@ -2,11 +2,11 @@
 
 A terminal-first Markdown knowledge system. Capture a thought, give it structure over time and find it again without depending on a server.
 
-**Next up is [task 06](tasks/06.md)**, the first terminal editor loop. The CLI can create a format-v1 library, capture quoted text or a pipe to Inbox, list notes and retrieve their Markdown. See the [runnable capture example](docs/BUILD.md#cli-capture-and-retrieval), [architecture](decisions/ARCHITECTURE.md), [durable format](decisions/FORMAT.md) and [golden examples](examples/format-v1/README.md).
+The first offline workflow is verified. The CLI can create a format-v1 library, capture text to Inbox and retrieve its Markdown. Open that Inbox in the terminal editor to find, edit and save text. See the [build and smoke test guide](docs/BUILD.md), [architecture](decisions/ARCHITECTURE.md), [durable format](decisions/FORMAT.md) and [golden examples](examples/format-v1/README.md).
 
 ## Continue the project
 
-Open this directory as the project root and use the restart prompt at the end of the [task 05 handoff](sessions/05.md). Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
+Open this directory as the project root and use the [Task 06 restart prompt](sessions/06.md#pasteable-restart-prompt). [Task 07](tasks/07.md) follows once Task 06 is committed and merged into local `master`. Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
 
 ## Where to look
 

@@ -36,7 +36,7 @@ Use `cargo fmt --all` to apply formatting. Use `cargo test --frozen --test cli` 
 
 ## CLI capture and retrieval
 
-Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. Bare invocation returns usage until the TUI is introduced. Packaging checks will cover the short `mn` name.
+Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. With terminal input and output, omit the subcommand to open the Inbox editor. Batch invocations require a subcommand. Packaging checks will cover the short `mn` name.
 
 | Command | Result |
 |---|---|
@@ -72,6 +72,24 @@ Run this example from the repository root with the staged Cargo cache. Each comm
   "$mn_bin" --library "$demo_dir/library" list
   "$mn_bin" --library "$demo_dir/library" show "$inbox_id"
 )
+```
+
+## Terminal Inbox editor
+
+Run `mnemode --library /path/to/library` from a terminal. The editor opens the Inbox selected by the library and displays its Markdown source. Use the arrow keys, Home, End, Page Up and Page Down to move. Type or paste to edit, and use Backspace or Delete to remove text.
+
+| Key | Action |
+|---|---|
+| Ctrl+F | Open find. Type a case-sensitive literal and press Enter to move to a match. Esc cancels the prompt. |
+| F3 | Move to the next match, wrapping at the end of the document. |
+| Ctrl+S | Save to the same note. If the note changed on disk, the editor reports the failed save and keeps the buffer open. |
+| Ctrl+Q | Quit. If there are unsaved changes, press Esc to return to the buffer or `d` to discard the changes and quit. |
+
+Run the W1 smoke test on Linux with Python 3.11 or later. It builds its disposable libraries through the CLI and drives the built application in an 80×24 pseudo-terminal.
+
+```sh
+cargo build --frozen
+python3 tests/terminal_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 ```
 
 ## Library operations in task 04
