@@ -1,8 +1,8 @@
 # Session ledger
 
-Tasks **00–03** are complete. Continue with **04** using the [restart prompt](sessions/03.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
+Tasks **00–04** are complete. Task 04 is verified on `task/04` and awaits owner approval to commit and merge into local `master`. Continue with **05** after that handoff using the [restart prompt](sessions/04.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
 
-The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. The initial local `master` commit is pending.
+The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 03 at `48e1345`.
 
 Suggested states include **ready**, **queued**, **in progress**, **awaiting owner**, **partial**, **blocked**, **done** and **deferred**. When finishing a session, update its status and link the evidence in the last column. For a verified, completed task, append `[done]` to its file heading. Check the actual files if the ledger is stale.
 
@@ -12,8 +12,8 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [01 · Architecture and failure boundaries](tasks/01.md) | Design | GPT-6.3 Astra | Medium | done | [Architecture](decisions/ARCHITECTURE.md) · [Handoff](sessions/01.md) |
 | [02 · Durable format and compatibility](tasks/02.md) | Design | GPT-6.3 Astra | Extra high | done | [Format](decisions/FORMAT.md) · [Golden examples](examples/format-v1/README.md) · [Verification and handoff](sessions/02.md) |
 | [03 · Project skeleton and offline smoke test](tasks/03.md) | Skeleton | GPT-6.2 Sol | Medium | done | [Build instructions](docs/BUILD.md) · [Verification and handoff](sessions/03.md) |
-| [04 · Library creation and note round trip](tasks/04.md) | Skeleton | GPT-6.2 Sol | Extra high | ready | — |
-| [05 · Pipe capture and retrieval](tasks/05.md) | Skeleton | GPT-6.2 Sol | Medium | queued | — |
+| [04 · Library creation and note round trip](tasks/04.md) | Skeleton | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/04.md) |
+| [05 · Pipe capture and retrieval](tasks/05.md) | Skeleton | GPT-6.2 Sol | Medium | ready | [Restart prompt](sessions/04.md#pasteable-restart-prompt) |
 | [06 · First terminal editor loop](tasks/06.md) | Skeleton | GPT-6.2 Sol | Extra high | queued | — |
 | [07 · Concurrent writes and draft recovery](tasks/07.md) | Preview | GPT-6.3 Astra | Extra high | queued | — |
 | [08 · Reversible multi-file edits and revisions](tasks/08.md) | Preview | GPT-6.3 Astra | Extra high | queued | — |

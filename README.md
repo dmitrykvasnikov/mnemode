@@ -2,11 +2,11 @@
 
 A terminal-first Markdown knowledge system. Capture a thought, give it structure over time and find it again without depending on a server.
 
-**Next up is [task 04](tasks/04.md)**, library creation and note round trip. The Rust skeleton provides CLI help and version. See [build and test instructions](docs/BUILD.md). The [architecture](decisions/ARCHITECTURE.md), [durable format](decisions/FORMAT.md) and [golden examples](examples/format-v1/README.md) guide the next implementation.
+**Next up is [task 05](tasks/05.md)**, pipe capture and retrieval. The Rust library can create and reopen a format-v1 library, read notes and save title and body edits with stale-write detection. See the [build and test instructions](docs/BUILD.md), [architecture](decisions/ARCHITECTURE.md), [durable format](decisions/FORMAT.md) and [golden examples](examples/format-v1/README.md).
 
 ## Continue the project
 
-Open this directory as the project root and use the restart prompt at the end of the [task 03 handoff](sessions/03.md). Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
+Open this directory as the project root and use the restart prompt at the end of the [task 04 handoff](sessions/04.md). Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
 
 ## Where to look
 

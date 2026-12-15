@@ -44,3 +44,9 @@ Use `cargo fmt --all` to apply formatting. Use `cargo test --frozen --test cli` 
 | `mnemode` | 2 | Plain usage diagnostic on stderr |
 
 The bare invocation is provisional until the TUI is introduced. Task 03 provides the long entry point, with the short `mn` name left for collision and packaging checks. The current CLI handles arguments before any library or settings access. It offers help and version only.
+
+## Library operations in task 04
+
+The shared Rust API lives in `src/lib.rs`. `Library::create` takes a fresh path under an existing directory and initializes an empty Inbox. `Library::open` opens existing libraries. Use `inbox` or `read_note` to obtain a snapshot and pass it to `edit_note` with the title or body fields to change. `create_note` defaults to Inbox when given no folder ID.
+
+Run `cargo test --frozen --test library` for the process-exit check and golden-fixture tests. These tests use disposable copies. Saving uses Linux filesystem support for no-replace rename and atomic exchange. Keep any adjacent `.mn-…-<note-id>.old` file with the library. It retains the displaced inode, including writes through an external handle that was open during the save. An unresolved `.new` stage blocks normal operations and identifies the path to compare with the live note. Preserve both versions when investigating. Automatic recovery and revision management are scheduled for tasks 07 and 08.

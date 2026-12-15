@@ -1,0 +1,346 @@
+use crate::{
+    Error,
+    domain::{name_key, valid_short_id},
+};
+use std::{collections::HashMap, ops::Range, path::Path};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use yaml_edit::{Mapping, SyntaxKind, YamlFile, YamlNode, lex};
+
+pub(crate) struct Document {
+    pub id: String,
+    pub title: String,
+    pub folder: String,
+    pub created: String,
+    pub modified: String,
+    pub title_key: String,
+    pub source: String,
+    body_start: usize,
+    title_span: Option<Range<usize>>,
+    modified_span: Option<Range<usize>>,
+    separator: &'static str,
+}
+
+impl Document {
+    pub fn parse(path: &Path, bytes: Vec<u8>) -> Result<Self, Error> {
+        let invalid = |detail: &str| Error::invalid(Some(path), detail);
+        let source = String::from_utf8(bytes).map_err(|error| {
+            invalid(&format!(
+                "note is not UTF-8 at byte {}",
+                error.utf8_error().valid_up_to()
+            ))
+        })?;
+        let (bom_len, after_bom) = if let Some(stripped) = source.strip_prefix('\u{feff}') {
+            (3, stripped)
+        } else {
+            (0, source.as_str())
+        };
+        let open = if after_bom.starts_with("---\r\n") {
+            "\r\n"
+        } else if after_bom.starts_with("---\n") {
+            "\n"
+        } else {
+            return Err(invalid("expected opening front matter delimiter"));
+        };
+        let header_start = bom_len + 3 + open.len();
+        let mut header_end = header_start;
+        let mut closing = None;
+        for line in source[header_start..].split_inclusive('\n') {
+            if matches!(line, "---" | "---\n" | "---\r\n") {
+                closing = Some(line.len());
+                break;
+            }
+            header_end += line.len();
+        }
+        let closing = closing.ok_or_else(|| invalid("missing closing front matter delimiter"))?;
+        let header = &source[header_start..header_end];
+        if u32::try_from(header.len()).is_err() {
+            return Err(invalid("front matter is too large"));
+        }
+        let mut offset = header_start;
+        for (kind, token) in lex(header) {
+            if matches!(
+                kind,
+                SyntaxKind::ANCHOR
+                    | SyntaxKind::REFERENCE
+                    | SyntaxKind::MERGE_KEY
+                    | SyntaxKind::DIRECTIVE
+                    | SyntaxKind::TAG
+                    | SyntaxKind::DOC_START
+                    | SyntaxKind::DOC_END
+                    | SyntaxKind::UNTERMINATED_STRING
+            ) || (kind == SyntaxKind::STRING
+                && token.starts_with('"')
+                && !valid_quoted_escapes(token))
+            {
+                return Err(invalid(&format!(
+                    "unsupported or malformed YAML at bytes {offset}..{}",
+                    offset + token.len()
+                )));
+            }
+            offset += token.len();
+        }
+        let yaml = YamlFile::parse(header).to_result().map_err(|error| {
+            invalid(&format!(
+                "invalid YAML in bytes {header_start}..{header_end}: {error}"
+            ))
+        })?;
+        if yaml.to_string() != header {
+            return Err(invalid("YAML parser did not retain the complete header"));
+        }
+        let mut documents = yaml.documents();
+        let mapping = documents
+            .next()
+            .and_then(|doc| doc.as_mapping())
+            .ok_or_else(|| invalid("front matter must be a YAML mapping"))?;
+        if documents.next().is_some() {
+            return Err(invalid("expected one YAML mapping"));
+        }
+        let fields = mapping_fields(&mapping).map_err(|detail| {
+            invalid(&format!(
+                "{detail} in front matter bytes {header_start}..{header_end}"
+            ))
+        })?;
+        for field in ["aliases", "tags", "related", "references", "attachments"] {
+            if fields.get(field).is_some_and(|node| !node.is_sequence()) {
+                return Err(invalid(&format!("{field} must be a YAML sequence")));
+            }
+        }
+        if fields
+            .get("properties")
+            .is_some_and(|node| !node.is_mapping())
+        {
+            return Err(invalid("properties must be a YAML mapping"));
+        }
+        let scalar = |key| -> Result<(String, Option<Range<usize>>), Error> {
+            let node = fields
+                .get(key)
+                .ok_or_else(|| invalid(&format!("missing {key} field")))?;
+            let scalar = node
+                .as_scalar()
+                .ok_or_else(|| invalid(&format!("{key} must be a scalar")))?;
+            let pos = node.byte_range();
+            let raw = header
+                .get(pos.start as usize..pos.end as usize)
+                .ok_or_else(|| invalid(&format!("invalid byte range for {key}")))?;
+            let literal = raw.trim_end_matches([' ', '\t']);
+            if literal.is_empty() || scalar.value() != raw {
+                return Err(invalid(&format!("cannot locate value for {key}")));
+            }
+            let value = decode_scalar(scalar);
+            let start = header_start + pos.start as usize;
+            let span = (!scalar.is_block() && !literal.contains(['\r', '\n']))
+                .then_some(start..start + literal.len());
+            Ok((value, span))
+        };
+        let (id, _) = scalar("id")?;
+        let (folder, _) = scalar("folder")?;
+        if !valid_short_id(&id) || !valid_short_id(&folder) {
+            return Err(invalid("invalid id or folder field"));
+        }
+        let (title, title_span) = scalar("title")?;
+        let title_key = name_key(&title).map_err(invalid)?;
+        let timestamp = |key| {
+            let (value, span) = scalar(key)?;
+            let quoted = span
+                .as_ref()
+                .is_some_and(|span| source[span.clone()].starts_with(['"', '\'']));
+            if !quoted || OffsetDateTime::parse(&value, &Rfc3339).is_err() {
+                return Err(invalid(&format!(
+                    "{key} must be a quoted RFC 3339 timestamp"
+                )));
+            }
+            Ok((value, span))
+        };
+        let (created, _) = timestamp("created")?;
+        let (modified, modified_span) = timestamp("modified")?;
+        Ok(Self {
+            id,
+            title,
+            folder,
+            created,
+            modified,
+            title_key,
+            body_start: header_end + closing,
+            title_span,
+            modified_span,
+            separator: if closing == 3 { open } else { "" },
+            source,
+        })
+    }
+
+    pub fn new_source(id: &str, title: &str, folder: &str, timestamp: &str, body: &str) -> Vec<u8> {
+        format!(
+            "---\nid: {id}\ntitle: {}\nfolder: {folder}\ncreated: {}\nmodified: {}\n---\n{body}",
+            quoted(title),
+            quoted(timestamp),
+            quoted(timestamp)
+        )
+        .into_bytes()
+    }
+
+    pub fn body(&self) -> &str {
+        &self.source[self.body_start..]
+    }
+
+    pub fn edit(
+        &self,
+        path: &Path,
+        title: &str,
+        body: &str,
+        modified: &str,
+    ) -> Result<Self, Error> {
+        let needs_span = |field: &str| {
+            Error::invalid(
+                Some(path),
+                format!("cannot safely patch the {field} scalar"),
+            )
+        };
+        let mut patches = vec![(
+            self.modified_span
+                .clone()
+                .ok_or_else(|| needs_span("modified"))?,
+            quoted(modified),
+        )];
+        if title != self.title {
+            patches.push((
+                self.title_span.clone().ok_or_else(|| needs_span("title"))?,
+                quoted(title),
+            ));
+        }
+        patches.sort_by_key(|(span, _)| span.start);
+        let mut edited = String::new();
+        let mut copied = 0;
+        for (span, value) in patches {
+            edited.push_str(&self.source[copied..span.start]);
+            edited.push_str(&value);
+            copied = span.end;
+        }
+        edited.push_str(&self.source[copied..self.body_start]);
+        if !body.is_empty() {
+            edited.push_str(self.separator);
+        }
+        edited.push_str(body);
+
+        let parsed = Self::parse(path, edited.into_bytes())?;
+        if parsed.id != self.id
+            || parsed.folder != self.folder
+            || parsed.created != self.created
+            || parsed.title != title
+            || parsed.modified != modified
+            || parsed.body() != body
+        {
+            return Err(Error::invalid(
+                Some(path),
+                "edited note failed round-trip validation",
+            ));
+        }
+        Ok(parsed)
+    }
+}
+
+fn mapping_fields(mapping: &Mapping) -> Result<HashMap<String, YamlNode>, String> {
+    let mut fields = HashMap::new();
+    for entry in mapping.entries() {
+        let key = entry
+            .key_node()
+            .and_then(|node| {
+                let scalar = node.as_scalar()?;
+                let raw = scalar.value();
+                let non_string = matches!(
+                    lex(raw.trim()).as_slice(),
+                    [(
+                        SyntaxKind::BOOL | SyntaxKind::INT | SyntaxKind::FLOAT | SyntaxKind::NULL,
+                        _
+                    )]
+                );
+                (!non_string).then(|| decode_scalar(scalar))
+            })
+            .ok_or("YAML keys must be strings")?;
+        let value = entry.value_node().ok_or("invalid YAML mapping value")?;
+        if fields.contains_key(&key) {
+            return Err(format!("duplicate YAML key {key:?}"));
+        }
+        validate_value(&value)?;
+        fields.insert(key, value);
+    }
+    Ok(fields)
+}
+
+fn validate_value(node: &YamlNode) -> Result<(), String> {
+    match node {
+        YamlNode::Mapping(mapping) => {
+            mapping_fields(mapping)?;
+        }
+        YamlNode::Sequence(sequence) => {
+            for item in sequence.values() {
+                validate_value(&item)?;
+            }
+        }
+        YamlNode::Scalar(_) => (),
+        _ => return Err("unsupported YAML value".into()),
+    }
+    Ok(())
+}
+
+fn decode_scalar(scalar: &yaml_edit::Scalar) -> String {
+    let raw = scalar.value();
+    if raw.starts_with('"')
+        && let Ok(value) = serde_json::from_str::<String>(&raw)
+    {
+        return value;
+    }
+    scalar.as_string()
+}
+
+// yaml-edit intentionally treats unknown escapes as literal text. Reject them
+// here so a tolerant read cannot authorize rewriting a malformed document.
+fn valid_quoted_escapes(token: &str) -> bool {
+    let Some(content) = token.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return false;
+    };
+    let mut chars = content.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            continue;
+        }
+        let digits = match chars.next() {
+            Some('x') => 2,
+            Some('u') => 4,
+            Some('U') => 8,
+            Some(
+                '0' | 'a' | 'b' | 't' | 'n' | 'v' | 'f' | 'r' | 'e' | ' ' | '"' | '/' | '\\' | 'N'
+                | '_' | 'L' | 'P' | '\t' | '\n' | '\r',
+            ) => continue,
+            _ => return false,
+        };
+        let mut code = 0;
+        for _ in 0..digits {
+            let Some(digit) = chars.next().and_then(|c| c.to_digit(16)) else {
+                return false;
+            };
+            code = code * 16 + digit;
+        }
+        if char::from_u32(code).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+fn quoted(value: &str) -> String {
+    // JSON leaves some characters literal that YAML treats as breaks or rejects.
+    let encoded = serde_json::to_string(value).expect("a string is JSON serializable");
+    let mut quoted = String::with_capacity(encoded.len());
+    for ch in encoded.chars() {
+        if matches!(
+            ch,
+            '\u{007f}'..='\u{009f}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
+        ) {
+            use std::fmt::Write;
+            write!(quoted, "\\u{:04x}", ch as u32).unwrap();
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted
+}

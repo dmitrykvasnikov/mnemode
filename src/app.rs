@@ -1,0 +1,476 @@
+use crate::{
+    Error,
+    domain::{allocate_short_id, digest, name_key, random_hex_id, slug, valid_short_id},
+    format::{companion::Companion, note::Document},
+    store::Directory,
+};
+use rustix::fs::FileType;
+use std::{
+    ffi::OsStr,
+    fmt,
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Scope {
+    path: PathBuf,
+    directory: (u64, u64),
+    id: String,
+}
+
+/// A local library at an explicit filesystem path.
+pub struct Library {
+    scope: Scope,
+}
+
+/// An owned, versioned snapshot of a note as read from disk.
+pub struct Note {
+    scope: Scope,
+    path: PathBuf,
+    doc: Document,
+    digest: [u8; 32],
+}
+
+impl fmt::Debug for Note {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Note")
+            .field("id", &self.doc.id)
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Edit only the supplied fields. Use an empty body to clear the body.
+#[derive(Default)]
+pub struct NoteEdit<'a> {
+    pub title: Option<&'a str>,
+    pub body: Option<&'a str>,
+}
+
+impl Note {
+    pub fn id(&self) -> &str {
+        &self.doc.id
+    }
+    pub fn folder(&self) -> &str {
+        &self.doc.folder
+    }
+    pub fn title(&self) -> &str {
+        &self.doc.title
+    }
+    pub fn created(&self) -> &str {
+        &self.doc.created
+    }
+    pub fn modified(&self) -> &str {
+        &self.doc.modified
+    }
+    pub fn body(&self) -> &str {
+        self.doc.body()
+    }
+    pub fn source(&self) -> &str {
+        &self.doc.source
+    }
+    pub fn relative_path(&self) -> &Path {
+        &self.path
+    }
+    pub fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+}
+
+impl Library {
+    /// Initialize a fresh path under an existing directory, including an empty Inbox.
+    pub fn create(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref();
+        let name = path
+            .file_name()
+            .ok_or_else(|| Error::invalid(Some(path), "expected a new library directory name"))?;
+        let parent_path = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        let parent = Directory::open(parent_path.unwrap_or_else(|| Path::new(".")))?;
+        if parent.exists(name)? {
+            return Err(Error::conflict(format!(
+                "{} already exists",
+                parent.path.join(name).display()
+            )));
+        }
+        let id = random_hex_id()?;
+        let inbox_folder = allocate_short_id(|_| false)?;
+        let templates_folder = allocate_short_id(|id| id == inbox_folder)?;
+        let inbox_note = allocate_short_id(|_| false)?;
+        let companion = Companion::new_bytes(&id, &inbox_folder, &templates_folder, &inbox_note);
+        let document = Document::new_source(&inbox_note, "Inbox", &inbox_folder, &now()?, "");
+        let staged_name = format!(".mn-{id}.init");
+        let staged = parent.mkdir(&staged_name)?;
+        let notes = staged.mkdir("notes")?;
+        let guard = staged.lock(true)?;
+        staged.write_new("library.json".as_ref(), &companion, None)?;
+        notes.write_new(format!("inbox--{inbox_note}.md").as_ref(), &document, None)?;
+        notes.sync()?;
+        staged.sync()?;
+        parent.sync()?;
+        parent.rename_absent(staged_name.as_ref(), name)?;
+        parent.sync()?;
+        drop(guard);
+        Self::open(parent.path.join(name))
+    }
+
+    /// Open a format-v1 library and validate its Inbox before returning a handle.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let root = Directory::open(path.as_ref())?;
+        let companion = read_companion(&root)?;
+        let library = Self {
+            scope: Scope {
+                path: root.path.clone(),
+                directory: root.identity()?,
+                id: companion.id,
+            },
+        };
+        library.inbox()?;
+        Ok(library)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.scope.id
+    }
+
+    pub fn inbox(&self) -> Result<Note, Error> {
+        let (_root, _guard, companion, mut inventory) = self.scan(false)?;
+        let entry = inventory.lookup(&companion.inbox_note, &companion)?;
+        if entry.doc.folder != companion.inbox_folder {
+            return Err(Error::invalid(
+                Some(&entry.path),
+                "Inbox note must be in the Inbox folder",
+            ));
+        }
+        Ok(self.snapshot(entry))
+    }
+
+    /// Read by full note ID or by an unambiguous leading substring.
+    pub fn read_note(&self, id: &str) -> Result<Note, Error> {
+        let (_root, _guard, companion, mut inventory) = self.scan(false)?;
+        Ok(self.snapshot(inventory.lookup(id, &companion)?))
+    }
+
+    /// Create a note in an existing folder. An omitted folder selects Inbox.
+    pub fn create_note(
+        &self,
+        title: &str,
+        folder: Option<&str>,
+        body: &str,
+    ) -> Result<Note, Error> {
+        let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
+        let (root, _guard, companion, inventory) = self.scan(true)?;
+        let folder = folder.unwrap_or(&companion.inbox_folder);
+        if !companion.folders.contains(folder) {
+            return Err(Error::missing(format!("folder {folder:?} does not exist")));
+        }
+        inventory.check_title(folder, &key, None)?;
+        let id = allocate_short_id(|id| inventory.reserves(id, &companion))?;
+        let bytes = Document::new_source(&id, title, folder, &now()?, body);
+        let notes = root.child("notes")?;
+        let slug = slug(title);
+        for sequence in 1..=128 {
+            let suffix = if sequence == 1 {
+                String::new()
+            } else {
+                format!("-{sequence}")
+            };
+            let name = format!("{slug}{suffix}--{id}.md");
+            let path = Path::new("notes").join(&name);
+            let doc = Document::parse(&root.path.join(&path), bytes.clone())?;
+            if doc.id != id || doc.folder != folder || doc.title != title || doc.body() != body {
+                return Err(Error::invalid(
+                    Some(&path),
+                    "new note failed round-trip validation",
+                ));
+            }
+            match notes.publish_new(name.as_ref(), &id, &bytes) {
+                Ok(()) => return Ok(self.snapshot(Entry { path, doc })),
+                Err(error) if error.is_io(io::ErrorKind::AlreadyExists) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::conflict(
+            "could not find an unused filename for the note",
+        ))
+    }
+
+    /// Apply a title or body edit only while the snapshot's raw digest matches disk.
+    pub fn edit_note(&self, base: &Note, edit: NoteEdit<'_>) -> Result<Note, Error> {
+        if base.scope != self.scope {
+            return Err(Error::conflict(
+                "note snapshot belongs to another local library",
+            ));
+        }
+        let (root, _guard, companion, mut inventory) = self.scan(true)?;
+        let current = match inventory.lookup(base.id(), &companion) {
+            Err(Error::Missing { .. }) => {
+                return Err(Error::conflict(format!(
+                    "note {} disappeared since it was read",
+                    base.id()
+                )));
+            }
+            result => result?,
+        };
+        if digest(current.doc.source.as_bytes()) != base.digest {
+            return Err(Error::conflict(format!(
+                "{} has changed since it was read",
+                current.path.display()
+            )));
+        }
+        let title = edit.title.unwrap_or(&current.doc.title);
+        let body = edit.body.unwrap_or_else(|| current.doc.body());
+        let title_key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
+        inventory.check_title(&current.doc.folder, &title_key, Some(base.id()))?;
+        if title == current.doc.title && body == current.doc.body() {
+            return Ok(self.snapshot(current));
+        }
+        let revised = current
+            .doc
+            .edit(&root.path.join(&current.path), title, body, &now()?)?;
+        let mut dir = root;
+        for component in current
+            .path
+            .parent()
+            .expect("inventory paths are below notes")
+            .components()
+        {
+            dir = dir.child(component.as_os_str())?;
+        }
+        let filename = current.path.file_name().expect("inventory path is a file");
+        dir.replace(filename, base.id(), &base.digest, revised.source.as_bytes())?;
+        Ok(self.snapshot(Entry {
+            path: current.path,
+            doc: revised,
+        }))
+    }
+
+    fn snapshot(&self, entry: Entry) -> Note {
+        Note {
+            scope: self.scope.clone(),
+            path: entry.path,
+            digest: digest(entry.doc.source.as_bytes()),
+            doc: entry.doc,
+        }
+    }
+
+    fn scan(&self, write: bool) -> Result<(Directory, File, Companion, Inventory), Error> {
+        let root = Directory::open(&self.scope.path)?;
+        if root.identity()? != self.scope.directory {
+            return Err(Error::conflict(
+                "library directory has changed since it was opened",
+            ));
+        }
+        let guard = root.lock(write)?;
+        let companion = read_companion(&root)?;
+        if companion.id != self.scope.id {
+            return Err(Error::conflict(
+                "library identity has changed since it was opened",
+            ));
+        }
+        let inventory = Inventory::load(&root, &companion, write)?;
+        Ok((root, guard, companion, inventory))
+    }
+}
+
+fn read_companion(root: &Directory) -> Result<Companion, Error> {
+    let path = Path::new("library.json");
+    Companion::parse(&root.path.join(path), root.read(path.as_os_str())?)
+}
+
+fn now() -> Result<String, Error> {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|error| Error::invalid(None, format!("cannot encode current time: {error}")))
+}
+
+struct Entry {
+    path: PathBuf,
+    doc: Document,
+}
+
+#[derive(Default)]
+struct Inventory {
+    active: Vec<Entry>,
+    trash: Vec<Entry>,
+    retained: Vec<Vec<u8>>,
+}
+
+impl Inventory {
+    fn load(root: &Directory, companion: &Companion, write: bool) -> Result<Self, Error> {
+        let mut result = Self::default();
+        let notes = root.child("notes")?;
+        walk(&notes, Path::new("notes"), &mut |dir, name, path| {
+            if write && is_stage(name, ".old") {
+                result.retained.push(dir.read(name)?);
+            }
+            if path.extension() == Some("md".as_ref()) {
+                let doc = Document::parse(&dir.path.join(name), dir.read(name)?)?;
+                if !companion.folders.contains(&doc.folder) {
+                    return Err(Error::invalid(
+                        Some(&dir.path.join(name)),
+                        "note belongs to a missing folder",
+                    ));
+                }
+                result.active.push(Entry { path, doc });
+            }
+            Ok(())
+        })?;
+        if let Some(trash) = root.optional_child("trash")?
+            && let Some(notes) = trash.optional_child("notes")?
+        {
+            walk(&notes, Path::new("trash/notes"), &mut |dir, name, path| {
+                if path.extension() == Some("md".as_ref()) {
+                    let doc = Document::parse(&dir.path.join(name), dir.read(name)?)?;
+                    result.trash.push(Entry { path, doc });
+                }
+                Ok(())
+            })?;
+        }
+        if write && let Some(history) = root.optional_child("history")? {
+            walk(&history, Path::new("history"), &mut |dir, name, _| {
+                result.retained.push(dir.read(name)?);
+                Ok(())
+            })?;
+        }
+        if write {
+            let mut ids = std::collections::HashMap::new();
+            for entry in result.active.iter().chain(&result.trash) {
+                if let Some(previous) = ids.insert(entry.doc.id.as_str(), &entry.path) {
+                    return Err(Error::conflict(format!(
+                        "duplicate note ID {} in {} and {}",
+                        entry.doc.id,
+                        previous.display(),
+                        entry.path.display()
+                    )));
+                }
+                if companion.retired.contains(&entry.doc.id) {
+                    return Err(Error::conflict(format!(
+                        "{} claims retired note ID {}",
+                        entry.path.display(),
+                        entry.doc.id
+                    )));
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn lookup(&mut self, id: &str, companion: &Companion) -> Result<Entry, Error> {
+        if !id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || id.len() > 8
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            || (id.len() == 8 && !valid_short_id(id))
+        {
+            return Err(Error::invalid(
+                None,
+                "expected a full note ID or a nonempty ID prefix",
+            ));
+        }
+        let mut matches = self
+            .active
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.doc.id.starts_with(id));
+        let (index, selected) = matches
+            .next()
+            .ok_or_else(|| Error::missing(format!("no active note matches {id:?}")))?;
+        if let Some((_, other)) = matches.next() {
+            let paths = std::iter::once(selected)
+                .chain(std::iter::once(other))
+                .chain(matches.map(|(_, entry)| entry))
+                .map(|entry| format!("{} ({})", entry.doc.id, entry.path.display()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Error::conflict(format!(
+                "ambiguous note ID {id:?}: {paths}"
+            )));
+        }
+        if let Some(trashed) = self
+            .trash
+            .iter()
+            .find(|entry| entry.doc.id == selected.doc.id)
+        {
+            return Err(Error::conflict(format!(
+                "duplicate note ID {} in {} and {}",
+                selected.doc.id,
+                selected.path.display(),
+                trashed.path.display()
+            )));
+        }
+        if companion.retired.contains(&selected.doc.id) {
+            return Err(Error::conflict(format!(
+                "{} claims retired note ID {}",
+                selected.path.display(),
+                selected.doc.id
+            )));
+        }
+        Ok(self.active.swap_remove(index))
+    }
+
+    fn check_title(&self, folder: &str, key: &str, except: Option<&str>) -> Result<(), Error> {
+        if let Some(entry) = self.active.iter().find(|entry| {
+            entry.doc.folder == folder
+                && entry.doc.title_key == key
+                && Some(entry.doc.id.as_str()) != except
+        }) {
+            return Err(Error::conflict(format!(
+                "title already exists in this folder at {}",
+                entry.path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn reserves(&self, id: &str, companion: &Companion) -> bool {
+        // Reserve conservatively, including ID-shaped substrings in opaque
+        // fields, prose and code. Semantic link scans can narrow this later.
+        let contains = |bytes: &[u8]| bytes.windows(id.len()).any(|part| part == id.as_bytes());
+        companion.retired.contains(id)
+            || contains(&companion.source)
+            || self
+                .active
+                .iter()
+                .chain(&self.trash)
+                .any(|entry| entry.doc.id == id || contains(entry.doc.source.as_bytes()))
+            || self.retained.iter().any(|bytes| contains(bytes))
+    }
+}
+
+fn is_stage(name: &OsStr, extension: &str) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with(".mn-") && name.ends_with(extension))
+}
+
+fn walk(
+    dir: &Directory,
+    relative: &Path,
+    visit: &mut impl FnMut(&Directory, &OsStr, PathBuf) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for (name, kind) in dir.entries()? {
+        let path = relative.join(&name);
+        if relative.starts_with("notes") && is_stage(&name, ".new") {
+            return Err(Error::conflict(format!(
+                "pending save at {}; compare the retained and live versions before reopening",
+                dir.path.join(name).display()
+            )));
+        }
+        match kind {
+            FileType::Directory => walk(&dir.child(&name)?, &path, visit)?,
+            FileType::RegularFile => visit(dir, &name, path)?,
+            _ => {
+                return Err(Error::invalid(
+                    Some(&dir.path.join(name)),
+                    "expected a regular file or directory",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
