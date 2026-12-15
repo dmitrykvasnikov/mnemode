@@ -1,0 +1,11 @@
+# Cargo build output
+/target/
+
+# Local AWS configuration and credentials
+/.aws/
+
+# Editor backups, lock files and swap files
+*~
+.#*
+\#*#
+.*.sw[op]

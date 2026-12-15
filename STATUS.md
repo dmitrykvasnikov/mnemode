@@ -1,0 +1,58 @@
+# Session ledger
+
+Tasks **00–03** are complete. Continue with **04** using the [restart prompt](sessions/03.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
+
+The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. The initial local `master` commit is pending.
+
+Suggested states include **ready**, **queued**, **in progress**, **awaiting owner**, **partial**, **blocked**, **done** and **deferred**. When finishing a session, update its status and link the evidence in the last column. For a verified, completed task, append `[done]` to its file heading. Check the actual files if the ledger is stale.
+
+| Task | Phase | Suggested model | Effort | State | Session evidence |
+|---|---|---|---|---|---|
+| [00 · Stack discussion](tasks/00.md) | Discussion | GPT-6.3 Astra | Medium | done | [Rust decision and comparison](decisions/STACK.md) · [Handoff](sessions/00.md) |
+| [01 · Architecture and failure boundaries](tasks/01.md) | Design | GPT-6.3 Astra | Medium | done | [Architecture](decisions/ARCHITECTURE.md) · [Handoff](sessions/01.md) |
+| [02 · Durable format and compatibility](tasks/02.md) | Design | GPT-6.3 Astra | Extra high | done | [Format](decisions/FORMAT.md) · [Golden examples](examples/format-v1/README.md) · [Verification and handoff](sessions/02.md) |
+| [03 · Project skeleton and offline smoke test](tasks/03.md) | Skeleton | GPT-6.2 Sol | Medium | done | [Build instructions](docs/BUILD.md) · [Verification and handoff](sessions/03.md) |
+| [04 · Library creation and note round trip](tasks/04.md) | Skeleton | GPT-6.2 Sol | Extra high | ready | — |
+| [05 · Pipe capture and retrieval](tasks/05.md) | Skeleton | GPT-6.2 Sol | Medium | queued | — |
+| [06 · First terminal editor loop](tasks/06.md) | Skeleton | GPT-6.2 Sol | Extra high | queued | — |
+| [07 · Concurrent writes and draft recovery](tasks/07.md) | Preview | GPT-6.3 Astra | Extra high | queued | — |
+| [08 · Reversible multi-file edits and revisions](tasks/08.md) | Preview | GPT-6.3 Astra | Extra high | queued | — |
+| [09 · Markdown structure and exact ranges](tasks/09.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [10 · Rebuildable index and external changes](tasks/10.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [11 · Libraries, virtual folders and overviews](tasks/11.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [12 · Properties, tag filters and aliases](tasks/12.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [13 · Stable linking and research views](tasks/13.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [14 · Related notes and external references](tasks/14.md) | Preview | GPT-6.2 Sol | Medium | queued | — |
+| [15 · Trash, restore and permanent removal](tasks/15.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [16 · Full text and structured queries](tasks/16.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [17 · Quick switcher and named searches](tasks/17.md) | Preview | GPT-6.2 Sol | Medium | queued | — |
+| [18 · TUI buffers, navigation and Scratch](tasks/18.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [19 · Editor controls and rendering](tasks/19.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [20 · TUI knowledge navigation](tasks/20.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [21 · Preferences, key profiles and external editing](tasks/21.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [22 · Templates and all capture paths](tasks/22.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [23 · Working preview review](tasks/23.md) | Preview | GPT-6.3 Astra | Medium | queued | — |
+| [24 · Outline navigation and local restructuring](tasks/24.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [25 · Extract, promote and refile](tasks/25.md) | Release | GPT-6.3 Astra | Extra high | queued | — |
+| [26 · Merge notes and demote folders](tasks/26.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [27 · Task discovery and global task view](tasks/27.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [28 · Assisted completion and progress](tasks/28.md) | Release | GPT-6.2 Sol | Medium | queued | — |
+| [29 · Attachment import and external links](tasks/29.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [30 · Attachment lifetime and revisions](tasks/30.md) | Release | GPT-6.3 Astra | Extra high | queued | — |
+| [31 · Markdown directory import](tasks/31.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [32 · Markdown export and library transfer](tasks/32.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [33 · Verified backup and restoration](tasks/33.md) | Release | GPT-6.3 Astra | Extra high | queued | — |
+| [34 · CLI and TUI contract audit](tasks/34.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [35 · Stress, recovery and accessibility audit](tasks/35.md) | Release | GPT-6.3 Astra | Extra high | queued | — |
+| [36 · Package for Linux and document upgrades](tasks/36.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [37 · First release acceptance review](tasks/37.md) | Release | GPT-6.3 Astra | Medium | queued | — |
+| [38 · Smart-folder shortcuts](tasks/38.md) | Follow-up | GPT-6.2 Sol | Extra high | queued | — |
+| [F01 · Research and Inbox review](tasks/F01.md) | Future | GPT-6.2 Sol | Medium | deferred | — |
+| [F02 · Schemas and labeled relationships](tasks/F02.md) | Future | GPT-6.3 Astra | Medium | deferred | — |
+| [F03 · Agenda and custom workflows](tasks/F03.md) | Future | GPT-6.3 Astra | Medium | deferred | — |
+| [F04 · Advanced queries and structural tools](tasks/F04.md) | Future | GPT-6.2 Sol | Extra high | deferred | — |
+| [F05 · Advanced terminal and Markdown features](tasks/F05.md) | Future | GPT-6.3 Astra | Medium | deferred | — |
+| [F06 · Attachment manager and previews](tasks/F06.md) | Future | GPT-6.2 Sol | Extra high | deferred | — |
+| [F07 · Interchange and backup automation](tasks/F07.md) | Future | GPT-6.2 Sol | Extra high | deferred | — |
+| [F08 · Desktop GUI and wider platform support](tasks/F08.md) | Future | GPT-6.3 Astra | Medium | deferred | — |
+| [F09 · Multiple libraries and local-first sync](tasks/F09.md) | Future | GPT-6.3 Astra | Extra high | deferred | — |

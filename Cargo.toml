@@ -1,0 +1,10 @@
+[package]
+name = "mnemode"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+description = "Terminal-first Markdown knowledge system"
+publish = false
+
+[dependencies]
+clap = { version = "=4.5.53", default-features = false, features = ["std", "help", "usage", "error-context"] }

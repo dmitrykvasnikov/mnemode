@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "library_id": "d1830216a90d49f4a87616aaa0000001",
+  "inbox_folder": "f1n2b3x4",
+  "inbox_note": "i1n2b3x4",
+  "templates_folder": "f5t6p7l8",
+  "folders": [
+    {"id": "f1n2b3x4", "parent": null, "name": "Inbox"},
+    {"id": "f2p3r4g5", "parent": null, "name": "Programming"},
+    {"id": "f3h4s5k6", "parent": "f2p3r4g5", "name": "Haskell", "overview": "a7f3k9m2", "default_template": "d1t2p3l4"},
+    {"id": "f4e5m6p7", "parent": "f2p3r4g5", "name": "Empty"},
+    {"id": "f5t6p7l8", "parent": null, "name": "Templates"}
+  ],
+  "property_types": {
+    "level": "number",
+    "reviewed": "boolean",
+    "next_review": "date",
+    "topics": "list<text>",
+    "reading_log": "note"
+  },
+  "bookmarks": ["t2j7v4p6"],
+  "searches": [
+    {"id": "s1o2p3n4", "name": "Open reading", "query": "folder:Inbox #reading has:open-tasks"}
+  ],
+  "retired_notes": ["r1e2t3d4"],
+  "x-example": {"keep": true}
+}
