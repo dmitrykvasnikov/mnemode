@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,7 +23,16 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_mnemode"))
+        let output = self.invoke(args, None);
+        assert!(
+            fs::read_dir(&self.0).unwrap().next().is_none(),
+            "{args:?} created files in the sandbox"
+        );
+        output
+    }
+
+    fn invoke(&self, args: &[&str], input: Option<&[u8]>) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mnemode"))
             .args(args)
             .current_dir(&self.0)
             .env_clear()
@@ -32,18 +42,161 @@ impl Sandbox {
             .env("XDG_STATE_HOME", self.0.join("state"))
             .env("XDG_CACHE_HOME", self.0.join("cache"))
             .env("CLICOLOR_FORCE", "1")
-            .stdin(Stdio::null())
-            .output()
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .expect("run mnemode");
-
-        assert!(
-            fs::read_dir(&self.0).unwrap().next().is_none(),
-            "{args:?} created files in the sandbox"
-        );
+        if let Some(input) = input {
+            child.stdin.take().unwrap().write_all(input).unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
         assert!(!output.stdout.contains(&0x1b), "{args:?} styled stdout");
         assert!(!output.stderr.contains(&0x1b), "{args:?} styled stderr");
         output
     }
+}
+
+fn success(output: Output) -> String {
+    assert!(output.status.success(), "{:?}", output);
+    assert!(output.stderr.is_empty());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn captures_and_reopens_the_selected_inbox() {
+    let sandbox = Sandbox::new();
+    success(sandbox.invoke(&["--library", "primary", "library", "create"], None));
+    success(sandbox.invoke(&["--library", "other", "library", "create"], None));
+    let first = "Первая строка\r\n  вторая строка  \n";
+    let second = "Ещё одна мысль";
+    let id = success(sandbox.invoke(&["--library", "primary", "capture"], Some(first.as_bytes())));
+    assert_eq!(
+        success(sandbox.invoke(&["capture", second, "--library", "primary"], None)),
+        id
+    );
+    let id = id.trim_end();
+    assert_eq!(id.len(), 8);
+    let body = success(sandbox.invoke(&["--library", "primary", "show", id], None));
+    assert_eq!(
+        body,
+        success(sandbox.invoke(&["--library", "primary", "show", &id[..5]], None))
+    );
+    assert_eq!(
+        body,
+        success(sandbox.invoke(&["--library", "primary", "show"], None))
+    );
+    let headings: Vec<_> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .collect();
+    assert_eq!(headings.len(), 2);
+    for heading in &headings {
+        time::OffsetDateTime::parse(heading, &time::format_description::well_known::Rfc3339)
+            .unwrap();
+        assert!(heading.ends_with('Z'));
+    }
+    assert_eq!(
+        body,
+        format!(
+            "## {}\n\n{first}\n## {}\n\n{second}",
+            headings[0], headings[1]
+        )
+    );
+    let library = mnemode::Library::open(sandbox.0.join("primary")).unwrap();
+    let other_note = library.create_note("Заметка", None, "Текст").unwrap();
+    let mut expected = [
+        format!("{id}\t{}\tInbox", other_note.folder()),
+        format!("{}\t{}\tЗаметка", other_note.id(), other_note.folder()),
+    ];
+    expected.sort();
+    let list = success(sandbox.invoke(&["list", "--library", "primary"], None));
+    assert_eq!(list, format!("{}\n", expected.join("\n")));
+    assert!(success(sandbox.invoke(&["--library", "other", "show"], None)).is_empty());
+    for path in ["home", "config", "data", "state", "cache"] {
+        assert!(!sandbox.0.join(path).exists());
+    }
+}
+
+#[test]
+fn failed_commands_preserve_library_bytes() {
+    let sandbox = Sandbox::new();
+    success(sandbox.invoke(&["--library", "lib", "library", "create"], None));
+    let inbox =
+        success(sandbox.invoke(&["--library", "lib", "capture", "Сохранённый текст"], None));
+    let missing_id = if inbox.starts_with('z') { "a" } else { "z" };
+    let root = sandbox.0.join("lib");
+    let before = library_bytes(&root);
+    type Case<'a> = (&'a [&'a str], Option<&'a [u8]>, i32);
+    let cases: &[Case<'_>] = &[
+        (&["--library", "lib", "capture"], Some(b""), 2),
+        (
+            &["--library", "lib", "capture"],
+            Some(" \n\t ".as_bytes()),
+            2,
+        ),
+        (&["--library", "lib", "capture"], Some(&[0xff]), 2),
+        (&["capture", "Привет"], None, 3),
+        (&["--library", "missing", "capture", "Привет"], None, 3),
+        (
+            &["--library", "lib/library.json", "capture", "Привет"],
+            None,
+            1,
+        ),
+        (&["--library", "lib", "show", missing_id], None, 3),
+        (&["--library", "lib", "library", "create"], None, 4),
+    ];
+    for (args, input, code) in cases {
+        let output = sandbox.invoke(args, *input);
+        assert_eq!(output.status.code(), Some(*code), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+        assert_eq!(library_bytes(&root), before);
+    }
+    assert!(!sandbox.0.join("missing").exists());
+}
+
+#[test]
+fn cooperating_capture_processes_each_append_once() {
+    let sandbox = Sandbox::new();
+    success(sandbox.invoke(&["--library", "lib", "library", "create"], None));
+    let entries = ["Первая запись", "Вторая запись"];
+    let start = std::sync::Barrier::new(entries.len());
+    std::thread::scope(|scope| {
+        let workers = entries.map(|entry| {
+            let (start, sandbox) = (&start, &sandbox);
+            scope.spawn(move || {
+                start.wait();
+                success(sandbox.invoke(&["--library", "lib", "capture", entry], None))
+            })
+        });
+        for worker in workers {
+            let id = worker.join().unwrap();
+            assert_eq!(id.trim_end().len(), 8);
+        }
+    });
+    let body = success(sandbox.invoke(&["--library", "lib", "show"], None));
+    for entry in entries {
+        assert_eq!(body.matches(entry).count(), 1);
+    }
+}
+
+fn library_bytes(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(library_bytes(&path));
+        } else {
+            files.push((path.clone(), fs::read(path).unwrap()));
+        }
+    }
+    files.sort();
+    files
 }
 
 impl Drop for Sandbox {

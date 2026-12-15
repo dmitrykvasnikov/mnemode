@@ -32,18 +32,47 @@ Run from the repository root using the same Cargo cache as the fetch step. The f
 )
 ```
 
-Use `cargo fmt --all` to apply formatting. Use `cargo test --frozen --test cli` to run just the smoke tests. They launch the executable with a cleared environment, null stdin and fresh working, home and XDG paths. The tests remove their disposable directories.
+Use `cargo fmt --all` to apply formatting. Use `cargo test --frozen --test cli` to run the CLI integration tests. They launch separate processes with a cleared environment, fresh working, home and XDG paths, and either null or piped stdin. The tests remove their disposable directories.
 
-## CLI behavior in task 03
+## CLI capture and retrieval
 
-| Invocation | Exit | Output |
-|---|---:|---|
-| `mnemode --help` or `mnemode -h` | 0 | Usage and examples on stdout |
-| `mnemode --version` or `mnemode -V` | 0 | Package name and version on stdout |
-| `mnemode --unknown` or `mnemode --неизвестно` | 2 | Plain diagnostic on stderr |
-| `mnemode` | 2 | Plain usage diagnostic on stderr |
+Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. Bare invocation returns usage until the TUI is introduced. Packaging checks will cover the short `mn` name.
 
-The bare invocation is provisional until the TUI is introduced. Task 03 provides the long entry point, with the short `mn` name left for collision and packaging checks. The current CLI handles arguments before any library or settings access. It offers help and version only.
+| Command | Result |
+|---|---|
+| `library create` | Initializes a fresh directory under an existing parent. |
+| `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox. Prints the full Inbox ID. An omitted argument reads stdin through EOF. |
+| `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
+| `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
+
+Quote text containing spaces and use `capture -- '…'` for text beginning with a hyphen. Pass quoted text or a pipe to capture. An empty or whitespace-only capture is a usage error. Commands print data to stdout and diagnostics to stderr.
+
+| Exit | Meaning |
+|---:|---|
+| 0 | Success, including help, version and empty output. |
+| 1 | Operation failure, such as a malformed library or an I/O failure. |
+| 2 | Usage error, including missing commands and empty or non-UTF-8 capture input. |
+| 3 | Missing library selection, path or note. |
+| 4 | Ambiguous ID or write conflict, including an existing destination for library creation. |
+
+Run this example from the repository root with the staged Cargo cache. Each command opens the disposable library in a new process. The final `show` uses the ID returned by capture after both capture processes have exited.
+
+```sh
+(
+  set -eu
+  cargo build --frozen
+  mn_bin="${CARGO_TARGET_DIR:-target}/debug/mnemode"
+  demo_dir="$(mktemp -d)"
+  trap 'rm -rf -- "$demo_dir"' EXIT
+
+  "$mn_bin" --library "$demo_dir/library" library create
+  inbox_id="$(printf '%s\n' 'Первая строка' 'вторая строка' |
+    "$mn_bin" --library "$demo_dir/library" capture)"
+  "$mn_bin" --library "$demo_dir/library" capture 'Ещё одна мысль'
+  "$mn_bin" --library "$demo_dir/library" list
+  "$mn_bin" --library "$demo_dir/library" show "$inbox_id"
+)
+```
 
 ## Library operations in task 04
 

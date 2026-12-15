@@ -139,20 +139,56 @@ impl Library {
 
     pub fn inbox(&self) -> Result<Note, Error> {
         let (_root, _guard, companion, mut inventory) = self.scan(false)?;
-        let entry = inventory.lookup(&companion.inbox_note, &companion)?;
-        if entry.doc.folder != companion.inbox_folder {
-            return Err(Error::invalid(
-                Some(&entry.path),
-                "Inbox note must be in the Inbox folder",
-            ));
+        Ok(self.snapshot(inventory.inbox(&companion)?))
+    }
+
+    /// Append the supplied Markdown to the current Inbox under the write lock.
+    pub fn capture(&self, text: &str) -> Result<Note, Error> {
+        if text.trim().is_empty() {
+            return Err(Error::invalid(None, "capture text is empty"));
         }
-        Ok(self.snapshot(entry))
+        let (root, _guard, companion, mut inventory) = self.scan(true)?;
+        let current = inventory.inbox(&companion)?;
+        let mut body = current.doc.body().to_owned();
+        if !body.is_empty() {
+            if !body.ends_with('\n') {
+                body.push('\n');
+            }
+            if !(body.ends_with("\n\n") || body.ends_with("\n\r\n")) {
+                body.push('\n');
+            }
+        }
+        let timestamp = now()?;
+        body.push_str(&format!("## {timestamp}\n\n"));
+        body.push_str(text);
+        let revised = current.doc.edit(
+            &root.path.join(&current.path),
+            &current.doc.title,
+            &body,
+            &timestamp,
+        )?;
+        let expected = digest(current.doc.source.as_bytes());
+        self.publish_edit(root, current.path, &expected, revised)
     }
 
     /// Read by full note ID or by an unambiguous leading substring.
     pub fn read_note(&self, id: &str) -> Result<Note, Error> {
         let (_root, _guard, companion, mut inventory) = self.scan(false)?;
         Ok(self.snapshot(inventory.lookup(id, &companion)?))
+    }
+
+    /// List active note snapshots in full ID order.
+    pub fn list_notes(&self) -> Result<Vec<Note>, Error> {
+        let (_root, _guard, companion, mut inventory) = self.scan(false)?;
+        inventory.validate_ids(&companion)?;
+        inventory
+            .active
+            .sort_by(|left, right| left.doc.id.cmp(&right.doc.id));
+        Ok(inventory
+            .active
+            .into_iter()
+            .map(|entry| self.snapshot(entry))
+            .collect())
     }
 
     /// Create a note in an existing folder. An omitted folder selects Inbox.
@@ -232,21 +268,27 @@ impl Library {
         let revised = current
             .doc
             .edit(&root.path.join(&current.path), title, body, &now()?)?;
+        self.publish_edit(root, current.path, &base.digest, revised)
+    }
+
+    fn publish_edit(
+        &self,
+        root: Directory,
+        path: PathBuf,
+        expected: &[u8; 32],
+        revised: Document,
+    ) -> Result<Note, Error> {
         let mut dir = root;
-        for component in current
-            .path
+        for component in path
             .parent()
             .expect("inventory paths are below notes")
             .components()
         {
             dir = dir.child(component.as_os_str())?;
         }
-        let filename = current.path.file_name().expect("inventory path is a file");
-        dir.replace(filename, base.id(), &base.digest, revised.source.as_bytes())?;
-        Ok(self.snapshot(Entry {
-            path: current.path,
-            doc: revised,
-        }))
+        let filename = path.file_name().expect("inventory path is a file");
+        dir.replace(filename, &revised.id, expected, revised.source.as_bytes())?;
+        Ok(self.snapshot(Entry { path, doc: revised }))
     }
 
     fn snapshot(&self, entry: Entry) -> Note {
@@ -338,26 +380,42 @@ impl Inventory {
             })?;
         }
         if write {
-            let mut ids = std::collections::HashMap::new();
-            for entry in result.active.iter().chain(&result.trash) {
-                if let Some(previous) = ids.insert(entry.doc.id.as_str(), &entry.path) {
-                    return Err(Error::conflict(format!(
-                        "duplicate note ID {} in {} and {}",
-                        entry.doc.id,
-                        previous.display(),
-                        entry.path.display()
-                    )));
-                }
-                if companion.retired.contains(&entry.doc.id) {
-                    return Err(Error::conflict(format!(
-                        "{} claims retired note ID {}",
-                        entry.path.display(),
-                        entry.doc.id
-                    )));
-                }
-            }
+            result.validate_ids(companion)?;
         }
         Ok(result)
+    }
+
+    fn validate_ids(&self, companion: &Companion) -> Result<(), Error> {
+        let mut ids = std::collections::HashMap::new();
+        for entry in self.active.iter().chain(&self.trash) {
+            if let Some(previous) = ids.insert(entry.doc.id.as_str(), &entry.path) {
+                return Err(Error::conflict(format!(
+                    "duplicate note ID {} in {} and {}",
+                    entry.doc.id,
+                    previous.display(),
+                    entry.path.display()
+                )));
+            }
+            if companion.retired.contains(&entry.doc.id) {
+                return Err(Error::conflict(format!(
+                    "{} claims retired note ID {}",
+                    entry.path.display(),
+                    entry.doc.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn inbox(&mut self, companion: &Companion) -> Result<Entry, Error> {
+        let entry = self.lookup(&companion.inbox_note, companion)?;
+        if entry.doc.folder != companion.inbox_folder {
+            return Err(Error::invalid(
+                Some(&entry.path),
+                "Inbox note must be in the Inbox folder",
+            ));
+        }
+        Ok(entry)
     }
 
     fn lookup(&mut self, id: &str, companion: &Companion) -> Result<Entry, Error> {
