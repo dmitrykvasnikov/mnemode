@@ -1,6 +1,6 @@
 //! Exercise the real writer in a separate test process. Only this test build
 //! has barriers. No environment variable can stop a shipped application.
-use crate::{BranchEdit, Error, Library, NoteEdit, domain::random_hex_id};
+use crate::{BranchEdit, Error, Library, NoteEdit, TagAction, domain::random_hex_id};
 use std::{
     fs,
     os::unix::process::ExitStatusExt,
@@ -68,8 +68,51 @@ fn writer() {
                 .apply_branch("/Ветка", edit, &[], &preview.expected)
                 .unwrap();
         }
+        "merge-tags" => {
+            let preview = library
+                .preview_tag(TagAction::Merge, "Старая", "Новая")
+                .unwrap();
+            library
+                .apply_tag(TagAction::Merge, "Старая", "Новая", &preview.expected)
+                .unwrap();
+        }
         "recover" => (),
         _ => unreachable!(),
+    }
+}
+
+#[test]
+fn interrupted_tag_merge_recovers_the_group_and_keeps_body_bytes() {
+    for (point, committed) in [("published:1", false), ("committed", true)] {
+        let (fixture, library) = Fixture::three();
+        let notes: Vec<_> = library
+            .list_notes()
+            .unwrap()
+            .into_iter()
+            .map(|note| library.add_tag(&note, "Старая").unwrap())
+            .collect();
+        let mut notes = notes.into_iter();
+        let first = library.add_tag(&notes.next().unwrap(), "Новая").unwrap();
+        let originals: Vec<_> = std::iter::once(first).chain(notes).collect();
+        let before = library.revisions().unwrap().len();
+        fixture.kill("merge-tags", point);
+        for _ in 0..2 {
+            let recovered = Library::open(fixture.0.join("library")).unwrap();
+            assert_eq!(
+                recovered.revisions().unwrap().len(),
+                before + usize::from(committed)
+            );
+            for original in &originals {
+                let note = recovered.read_note(original.id()).unwrap();
+                assert_eq!(note.body(), original.body());
+                if committed {
+                    let metadata = recovered.inspect_metadata(note.id(), 200).unwrap().metadata;
+                    assert_eq!(metadata.tags, ["Новая"]);
+                } else {
+                    assert_eq!(note.source(), original.source());
+                }
+            }
+        }
     }
 }
 

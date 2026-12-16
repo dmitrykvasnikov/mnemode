@@ -122,6 +122,14 @@ impl CompanionDraft {
         self.0.into_bytes()
     }
 
+    pub(crate) fn define_property(&mut self, name: &str, kind: &str) -> Result<(), Error> {
+        let span = self.collection("property_types")?;
+        let mut definitions = self.0[span.clone()].to_owned();
+        replace_member(&mut definitions, name, Some(&Value::from(kind)))?;
+        self.0.replace_range(span, &definitions);
+        Ok(())
+    }
+
     fn collection(&self, name: &str) -> Result<std::ops::Range<usize>, Error> {
         object_spans(&self.0)?
             .into_iter()

@@ -1,8 +1,12 @@
 use crate::{
+    PropertyType, PropertyValue,
     format::note::Document,
     markdown::{DiagnosticKind, Markdown, NativeTarget, NodeKind, Span, TaskKind},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const DEFAULT_PREVIEW_LENGTH: usize = 200;
 
 pub use crate::format::note::Metadata;
 
@@ -45,18 +49,37 @@ pub struct NoteData {
     pub created: String,
     pub modified: String,
     pub metadata: Metadata,
+    pub properties: BTreeMap<String, PropertyValue>,
     pub preview: String,
     pub sections: Vec<Section>,
     pub links: Vec<Link>,
     pub tasks: Vec<Task>,
     pub managed: Vec<String>,
     pub(crate) problems: Vec<String>,
+    pub(crate) metadata_complete: bool,
 }
 
 impl NoteData {
-    pub(crate) fn project(doc: Document) -> (Self, String) {
+    pub(crate) fn project(
+        doc: Document,
+        types: &BTreeMap<String, PropertyType>,
+        preview_length: usize,
+    ) -> (Self, String) {
         let markdown = Markdown::parse_body(doc.body(), doc.body_range().start);
         let mut problems = Vec::new();
+        let mut properties = BTreeMap::new();
+        let mut metadata_complete = doc.metadata.is_ok();
+        for (name, value) in doc.typed_properties(types) {
+            match value {
+                Ok(value) => {
+                    properties.insert(name, value);
+                }
+                Err(detail) => {
+                    metadata_complete &= !types.contains_key(&name);
+                    problems.push(detail);
+                }
+            }
+        }
         let mut problem = |detail: &str| problems.push(detail.to_owned());
         let metadata = doc.metadata.unwrap_or_else(|detail| {
             problem(detail);
@@ -136,7 +159,7 @@ impl NoteData {
                 .flat_map(|(index, word)| {
                     (index > 0).then_some(' ').into_iter().chain(word.chars())
                 })
-                .take(200)
+                .take(preview_length)
                 .collect()
         });
         let search = format!(
@@ -154,15 +177,28 @@ impl NoteData {
                 created: doc.created,
                 modified: doc.modified,
                 metadata,
+                properties,
                 preview,
                 sections,
                 links,
                 tasks,
                 managed,
                 problems,
+                metadata_complete,
             },
             search,
         )
+    }
+
+    /// Outgoing full IDs from declared scalar and list note properties.
+    pub fn property_references(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.properties
+            .iter()
+            .flat_map(|(name, value)| value.note_ids().map(|id| (name.as_str(), id)))
+    }
+
+    pub fn diagnostics(&self) -> &[String] {
+        &self.problems
     }
 }
 
@@ -189,12 +225,19 @@ fn text(markdown: &Markdown, source: &str) -> (String, String) {
                 .as_ref()
                 .map(|anchor| (anchor.span.clone(), " "))
         }))
+        .chain(markdown.highlights.iter().flat_map(|highlight| {
+            [
+                (highlight.span.start..highlight.content.start, ""),
+                (highlight.content.end..highlight.span.end, ""),
+            ]
+        }))
         .collect();
     replacements.sort_unstable_by_key(|(span, _)| span.start);
 
     let mut body = String::new();
     let mut prose = String::new();
     let mut parents = Vec::with_capacity(markdown.nodes.len());
+    let mut skipped = Vec::with_capacity(markdown.nodes.len());
     let mut edits = replacements.iter().peekable();
     for node in &markdown.nodes {
         let in_prose = match node.kind {
@@ -202,6 +245,11 @@ fn text(markdown: &Markdown, source: &str) -> (String, String) {
             _ => node.parent.is_some_and(|parent| parents[parent]),
         };
         parents.push(in_prose);
+        let skip = matches!(
+            node.kind,
+            NodeKind::CodeBlock { .. } | NodeKind::Image { .. } | NodeKind::InlineCode(_)
+        ) || node.parent.is_some_and(|parent| skipped[parent]);
+        skipped.push(skip);
 
         let value = match &node.kind {
             NodeKind::Text(value) | NodeKind::InlineCode(value) => value.as_str(),
@@ -228,7 +276,7 @@ fn text(markdown: &Markdown, source: &str) -> (String, String) {
         let mut rest = node.span.clone();
         let mut replaced = String::new();
         while let Some((span, label)) = edits.peek().filter(|(span, _)| span.start < rest.end) {
-            if span.start >= node.span.start {
+            if span.start >= rest.start {
                 replaced.push_str(&source[rest.start..span.start]);
                 replaced.push_str(label);
             }
@@ -245,7 +293,7 @@ fn text(markdown: &Markdown, source: &str) -> (String, String) {
             &replaced
         };
         body.push_str(fragment);
-        if in_prose {
+        if in_prose && !skip {
             prose.push_str(fragment);
         }
     }

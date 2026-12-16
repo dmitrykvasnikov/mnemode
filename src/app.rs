@@ -1,5 +1,7 @@
+mod metadata;
 mod navigation;
 mod revisions;
+pub use metadata::{NoteCandidate, TagAction, TagPreview};
 pub use navigation::{BranchEdit, BranchPreview, FolderView, NavigationImpact};
 pub use revisions::{Revision, RevisionCompanion, RevisionEntry, RevisionPreview};
 
@@ -650,11 +652,16 @@ impl Inventory {
         let contains = |bytes: &[u8]| bytes.windows(id.len()).any(|part| part == id.as_bytes());
         companion.retired.contains(id)
             || contains(&companion.source)
-            || self
-                .active
-                .iter()
-                .chain(&self.trash)
-                .any(|entry| entry.doc.id == id || contains(entry.doc.source.as_bytes()))
+            || self.active.iter().chain(&self.trash).any(|entry| {
+                entry.doc.id == id
+                    || contains(entry.doc.source.as_bytes())
+                    || entry
+                        .doc
+                        .typed_properties(&companion.property_types)
+                        .values()
+                        .filter_map(|value| value.as_ref().ok())
+                        .any(|value| value.note_ids().any(|target| target == id))
+            })
             || self.retained.iter().any(|bytes| contains(bytes))
     }
 }

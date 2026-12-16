@@ -81,7 +81,7 @@ struct Plan {
 }
 
 impl Companion {
-    pub(super) fn resolve_folder(&self, target: &str) -> Result<&str, Error> {
+    pub(crate) fn resolve_folder(&self, target: &str) -> Result<&str, Error> {
         if let Some(path) = target.strip_prefix('/') {
             let mut parent = None;
             for name in path_components(path)? {
@@ -137,11 +137,11 @@ impl Companion {
         }
     }
 
-    fn ancestors<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
+    pub(crate) fn ancestors<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
         std::iter::successors(Some(id), |id| self.folders[*id].parent.as_deref())
     }
 
-    fn folder_path(&self, id: &str) -> String {
+    pub(crate) fn folder_path(&self, id: &str) -> String {
         let names = self.ancestors(id).collect::<Vec<_>>();
         let mut path = String::new();
         for id in names.into_iter().rev() {

@@ -76,6 +76,48 @@ fn success(output: Output) -> String {
 }
 
 #[test]
+fn metadata_rejects_a_wrong_typed_edit_with_its_location() {
+    let sandbox = Sandbox::new();
+    success(sandbox.invoke(&["--library", "primary", "library", "create"], None));
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let note = success(run(&["note", "new", "Заметка"]));
+    success(run(&["property", "define", "оценка", "number"]));
+    let id = note.trim();
+    success(run(&["property", "set", id, "оценка", "2.5"]));
+    let path = only_note_path(&sandbox, id);
+    let before = fs::read(&path).unwrap();
+    let result = run(&["property", "set", id, "оценка", "\"два\""]);
+    assert_eq!(result.status.code(), Some(1));
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        error.contains(path.file_name().unwrap().to_str().unwrap()),
+        "{error}"
+    );
+    assert!(
+        error.contains("properties.оценка") && error.contains("line "),
+        "{error}"
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+fn only_note_path(sandbox: &Sandbox, id: &str) -> PathBuf {
+    fs::read_dir(sandbox.0.join("primary/notes"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with(&format!("--{id}.md"))
+        })
+        .expect("note file")
+}
+
+#[test]
 fn folder_tree_lists_a_new_empty_branch() {
     let sandbox = Sandbox::new();
     success(sandbox.invoke(&["--library", "primary", "library", "create"], None));
@@ -561,6 +603,18 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
     assert_eq!(rebuild(&sandbox, "lib"), first);
     assert_eq!(search("записать выводы"), results);
     assert_eq!(projection(study_path), study);
+
+    let old = rusqlite::Connection::open(&database).unwrap();
+    old.pragma_update(None, "user_version", 1).unwrap();
+    drop(old);
+    assert_eq!(search("записать выводы"), results);
+    let upgraded = rusqlite::Connection::open(&database).unwrap();
+    let version: u32 = upgraded
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    drop(upgraded);
+    assert_eq!(projection(study_path), study);
     assert_eq!(
         library_bytes(&root)
             .into_iter()
@@ -785,4 +839,302 @@ fn branch_cli_previews_before_mutating_and_exposes_recovery_history() {
     success(run(&["history", "undo", op]));
     assert_eq!(fs::read(root.join("library.json")).unwrap(), before);
     assert!(success(run(&["tree", "/Programming/Haskell"])).contains("overview\ta7f3k9m2"));
+}
+
+#[test]
+fn metadata_types_lists_and_previews_round_trip() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "primary");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let id = "a7f3k9m2";
+    let path = only_note_path(&sandbox, id);
+    let unknown = "  неопределено: {raw: '001', nested: [a, b]} # сохранить\n";
+    let original = fs::read_to_string(&path)
+        .unwrap()
+        .replace("properties:\n", &format!("properties:\n{unknown}"));
+    let original = format!("\u{feff}{}", original.replace('\n', "\r\n"));
+    fs::write(&path, &original).unwrap();
+    let metadata = || {
+        let output = run(&["metadata", "show", id]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("properties.неопределено"));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    for (kind, valid, invalid) in [
+        ("text", "\"Привет\"", "true"),
+        ("number", "-2.5", "\"2.5\""),
+        ("boolean", "true", "1"),
+        ("date", "\"2024-02-29\"", "\"2026-02-29\""),
+        (
+            "datetime",
+            "\"2026-12-16T19:00:00+02:00\"",
+            "\"2026-12-16T19:00:00\"",
+        ),
+        ("url", "\"https://example.org/путь#раздел\"", "\"../путь\""),
+        ("note", "\"t2j7v4p6\"", "\"t2j7\""),
+    ] {
+        success(run(&["property", "define", kind, kind]));
+        success(run(&["property", "set", id, kind, valid]));
+        let field = format!("{kind} list");
+        success(run(&[
+            "property",
+            "define",
+            &field,
+            &format!("list<{kind}>"),
+        ]));
+        success(run(&["property", "set", id, &field, "[]"]));
+        success(run(&[
+            "property",
+            "set",
+            id,
+            &field,
+            &format!("[{valid}, {valid}]"),
+        ]));
+        let view = metadata();
+        let value: serde_json::Value = serde_json::from_str(valid).unwrap();
+        assert_eq!(
+            view["properties"][kind],
+            serde_json::json!({"type": kind, "value": value})
+        );
+        assert_eq!(
+            view["properties"][&field]["value"][1],
+            view["properties"][kind]
+        );
+        let before = fs::read(&path).unwrap();
+        for (field, invalid, location) in [
+            (
+                kind,
+                invalid.to_owned(),
+                format!("properties.{kind} at line "),
+            ),
+            (
+                &field,
+                format!("[{valid}, {invalid}]"),
+                format!("properties.{field}[1] at line "),
+            ),
+        ] {
+            let result = run(&["property", "set", id, field, &invalid]);
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(&location),
+                "{result:?}"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        success(run(&["property", "set", id, kind, valid]));
+        assert_eq!(fs::read(&path).unwrap(), before, "no-op property edit");
+    }
+    let companion = fs::read(root.join("library.json")).unwrap();
+    let invalid = run(&["property", "define", "number", "boolean"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert_eq!(fs::read(root.join("library.json")).unwrap(), companion);
+    assert!(
+        String::from_utf8(companion)
+            .unwrap()
+            .contains("\"x-example\": {\"keep\": true}")
+    );
+    success(run(&["property", "unset", id, "note"]));
+    assert!(metadata()["properties"].get("note").is_none());
+
+    let updated = fs::read_to_string(&path).unwrap();
+    assert!(updated.starts_with('\u{feff}'));
+    assert!(
+        updated.contains(&unknown.replace('\n', "\r\n")),
+        "{updated}"
+    );
+    let unchanged = |text: &str| text.split_once("\r\nx-reader:").unwrap().1.to_owned();
+    assert_eq!(unchanged(&original), unchanged(&updated));
+    assert!(!updated.replace("\r\n", "").contains('\n'));
+
+    let body = "# Заголовок\n\n```text\nкод\n```\n\n`служебное` ==Первая== заметка.\n";
+    let created = success(run(&["note", "new", "Образец", "--text", body]));
+    let created = created.trim();
+    let preview = || {
+        let json = success(run(&["metadata", "show", created, "--preview-length", "6"]));
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["preview"].clone()
+    };
+    assert_eq!(preview(), "Первая");
+    success(run(&[
+        "metadata",
+        "description",
+        created,
+        "Описание автора",
+    ]));
+    assert_eq!(preview(), "Описание автора");
+    success(run(&["metadata", "description", created]));
+    assert_eq!(preview(), "Первая");
+    let created_before = fs::read(only_note_path(&sandbox, created)).unwrap();
+    success(run(&["capture", "Не менять заметку"]));
+    assert_eq!(
+        fs::read(only_note_path(&sandbox, created)).unwrap(),
+        created_before
+    );
+}
+
+#[test]
+fn tags_and_aliases_follow_virtual_paths_and_reviewed_edits() {
+    let sandbox = Sandbox::new();
+    seed_library(&sandbox, "primary");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let monad = "a7f3k9m2";
+    let study = "t2j7v4p6";
+    let template = "d1t2p3l4";
+    success(run(&["metadata", "aliases", monad, "Общее", "Monads"]));
+    success(run(&["metadata", "aliases", study, "оБЩЕе"]));
+    success(run(&["metadata", "aliases", template, "Monads"]));
+    let result = run(&["metadata", "resolve", " ОБЩЕЕ "]);
+    assert_eq!(result.status.code(), Some(4));
+    assert!(result.stdout.is_empty());
+    let reason = String::from_utf8(result.stderr).unwrap();
+    for value in [
+        monad,
+        study,
+        "/Programming/Haskell",
+        "/Inbox",
+        "Select a note ID",
+    ] {
+        assert!(reason.contains(value), "{reason}");
+    }
+    let chosen = success(run(&["metadata", "show", monad]));
+    assert!(chosen.contains("Общее"));
+    assert!(success(run(&["metadata", "resolve", "monads"])).contains(monad));
+    let by_alias = success(run(&["index", "list", "--phrase", "общее"]));
+    assert_eq!(by_alias.lines().count(), 2);
+    assert!(by_alias.contains(monad) && by_alias.contains(study));
+
+    let branch = "/Programming";
+    let child = "/Programming/Haskell";
+    let second = success(run(&[
+        "note",
+        "new",
+        "Вторая",
+        "--folder",
+        child,
+        "--text",
+        "Проза #Теория и Идеи\n\n```text\n#Теория #Идеи\n```\n",
+    ]));
+    let second = second.trim();
+    let third = success(run(&["note", "new", "Третья", "--folder", branch]));
+    let third = third.trim();
+    success(run(&["folder", "create", "Programming Extra"]));
+    let other = success(run(&[
+        "note",
+        "new",
+        "Вне ветки",
+        "--folder",
+        "/Programming Extra",
+    ]));
+    let other = other.trim();
+    for id in [monad, second, third, other, template] {
+        success(run(&["tag", "add", id, "Теория"]));
+    }
+    for id in [monad, second, other] {
+        success(run(&["tag", "add", id, "Чтение"]));
+    }
+    let path = only_note_path(&sandbox, second);
+    let source = fs::read_to_string(&path).unwrap();
+    let begin = source.find("tags:").unwrap();
+    let end = begin + source[begin..].find('\n').unwrap();
+    let mut block_source = source.clone();
+    block_source.replace_range(
+        begin..end,
+        "tags: # рубрики\n  - Теория # старое имя\n  - 'Чтение' # сохранить написание",
+    );
+    fs::write(&path, &block_source).unwrap();
+    let body = success(run(&["show", second]));
+    let tags = |args: &[&str]| {
+        success(run(args))
+            .lines()
+            .filter(|line| line.starts_with("tag\t"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tags(&["index", "list", "--folder", branch, "--facets"]),
+        [
+            "tag\t\"haskell\"\t1",
+            "tag\t\"theory\"\t1",
+            "tag\t\"Теория\"\t3",
+            "tag\t\"Чтение\"\t2"
+        ]
+    );
+    assert_eq!(
+        tags(&[
+            "index",
+            "list",
+            "--folder",
+            branch,
+            "--tag",
+            " ЧТЕНИЕ ",
+            "--tag",
+            "теория",
+            "--facets"
+        ]),
+        [
+            "tag\t\"haskell\"\t1",
+            "tag\t\"theory\"\t1",
+            "tag\t\"Теория\"\t2",
+            "tag\t\"Чтение\"\t2"
+        ]
+    );
+    assert_eq!(
+        success(run(&["tag", "complete", "те", "--folder", child])),
+        "\"Теория\"\t2\n"
+    );
+
+    let preview = success(run(&["tag", "rename", "Теория", "Идеи"]));
+    assert!(preview.contains("\"Идеи\"\t5") && preview.contains(template));
+    let token = preview.lines().next().unwrap();
+    success(run(&[
+        "metadata",
+        "description",
+        second,
+        "Изменение после просмотра",
+    ]));
+    let stale = run(&["tag", "rename", "Теория", "Идеи", "--expect", token]);
+    assert_eq!(stale.status.code(), Some(4));
+    let preview = success(run(&["tag", "rename", "Теория", "Идеи"]));
+    let token = preview.lines().next().unwrap();
+    success(run(&["tag", "rename", "Теория", "Идеи", "--expect", token]));
+    assert_eq!(success(run(&["show", second])), body);
+    let renamed = fs::read_to_string(&path).unwrap();
+    assert!(
+        renamed.contains(
+            "tags: # рубрики\n  - \"Идеи\" # старое имя\n  - 'Чтение' # сохранить написание"
+        ),
+        "{renamed}"
+    );
+    assert_eq!(success(run(&["tag", "complete", "те"])), "");
+    let collision = run(&["tag", "rename", "Идеи", "Чтение"]);
+    assert_eq!(collision.status.code(), Some(4));
+    let preview = success(run(&["tag", "merge", "Идеи", "чтение"]));
+    let token = preview.lines().next().unwrap();
+    let op = success(run(&["tag", "merge", "Идеи", "чтение", "--expect", token]));
+    assert_eq!(
+        success(run(&["tag", "complete", "чт", "--folder", branch])),
+        "\"Чтение\"\t3\n"
+    );
+    assert_eq!(success(run(&["show", second])), body);
+    let merged = fs::read_to_string(&path).unwrap();
+    assert!(
+        merged.contains("  - 'Чтение' # сохранить написание"),
+        "{merged}"
+    );
+    success(run(&["history", "undo", op.trim()]));
+    assert_eq!(
+        success(run(&["tag", "complete", "ид", "--folder", branch])),
+        "\"Идеи\"\t3\n"
+    );
+    assert_eq!(
+        success(run(&["tag", "complete", "чт", "--folder", branch])),
+        "\"Чтение\"\t2\n"
+    );
 }

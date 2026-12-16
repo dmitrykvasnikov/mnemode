@@ -6,7 +6,7 @@ The first offline workflow is verified. The CLI can create a format-v1 library, 
 
 ## Continue the project
 
-The shared Markdown reader exposes [structure and exact source ranges](docs/BUILD.md#read-markdown-structure-and-edit-by-source-range). Use [`doctor` and `index`](docs/BUILD.md#inspect-and-rebuild-the-index) to inspect source health, discover notes and rebuild the disposable search database. Press Ctrl+L to switch libraries and use [`tree`, `folder` and `note`](docs/BUILD.md#navigate-and-edit-virtual-folders) for virtual navigation. [Task 12](tasks/12.md) follows after Task 11 is committed and merged into local `master`. Open this directory as the project root and use the [Task 11 restart prompt](sessions/11.md#pasteable-restart-prompt). Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
+The shared Markdown reader exposes [structure and exact source ranges](docs/BUILD.md#read-markdown-structure-and-edit-by-source-range). Use [`doctor` and `index`](docs/BUILD.md#inspect-and-rebuild-the-index) to inspect source health, discover notes and rebuild the disposable search database. Press Ctrl+L to switch libraries and use [`tree`, `folder` and `note`](docs/BUILD.md#navigate-and-edit-virtual-folders) for virtual navigation. The CLI supports [typed properties, aliases and tag facets](docs/BUILD.md#edit-and-filter-note-metadata). [Task 13](tasks/13.md) follows after Task 12 is committed and merged into local `master`. Open this directory as the project root and use the [Task 12 restart prompt](sessions/12.md#pasteable-restart-prompt). Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
 
 ## Where to look
 

@@ -3,9 +3,19 @@ use crate::{
     domain::{name_key, valid_digest, valid_short_id},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, ops::Range, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+    path::Path,
+};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use yaml_edit::{Mapping, SyntaxKind, YamlFile, YamlNode, lex};
+
+mod metadata_edit;
+mod properties;
+pub(crate) use metadata_edit::MetadataEdit;
+use properties::scalar_string;
+pub use properties::{PropertyType, PropertyValue, ScalarType};
 
 #[derive(Clone)]
 pub(crate) struct Document {
@@ -21,9 +31,11 @@ pub(crate) struct Document {
     // enclosing document can still be read and edited losslessly.
     pub managed: Result<Vec<String>, String>,
     body_start: usize,
+    header: Range<usize>,
     title_span: Option<Range<usize>>,
     folder_span: Option<Range<usize>>,
     modified_span: Option<Range<usize>>,
+    has_properties: bool,
     separator: &'static str,
 }
 
@@ -41,28 +53,35 @@ pub struct Metadata {
 impl Metadata {
     fn read(fields: &HashMap<String, YamlNode>) -> Result<Self, &'static str> {
         let list = |key| match fields.get(key) {
-            Some(YamlNode::Sequence(values)) => values
-                .values()
-                .map(|node| node.as_scalar().map(decode_scalar))
-                .collect(),
+            Some(YamlNode::Sequence(values)) => {
+                values.values().map(|node| scalar_string(&node)).collect()
+            }
             None => Some(Vec::new()),
             _ => None,
         };
         let description = fields
             .get("description")
-            .map(|node| {
-                node.as_scalar()
-                    .map(decode_scalar)
-                    .ok_or("description must be a string")
-            })
+            .map(|node| scalar_string(node).ok_or("description must be a string"))
             .transpose()?;
         let related = list("related").ok_or("related must contain note IDs")?;
         if !related.iter().all(|id: &String| valid_short_id(id)) {
             return Err("related must contain full note IDs");
         }
+        let aliases = list("aliases").ok_or("aliases must contain strings")?;
+        let tags = list("tags").ok_or("tags must contain strings")?;
+        if aliases.iter().any(|alias| name_key(alias).is_err()) {
+            return Err("aliases must be nonempty, single-line names");
+        }
+        let mut keys = HashSet::new();
+        for tag in &tags {
+            let key = name_key(tag).map_err(|_| "tags must be nonempty, single-line names")?;
+            if !keys.insert(key) {
+                return Err("duplicate tags by comparison key");
+            }
+        }
         Ok(Self {
-            aliases: list("aliases").ok_or("aliases must contain strings")?,
-            tags: list("tags").ok_or("tags must contain strings")?,
+            aliases,
+            tags,
             description,
             related,
             properties_yaml: fields.get("properties").map(ToString::to_string),
@@ -212,10 +231,12 @@ impl Document {
             created,
             modified,
             title_key,
+            header: header_start..header_end,
             body_start: header_end + closing,
             title_span,
             folder_span,
             modified_span,
+            has_properties: fields.contains_key("properties"),
             separator: if closing == 3 { open } else { "" },
             source,
         })
@@ -237,6 +258,71 @@ impl Document {
 
     pub fn body_range(&self) -> Range<usize> {
         self.body_start..self.source.len()
+    }
+
+    fn yaml(&self) -> YamlFile {
+        YamlFile::parse(&self.source[self.header.clone()])
+            .to_result()
+            .expect("validated note header")
+    }
+
+    pub fn typed_properties(
+        &self,
+        types: &BTreeMap<String, PropertyType>,
+    ) -> BTreeMap<String, Result<PropertyValue, String>> {
+        self.property_results(types, None)
+    }
+
+    pub fn property_results(
+        &self,
+        types: &BTreeMap<String, PropertyType>,
+        only: Option<&str>,
+    ) -> BTreeMap<String, Result<PropertyValue, String>> {
+        if !self.has_properties {
+            return BTreeMap::new();
+        }
+        let yaml = self.yaml();
+        let mapping = yaml
+            .documents()
+            .next()
+            .and_then(|doc| doc.as_mapping())
+            .expect("validated note mapping");
+        let Some(node) = mapping.get("properties") else {
+            return BTreeMap::new();
+        };
+        properties::fields(&node)
+            .into_iter()
+            .filter(|(name, _)| only.is_none_or(|only| name == only))
+            .map(|(name, node)| {
+                let result = properties::read_value(
+                    &name,
+                    &node,
+                    types.get(&name).copied(),
+                    &self.source,
+                    self.header.start,
+                );
+                (name, result)
+            })
+            .collect()
+    }
+
+    // History owns the metadata changes only when the rest of the header
+    // matches the reviewed sides. Explicit title, folder and time edits have
+    // their own checks and must not hide an external metadata edit.
+    pub fn metadata_source(&self) -> String {
+        let mut source = self.source[self.header.clone()].to_owned();
+        let mut spans: Vec<_> = [&self.title_span, &self.folder_span, &self.modified_span]
+            .into_iter()
+            .flatten()
+            .collect();
+        spans.sort_by_key(|span| std::cmp::Reverse(span.start));
+        for span in spans {
+            source.replace_range(
+                span.start - self.header.start..span.end - self.header.start,
+                "",
+            );
+        }
+        source
     }
 
     // A checkpoint is a private source image, without a new save timestamp.

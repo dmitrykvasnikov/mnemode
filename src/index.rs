@@ -5,7 +5,7 @@ mod source;
 #[cfg(test)]
 mod tests;
 
-pub use projection::{Link, LinkTarget, Metadata, NoteData, Section, Task};
+pub use projection::{DEFAULT_PREVIEW_LENGTH, Link, LinkTarget, Metadata, NoteData, Section, Task};
 
 use crate::{
     Error,
@@ -85,6 +85,48 @@ pub struct Snapshot {
     pub report: Report,
     /// Unique identities in ID order, with ordinary, template and Trash roles.
     pub notes: Vec<IndexedNote>,
+    /// Available tags and note counts among the ordinary results of a filter.
+    pub facets: Vec<TagFacet>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TagFacet {
+    pub tag: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MetadataFilter<'a> {
+    pub folder: Option<&'a str>,
+    pub tags: &'a [&'a str],
+    pub phrase: Option<&'a str>,
+}
+
+impl Snapshot {
+    /// One row per ordinary source and property referencing the target.
+    pub fn property_backlinks<'a>(
+        &'a self,
+        target: &'a str,
+    ) -> impl Iterator<Item = (&'a IndexedNote, &'a str)> {
+        self.notes
+            .iter()
+            .filter(|note| note.kind == NoteKind::Active)
+            .flat_map(move |note| {
+                let fields: BTreeSet<_> = note
+                    .data
+                    .property_references()
+                    .filter_map(|(name, id)| (id == target).then_some(name))
+                    .collect();
+                fields.into_iter().map(move |name| (note, name))
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Query<'a> {
+    All,
+    Phrase(&'a str),
+    Filter(MetadataFilter<'a>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,7 +156,12 @@ struct Record {
 type Inventory = BTreeMap<PathBuf, Record>;
 
 impl Record {
-    fn project(path: &Path, fingerprint: String, input: Input) -> (Self, String) {
+    fn project(
+        path: &Path,
+        fingerprint: String,
+        input: Input,
+        companion: &Companion,
+    ) -> (Self, String) {
         let doc = match input {
             Input::Unexpected => {
                 return (
@@ -137,7 +184,8 @@ impl Record {
         };
         let (projection, text) = match doc {
             Ok(doc) => {
-                let (data, searchable) = NoteData::project(doc);
+                let (data, searchable) =
+                    NoteData::project(doc, &companion.property_types, DEFAULT_PREVIEW_LENGTH);
                 (Projection::Note(Box::new(data)), searchable)
             }
             Err(detail) => (Projection::Invalid(detail), String::new()),
@@ -171,13 +219,36 @@ pub fn doctor(path: impl AsRef<Path>) -> Result<Report, Error> {
 
 /// Reconcile sources on open and after changes. A missing cache is created here.
 pub fn refresh(path: impl AsRef<Path>) -> Result<Snapshot, Error> {
-    update(path.as_ref(), false, None, &mut |_| true)
+    update(path.as_ref(), false, Query::All, &mut |_| true)
 }
 
 /// Return ordinary notes matching a literal token phrase. The query language
 /// and passage ranking are separate product work.
 pub fn search(path: impl AsRef<Path>, phrase: &str) -> Result<Snapshot, Error> {
-    update(path.as_ref(), false, Some(phrase), &mut |_| true)
+    update(path.as_ref(), false, Query::Phrase(phrase), &mut |_| true)
+}
+
+/// Reconcile and filter ordinary notes by virtual branch, tags and an optional phrase.
+pub fn filter(path: impl AsRef<Path>, filter: MetadataFilter<'_>) -> Result<Snapshot, Error> {
+    update(path.as_ref(), false, Query::Filter(filter), &mut |_| true)
+}
+
+/// Complete tags by normalized prefix within the selected result set.
+pub fn complete_tags(
+    path: impl AsRef<Path>,
+    filter_by: MetadataFilter<'_>,
+    prefix: &str,
+) -> Result<Snapshot, Error> {
+    let prefix = if prefix.trim().is_empty() {
+        String::new()
+    } else {
+        name_key(prefix).map_err(|detail| Error::invalid(None, detail))?
+    };
+    let mut snapshot = filter(path, filter_by)?;
+    snapshot
+        .facets
+        .retain(|facet| tag_key(&facet.tag).starts_with(&prefix));
+    Ok(snapshot)
 }
 
 /// Replace the disposable database. Returning false from progress cancels it
@@ -186,7 +257,7 @@ pub fn rebuild(
     path: impl AsRef<Path>,
     mut progress: impl FnMut(Progress) -> bool,
 ) -> Result<Report, Error> {
-    Ok(update(path.as_ref(), true, None, &mut progress)?.report)
+    Ok(update(path.as_ref(), true, Query::All, &mut progress)?.report)
 }
 
 /// Reconcile an already initialized cache when entering the terminal editor.
@@ -228,16 +299,17 @@ fn inspect(path: &Path, health: bool) -> Result<Report, Error> {
         ),
     };
     let mut records = Inventory::new();
-    let mut changed = cached_companion != checksum(&sources.companion.source);
+    let schema_changed = cached_companion != checksum(&sources.companion.source);
+    let mut changed = schema_changed;
     let pending = sources.scan(Phase::Scan, &mut |_| true, |path, fingerprint, input| {
         let old = prior
             .remove(&path)
             .filter(|old| old.fingerprint == fingerprint);
         changed |= old.is_none();
-        let record = if health {
-            Record::project(&path, fingerprint, input).0
+        let record = if health || schema_changed {
+            Record::project(&path, fingerprint, input, &sources.companion).0
         } else {
-            old.unwrap_or_else(|| Record::project(&path, fingerprint, input).0)
+            old.unwrap_or_else(|| Record::project(&path, fingerprint, input, &sources.companion).0)
         };
         records.insert(path, record);
         Ok(())
@@ -263,7 +335,7 @@ fn inspect(path: &Path, health: bool) -> Result<Report, Error> {
 fn update(
     path: &Path,
     rebuild: bool,
-    phrase: Option<&str>,
+    query: Query<'_>,
     progress: &mut impl FnMut(Progress) -> bool,
 ) -> Result<Snapshot, Error> {
     checkpoint(progress, Phase::Scan, 0)?;
@@ -286,7 +358,7 @@ fn update(
             (None, Some(staged)) => staged.open(&sources.companion.id)?,
             _ => unreachable!("a missing index has a staging database"),
         };
-        let outcome = populate(&sources, &db, phrase, progress)?;
+        let outcome = populate(&sources, &db, query, progress)?;
         drop(db);
         if let Some(snapshot) = outcome {
             if let Some(staged) = staged {
@@ -304,7 +376,7 @@ fn update(
 fn populate(
     sources: &Sources,
     db: &Db,
-    phrase: Option<&str>,
+    query: Query<'_>,
     progress: &mut impl FnMut(Progress) -> bool,
 ) -> Result<Option<Snapshot>, Error> {
     let tx = db.result(db.conn.unchecked_transaction())?;
@@ -315,10 +387,10 @@ fn populate(
     let mut records = Inventory::new();
     let pending = sources.scan(Phase::Scan, progress, |path, fingerprint, input| {
         let record = match prior.remove(&path) {
-            Some(record) if record.fingerprint == fingerprint => record,
+            Some(record) if !companion_changed && record.fingerprint == fingerprint => record,
             _ => {
                 changed = true;
-                let (record, text) = Record::project(&path, fingerprint, input);
+                let (record, text) = Record::project(&path, fingerprint, input, &sources.companion);
                 db.result(db::upsert(
                     &tx,
                     &path,
@@ -367,11 +439,19 @@ fn populate(
         }
     }
     let mut snapshot = summarize(&sources.companion, records, State::Current, false);
+    let phrase = match query {
+        Query::All => None,
+        Query::Phrase(phrase) => Some(phrase),
+        Query::Filter(filter) => filter.phrase,
+    };
     if let Some(phrase) = phrase {
         let matches = db.matches(phrase)?;
         snapshot
             .notes
             .retain(|note| note.kind == NoteKind::Active && matches.contains(&note.path));
+    }
+    if let Query::Filter(filter) = query {
+        apply_filter(&sources.companion, &mut snapshot, filter)?;
     }
     checkpoint(progress, Phase::Verify, snapshot.report.files)?;
     db.result(tx.commit())?;
@@ -485,6 +565,9 @@ fn summarize(companion: &Companion, records: Inventory, state: State, pending: b
                 format!("filename suggests ID {hint}; header declares {id}"),
             );
         }
+        if !note.data.metadata_complete {
+            report.complete = false;
+        }
         for detail in &note.data.problems {
             report.issue(&note.path, detail);
         }
@@ -542,7 +625,66 @@ fn summarize(companion: &Companion, records: Inventory, state: State, pending: b
             );
         }
     }
-    Snapshot { report, notes }
+    Snapshot {
+        report,
+        notes,
+        facets: Vec::new(),
+    }
+}
+
+fn tag_key(tag: &str) -> String {
+    name_key(tag).expect("index contains validated tags")
+}
+
+fn apply_filter(
+    companion: &Companion,
+    snapshot: &mut Snapshot,
+    filter: MetadataFilter<'_>,
+) -> Result<(), Error> {
+    let folder = filter
+        .folder
+        .filter(|folder| *folder != "/")
+        .map(|folder| companion.resolve_folder(folder))
+        .transpose()?;
+    let selected = filter
+        .tags
+        .iter()
+        .map(|tag| name_key(tag).map_err(|detail| Error::invalid(None, detail)))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let mut counts = BTreeMap::<String, TagFacet>::new();
+    snapshot.notes.retain(|note| {
+        if note.kind != NoteKind::Active
+            || folder.is_some_and(|id| {
+                !companion
+                    .ancestors(&note.data.folder)
+                    .any(|ancestor| ancestor == id)
+            })
+        {
+            return false;
+        }
+        let tags: BTreeMap<_, _> = note
+            .data
+            .metadata
+            .tags
+            .iter()
+            .map(|tag| (tag_key(tag), tag))
+            .collect();
+        if !selected.iter().all(|tag| tags.contains_key(tag)) {
+            return false;
+        }
+        for (key, tag) in tags {
+            counts
+                .entry(key)
+                .or_insert_with(|| TagFacet {
+                    tag: tag.clone(),
+                    count: 0,
+                })
+                .count += 1;
+        }
+        true
+    });
+    snapshot.facets = counts.into_values().collect();
+    Ok(())
 }
 
 impl Report {
@@ -584,6 +726,7 @@ fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
         if note.kind != NoteKind::Trash {
             let unresolved: BTreeSet<_> = inline
                 .chain(related)
+                .chain(note.data.property_references().map(|(_, id)| (id, None)))
                 .filter(|(id, anchor)| match target.get(id) {
                     None => true,
                     Some(target) => anchor.is_some_and(|anchor| {

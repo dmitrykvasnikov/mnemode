@@ -10,6 +10,7 @@ publish = false
 caseless = "0.2.2"
 clap = { version = "=4.5.53", default-features = false, features = ["std", "help", "usage", "error-context"] }
 getrandom = "0.4"
+iri-string = "0.7"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 ratatui = { version = "0.30.0", default-features = false, features = ["crossterm"] }
 ratatui-textarea = { version = "0.9.5", default-features = false, features = ["crossterm", "search"] }

@@ -17,7 +17,7 @@ use std::{
 
 const FILE: &str = "index.sqlite";
 const CURRENT: &str = "current";
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 
 pub(super) fn lease(
     dir: &Directory,
@@ -91,7 +91,7 @@ impl Db {
             db.conn
                 .query_row("PRAGMA user_version", [], |row| row.get(0)),
         )?;
-        if version != SCHEMA {
+        if !matches!(version, 1 | SCHEMA) {
             return Err(Error::invalid(
                 Some(&db.path),
                 "incompatible index schema; run index rebuild",
@@ -106,6 +106,17 @@ impl Db {
             return Err(Error::invalid(
                 Some(&db.path),
                 "index belongs to another library; run index rebuild",
+            ));
+        }
+        // The format-v1 library is unchanged. Replace the old derived cache
+        // through the normal staging and verification path on the next read.
+        if version < SCHEMA {
+            if write {
+                return Ok(None);
+            }
+            return Err(Error::invalid(
+                Some(&db.path),
+                "index projection changed; refresh or rebuild",
             ));
         }
         // Check the virtual table even when there are no rows or no search query.

@@ -422,6 +422,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "iri-string"
+version = "0.7.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63dd64ed620602c31575791a8799dec37451f7787ac6c191be72d74719caa4b4"
+dependencies = [
+ "memchr",
+ "serde",
+]
+
+[[package]]
 name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -550,6 +560,7 @@ dependencies = [
  "caseless",
  "clap",
  "getrandom",
+ "iri-string",
  "pulldown-cmark",
  "ratatui",
  "ratatui-textarea",

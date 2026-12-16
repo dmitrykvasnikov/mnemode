@@ -32,6 +32,9 @@ pub(crate) fn run() -> ExitCode {
         .subcommand(navigation::folder_command())
         .subcommand(navigation::note_command())
         .subcommand(navigation::tree_command())
+        .subcommand(metadata::metadata_command())
+        .subcommand(metadata::property_command())
+        .subcommand(metadata::tag_command())
         .subcommand(index_command())
         .subcommand(Command::new("doctor").about("Check library health and index freshness without writing"))
         .subcommand(
@@ -108,6 +111,9 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "folder" => navigation::run_folder(&open()?, args, &mut output)?,
         "note" => navigation::run_note(&open()?, args, &mut output)?,
         "tree" => navigation::run_tree(&open()?, args, &mut output)?,
+        "metadata" => metadata::run_metadata(&open()?, args, &mut output)?,
+        "property" => metadata::run_property(&open()?, args, &mut output)?,
+        "tag" => metadata::run_tag(&open()?, args, &mut output)?,
         "doctor" => index_report(&index::doctor(path)?, &mut output)?,
         "index" => run_index(path, args, &mut output)?,
         "capture" => {
@@ -151,7 +157,7 @@ fn index_command() -> Command {
         .subcommand(
             Command::new("rebuild").about("Rebuild the index from source; press Ctrl+C to cancel"),
         )
-        .subcommand(
+        .subcommand(metadata::filters(
             Command::new("list")
                 .about("Refresh and list discoverable notes with source paths")
                 .arg(
@@ -159,8 +165,14 @@ fn index_command() -> Command {
                         .long("phrase")
                         .value_name("TEXT")
                         .help("Match a literal full-text token phrase"),
+                )
+                .arg(
+                    Arg::new("facets")
+                        .long("facets")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Append tag counts for the matching notes"),
                 ),
-        )
+        ))
 }
 
 fn run_index(
@@ -192,13 +204,19 @@ fn run_index(
             index_report(&report, output)?;
         }
         "list" => {
-            let snapshot = match args.get_one::<String>("phrase") {
-                Some(phrase) => index::search(path, phrase)?,
-                None => index::refresh(path)?,
+            let phrase = args.get_one::<String>("phrase").map(String::as_str);
+            let tags = metadata::selected_tags(args);
+            let filter = metadata::filter(args, &tags, phrase);
+            let facets = args.get_flag("facets");
+            let snapshot = match (
+                facets || filter.folder.is_some() || !tags.is_empty(),
+                phrase,
+            ) {
+                (true, _) => index::filter(path, filter)?,
+                (false, Some(phrase)) => index::search(path, phrase)?,
+                (false, None) => index::refresh(path)?,
             };
-            if !snapshot.report.complete {
-                eprintln!("mnemode: index coverage is incomplete; run doctor for affected paths");
-            }
+            warn_coverage(&snapshot.report);
             for note in snapshot
                 .notes
                 .iter()
@@ -210,10 +228,21 @@ fn run_index(
                     note.data.id, note.data.folder, note.path, note.data.title
                 )?;
             }
+            if facets {
+                for facet in snapshot.facets {
+                    writeln!(output, "tag\t{:?}\t{}", facet.tag, facet.count)?;
+                }
+            }
         }
         _ => unreachable!("clap validates index commands"),
     }
     Ok(())
+}
+
+fn warn_coverage(report: &index::Report) {
+    if !report.complete {
+        eprintln!("mnemode: index coverage is incomplete; run doctor for affected paths");
+    }
 }
 
 fn index_report(report: &index::Report, output: &mut impl Write) -> io::Result<()> {
@@ -454,4 +483,5 @@ impl From<io::Error> for Failure {
         }
     }
 }
+mod metadata;
 mod navigation;

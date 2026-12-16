@@ -182,10 +182,10 @@ impl Library {
         }
         if preview.companion.is_some()
             || preview.entries.iter().any(|entry| {
-                entry
-                    .before
-                    .as_ref()
-                    .is_some_and(|before| before.folder() != entry.after.folder())
+                entry.before.as_ref().is_some_and(|before| {
+                    before.folder() != entry.after.folder()
+                        || before.doc.metadata_source() != entry.after.doc.metadata_source()
+                })
             })
         {
             return self.apply_navigation_revision(&root, companion, inventory, preview, action);
@@ -273,16 +273,36 @@ impl Library {
                     current.id()
                 )));
             }
+            let before_metadata = before.doc.metadata_source();
+            let after_metadata = after.doc.metadata_source();
+            let current_metadata = current.doc.metadata_source();
+            if before_metadata != after_metadata
+                && current_metadata != before_metadata
+                && current_metadata != after_metadata
+            {
+                return Err(Error::conflict(format!(
+                    "metadata for note {} changed since this operation",
+                    current.id()
+                )));
+            }
             let target = if use_after { after } else { before };
+            let metadata_changed = before_metadata != after_metadata
+                && current_metadata != target.doc.metadata_source();
             if current.folder() == target.folder()
                 && current.title() == target.title()
                 && current.body() == target.body()
+                && !metadata_changed
             {
                 continue;
             }
             versions.push(Version {
                 path: note_path(&current.path)?,
-                after: current.doc.edit_in_folder(
+                after: (if metadata_changed {
+                    &target.doc
+                } else {
+                    &current.doc
+                })
+                .edit_in_folder(
                     &root.path.join(&current.path),
                     target.title(),
                     target.body(),
@@ -293,6 +313,24 @@ impl Library {
             });
         }
         let next = parse_proposal(root, &proposed)?;
+        inventory.validate_property_definitions(root, &companion, &next, &versions)?;
+        for version in &versions {
+            let before = version
+                .before
+                .as_ref()
+                .expect("revision restoration has a current note");
+            if version.after.metadata_source() != before.metadata_source() {
+                let prior = before.typed_properties(&next.property_types);
+                for (field, result) in version.after.typed_properties(&next.property_types) {
+                    if let Err(detail) = result
+                        && next.property_types.contains_key(&field)
+                        && !matches!(prior.get(&field), Some(Err(_)))
+                    {
+                        return Err(Error::invalid(Some(&root.path.join(&version.path)), detail));
+                    }
+                }
+            }
+        }
         inventory.validate_navigation(&next, &versions)?;
         self.publish_navigation(root, companion, proposed, versions)?
             .ok_or_else(|| Error::conflict("the selected content is already current"))

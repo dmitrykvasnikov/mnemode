@@ -8,9 +8,11 @@ mod local;
 mod store;
 
 pub use app::{
-    BranchEdit, BranchPreview, ChangeSet, FolderView, Library, NavigationImpact, Note, NoteEdit,
-    Revision, RevisionCompanion, RevisionEntry, RevisionPreview,
+    BranchEdit, BranchPreview, ChangeSet, FolderView, Library, NavigationImpact, Note,
+    NoteCandidate, NoteEdit, Revision, RevisionCompanion, RevisionEntry, RevisionPreview,
+    TagAction, TagPreview,
 };
 pub use error::Error;
 pub use format::markdown;
+pub use format::note::{PropertyType, PropertyValue, ScalarType};
 pub use local::DraftSession;

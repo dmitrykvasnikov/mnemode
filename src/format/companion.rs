@@ -1,6 +1,7 @@
 use crate::{
     Error,
     domain::{name_key, valid_library_id, valid_short_id},
+    format::note::PropertyType,
 };
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
@@ -17,6 +18,7 @@ pub(crate) struct Companion {
     pub templates_folder: String,
     pub template_folders: HashSet<String>,
     pub folders: BTreeMap<String, Folder>,
+    pub property_types: BTreeMap<String, PropertyType>,
     pub retired: HashSet<String>,
     pub source: Vec<u8>,
 }
@@ -162,11 +164,26 @@ impl Companion {
         };
         let retired = id_set("retired_notes")?;
         id_set("bookmarks")?;
-        if !doc["property_types"].is_object() || !doc["searches"].is_array() {
-            return Err(invalid(
-                "property_types must be an object and searches must be an array",
-            ));
+        if !doc["searches"].is_array() {
+            return Err(invalid("searches must be an array"));
         }
+        let property_types = doc["property_types"]
+            .as_object()
+            .ok_or_else(|| invalid("property_types must be an object"))?
+            .iter()
+            .map(|(name, value)| {
+                name_key(name)
+                    .map_err(|detail| invalid(&format!("property_types.{name}: {detail}")))?;
+                let kind = value
+                    .as_str()
+                    .ok_or_else(|| {
+                        invalid(&format!("property_types.{name} must be a type string"))
+                    })?
+                    .parse()
+                    .map_err(|detail| invalid(&format!("property_types.{name}: {detail}")))?;
+                Ok((name.clone(), kind))
+            })
+            .collect::<Result<_, Error>>()?;
         Ok(Self {
             id: id.into(),
             inbox_folder,
@@ -174,6 +191,7 @@ impl Companion {
             templates_folder,
             template_folders,
             folders,
+            property_types,
             retired,
             source,
         })

@@ -47,6 +47,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
 | [`tree`, `folder`, `note`](#navigate-and-edit-virtual-folders) | Browse the hierarchy, manage branches and move or rename notes. |
+| [`metadata`, `property`, `tag`](#edit-and-filter-note-metadata) | Inspect and edit note metadata, resolve aliases, and manage library fields and tags. |
 | [`index status`, `index list`, `index rebuild`](#inspect-and-rebuild-the-index) | Check cache freshness, discover indexed notes and rebuild the disposable database. |
 | [`doctor`](#inspect-and-rebuild-the-index) | Inspect source and cache health without writing. |
 
@@ -247,4 +248,40 @@ The local registry under `$XDG_STATE_HOME/mnemode/registry` shares the library k
 
 Indexed reads reconcile external additions, edits, renames and removals. The terminal checks an initialized cache when entering the editor. Regular indexing opens finish pending library writes under the store's recovery rules before scanning. Reconciliation scans source digests and updates changed projections in one transaction. Rebuild verifies the inventory and digests before publishing the replacement. Read-only diagnostics check freshness without initializing the cache or replaying recovery. While checking pending recovery, source counts are provisional.
 
-The shared `mnemode::index` API exposes `refresh`, `search`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests and raw property YAML. It derives a 200-character prose preview when the note has no authored description. Use the original snapshots and checked store operations for writes.
+The shared `mnemode::index` API exposes `refresh`, `search`, `filter`, `complete_tags`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests, raw property YAML and typed values. The first indexed read upgrades a schema-1 cache through the normal staged rebuild. Library files retain format v1. Use the original snapshots and checked store operations for writes.
+
+## Edit and filter note metadata
+
+Run the commands below with `mnemode --library PATH`. Use full note IDs or unique ID prefixes for inspection and edits.
+
+| Command | Result |
+|---|---|
+| `metadata show ID [--preview-length N]` | Print one JSON object with the note's metadata and typed values. Use the authored description if present. Otherwise derive up to 200 Unicode characters of prose from the current body, with an optional length override. |
+| `metadata aliases ID [ALIAS ...]` | Replace the aliases. Omit the list to clear it. |
+| `metadata description ID [TEXT]` | Set an authored description or omit the text to clear it. |
+| `metadata resolve NAME` | Find an ordinary note by an exact normalized title or alias. Ambiguous names return 4 and list candidate IDs and virtual folder paths. Select an ID for the next command. |
+| `property list` | Print exact field names and types for the selected library. |
+| `property define FIELD TYPE` | Define a field. Defining it again with a different type checks all its existing values, including those in templates and Trash. |
+| `property set ID FIELD JSON` | Set one declared property from a JSON literal. A wrong type reports the path, field and position. |
+| `property unset ID FIELD` | Remove a declared property value. |
+| `tag add ID TAG` | Add a tag if its normalized key is absent from the note. |
+| `tag complete [PREFIX] [--folder FOLDER] [--tag TAG ...]` | Print matching display tags with their note counts in the selected results. |
+| `tag rename OLD NEW` or `tag merge OLD EXISTING` | Preview the destination and affected notes, including active templates. Repeat with `--expect TOKEN` from the first line to apply the entire group. Merge retains one destination tag on notes that carry both. |
+| `index list [--folder FOLDER] [--tag TAG ...] [--phrase TEXT] [--facets]` | List ordinary notes matching every selected tag in the folder branch and optional phrase. Append `tag` rows with shared tag counts when requested. |
+
+Use the following type names and JSON argument forms. Keep the shell quotes around JSON string literals and arrays.
+
+| Type | Example argument |
+|---|---|
+| `text` | `'"Первая заметка"'` |
+| `number` | `-2.5` |
+| `boolean` | `true` |
+| `date` | `'"2028-02-29"'` |
+| `datetime` | `'"2026-12-16T19:00:00+02:00"'` |
+| `url` | `'"https://example.org/путь"'` |
+| `note` | `'"a7f3k9m2"'` |
+| `list<T>` | `'["типы", "законы"]'` for `list<text>`, or `'[]'` for any scalar list type |
+
+Field names are exact. Alias and tag matching trims whitespace, normalizes Unicode and folds case. Folder filters resolve full IDs, unique prefixes or absolute virtual paths. `/` includes all ordinary folders. Each facet counts matching notes once per tag, so adding a filter can narrow both the note set and the facet choices. Body hashtags, code and restorable Trash stay outside tag edits. Use `history undo` to reverse a tag group while its saved sources are still current. Topic binding, query syntax and editor metadata controls have separate delivery tasks.
+
+Undeclared property values remain in the Markdown source. `doctor` and `metadata show` report them without typed interpretation. Generated previews stay in memory or the disposable database. URL values are validated as absolute internationalized identifiers and remain inert. The shared `Library` API exposes metadata inspection, checked metadata edits, alias candidates and tag plans. `NoteData::property_references` and `Snapshot::property_backlinks` expose indexed references from declared note fields, including list items. An ordinary source contributes one backlink per field for a given target even if a list repeats the ID.
