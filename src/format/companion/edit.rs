@@ -200,7 +200,7 @@ impl CompanionDraft {
         Ok(())
     }
 
-    fn append_item(&mut self, name: &str, item: &Value) -> Result<(), Error> {
+    pub(crate) fn append_item(&mut self, name: &str, item: &Value) -> Result<(), Error> {
         let array = self.collection(name)?;
         let items = item_spans(&self.0[array.clone()])?;
         let (at, comma) = items
@@ -211,12 +211,20 @@ impl CompanionDraft {
     }
 
     pub(crate) fn remove_folder(&mut self, id: &str) -> Result<(), Error> {
-        let records = self.records("folders")?;
+        self.remove_item("folders", |record| record["id"] == id)
+    }
+
+    pub(crate) fn remove_item(
+        &mut self,
+        collection: &str,
+        matches: impl Fn(&Value) -> bool,
+    ) -> Result<(), Error> {
+        let records = self.records(collection)?;
         let (index, (span, _)) = records
             .iter()
             .enumerate()
-            .find(|(_, (_, record))| record["id"] == id)
-            .ok_or_else(|| Error::missing(format!("no folder with ID {id}")))?;
+            .find(|(_, (_, record))| matches(record))
+            .ok_or_else(|| Error::missing(format!("no matching item in {collection}")))?;
         let range = match (records.get(index + 1), index.checked_sub(1)) {
             (Some((next, _)), _) => span.start..next.start,
             (None, Some(previous)) => records[previous].0.end..span.end,

@@ -1,8 +1,10 @@
+mod discovery;
 mod metadata;
 mod navigation;
 mod references;
 mod relationships;
 mod revisions;
+pub use discovery::{Bookmark, SwitchMatch};
 mod trash;
 pub use metadata::{NoteCandidate, TagAction, TagPreview};
 pub use navigation::{BranchEdit, BranchPreview, FolderView, NavigationImpact};
@@ -499,6 +501,12 @@ impl Library {
     }
 
     fn scan(&self, write: bool) -> Result<(Directory, File, Companion, Inventory), Error> {
+        let (root, guard, companion) = self.locked_companion(write)?;
+        let inventory = Inventory::load(&root, &companion, write)?;
+        Ok((root, guard, companion, inventory))
+    }
+
+    fn locked_companion(&self, write: bool) -> Result<(Directory, File, Companion), Error> {
         let root = Directory::open(&self.scope.path)?;
         if root.identity()? != self.scope.directory {
             return Err(Error::conflict(
@@ -526,8 +534,7 @@ impl Library {
                 return Err(Error::conflict("library identity changed during recovery"));
             }
         }
-        let inventory = Inventory::load(&root, &companion, write)?;
-        Ok((root, guard, companion, inventory))
+        Ok((root, guard, companion))
     }
 }
 

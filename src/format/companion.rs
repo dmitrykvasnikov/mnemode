@@ -19,9 +19,17 @@ pub(crate) struct Companion {
     pub template_folders: HashSet<String>,
     pub folders: BTreeMap<String, Folder>,
     pub property_types: BTreeMap<String, PropertyType>,
-    pub bookmarks: HashSet<String>,
+    pub bookmarks: Vec<String>,
+    pub searches: Vec<SavedSearch>,
     pub retired: HashSet<String>,
     pub source: Vec<u8>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SavedSearch {
+    pub id: String,
+    pub name: String,
+    pub query: String,
 }
 
 pub(crate) struct Folder {
@@ -149,6 +157,7 @@ impl Companion {
         }
         let id_set = |field: &str| {
             let mut ids = HashSet::new();
+            let mut ordered = Vec::new();
             for entry in doc[field]
                 .as_array()
                 .ok_or_else(|| invalid(&format!("{field} must be an array")))?
@@ -157,17 +166,44 @@ impl Companion {
                     .as_str()
                     .filter(|id| valid_short_id(id))
                     .ok_or_else(|| invalid(&format!("invalid ID in {field}")))?;
-                if !ids.insert(id.to_owned()) {
+                if !ids.insert(id) {
                     return Err(invalid(&format!("duplicate ID in {field}")));
                 }
+                ordered.push(id.to_owned());
             }
-            Ok(ids)
+            Ok(ordered)
         };
-        let retired = id_set("retired_notes")?;
+        let retired = id_set("retired_notes")?.into_iter().collect();
         let bookmarks = id_set("bookmarks")?;
-        if !doc["searches"].is_array() {
-            return Err(invalid("searches must be an array"));
-        }
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        let searches = doc["searches"]
+            .as_array()
+            .ok_or_else(|| invalid("searches must be an array"))?
+            .iter()
+            .map(|record| {
+                let id = record["id"]
+                    .as_str()
+                    .filter(|id| valid_short_id(id))
+                    .ok_or_else(|| invalid("invalid saved search ID"))?;
+                let name = record["name"]
+                    .as_str()
+                    .ok_or_else(|| invalid("saved search must have a name"))?;
+                let key = name_key(name).map_err(&invalid)?;
+                let query = record["query"]
+                    .as_str()
+                    .filter(|query| !query.trim().is_empty())
+                    .ok_or_else(|| invalid("saved search must have nonempty query text"))?;
+                if !ids.insert(id) || !names.insert(key) {
+                    return Err(invalid("duplicate saved search ID or name"));
+                }
+                Ok(SavedSearch {
+                    id: id.into(),
+                    name: name.into(),
+                    query: query.into(),
+                })
+            })
+            .collect::<Result<_, Error>>()?;
         let property_types = doc["property_types"]
             .as_object()
             .ok_or_else(|| invalid("property_types must be an object"))?
@@ -194,6 +230,7 @@ impl Companion {
             folders,
             property_types,
             bookmarks,
+            searches,
             retired,
             source,
         })

@@ -41,6 +41,9 @@ pub(crate) fn run() -> ExitCode {
         .subcommand(relationships::reference_command())
         .subcommand(index_command())
         .subcommand(find::command())
+        .subcommand(discovery::switch_command())
+        .subcommand(discovery::bookmark_command())
+        .subcommand(discovery::search_command())
         .subcommand(Command::new("doctor").about("Check library health and index freshness without writing"))
         .subcommand(
             Command::new("library")
@@ -126,6 +129,9 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "doctor" => index_report(&index::doctor(path)?, &mut output)?,
         "index" => run_index(path, args, &mut output)?,
         "find" => find::run(path, args, &mut output)?,
+        "switch" => discovery::run_switch(&open()?, args, &mut output)?,
+        "bookmark" => discovery::run_bookmark(&open()?, args, &mut output)?,
+        "search" => discovery::run_search(&open()?, args, &mut output)?,
         "capture" => {
             let text = capture_text(args)?;
             let inbox = open()?.capture(&text)?;
@@ -494,6 +500,7 @@ impl From<io::Error> for Failure {
         }
     }
 }
+mod discovery;
 mod find;
 mod metadata;
 mod navigation;

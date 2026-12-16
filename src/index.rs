@@ -230,6 +230,36 @@ pub fn doctor(path: impl AsRef<Path>) -> Result<Report, Error> {
     inspect(path.as_ref(), true)
 }
 
+pub(crate) use query::validate_query;
+
+pub(crate) fn find_recorded(
+    path: &Path,
+    text: &str,
+    options: FindOptions<'_>,
+) -> Result<FindResult, Error> {
+    let (result, (root, id)) = query::find_checked(path, text, options, |sources| {
+        Ok((sources.root.path.clone(), sources.companion.id.clone()))
+    })?;
+    crate::local::update_history(&root, &id, |history| history.searched(text))?;
+    Ok(result)
+}
+
+pub(crate) fn find_in_library(
+    path: &Path,
+    id: &str,
+    directory: (u64, u64),
+    text: &str,
+    options: FindOptions<'_>,
+) -> Result<FindResult, Error> {
+    query::find_checked(path, text, options, |sources| {
+        if sources.companion.id != id || sources.root.identity()? != directory {
+            return Err(Error::conflict("library changed since it was opened"));
+        }
+        Ok(())
+    })
+    .map(|(result, ())| result)
+}
+
 /// Reconcile sources on open and after changes. A missing cache is created here.
 pub fn refresh(path: impl AsRef<Path>) -> Result<Snapshot, Error> {
     update(path.as_ref(), false, Query::All, &mut |_| true)

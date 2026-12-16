@@ -2357,3 +2357,151 @@ fn find_combines_roadmap_queries_on_controlled_sources() {
     assert!(find(r#""replication lag" -windows"#).is_empty());
     assert_eq!(find(r#""network delays""#)[0]["id"], "q1l2a3g4");
 }
+
+#[test]
+fn switcher_ranks_exact_matches_and_keeps_history_in_each_root() {
+    let sandbox = Sandbox::new();
+    for root in ["one", "two"] {
+        seed_library(&sandbox, root);
+    }
+    let run = |root, args: &[&str]| {
+        let mut command = vec!["--library", root];
+        command.extend_from_slice(args);
+        success(sandbox.invoke(&command, None))
+    };
+    let rank = |root, query| run(root, &["switch", "list", query]);
+    let first = |rows: String| rows.split_whitespace().next().unwrap().to_owned();
+    assert_eq!(first(rank("one", "mnd")), "a7f3k9m2");
+    assert_eq!(first(rank("one", "a7f3k9m2")), "a7f3k9m2");
+    let alpha = run("one", &["note", "new", "Баш Альфа"]);
+    let beta = run("one", &["note", "new", "Баш Бета"]);
+    let exact = run("one", &["note", "new", "Баш"]);
+    for _ in 0..24 {
+        run("one", &["switch", "open", beta.trim(), "--query", "Баш"]);
+    }
+    assert_eq!(first(rank("one", "")), beta.trim());
+    assert_eq!(rank("two", ""), "");
+    assert_eq!(first(rank("one", "БАШ")), exact.trim());
+    let ranked = rank("one", "Баш");
+    assert!(ranked.find(beta.trim()).unwrap() < ranked.find(alpha.trim()).unwrap());
+
+    // The same-query selection bonus can outrank the more frequent note.
+    run("one", &["switch", "open", alpha.trim(), "--query", "Баш"]);
+    let ranked = rank("one", "Баш");
+    assert!(ranked.find(alpha.trim()).unwrap() < ranked.find(beta.trim()).unwrap());
+
+    let mut opens: Vec<_> = ["i1n2b3x4", "a7f3k9m2"]
+        .into_iter()
+        .map(|id| {
+            sandbox
+                .command(&["--library", "two", "switch", "open", id])
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in opens.drain(..) {
+        success(child.wait_with_output().unwrap());
+    }
+    let recents = rank("two", "");
+    assert_eq!(recents.lines().count(), 2);
+    assert!(recents.contains("i1n2b3x4") && recents.contains("a7f3k9m2"));
+}
+
+#[test]
+fn named_searches_re_evaluate_after_source_and_cache_changes() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "one");
+    seed_library(&sandbox, "two");
+    let invoke = |root, args: &[&str]| {
+        let mut command = vec!["--library", root];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let run = |args: &[&str]| success(invoke("one", args));
+    let inbox = run(&["capture", "уникальная фраза"]);
+    let search = run(&["search", "save", "Проверка", "  \"уникальная фраза\"  "]);
+    let id = search.trim();
+    assert!(run(&["search", "list"]).contains(id));
+    let companion = root.join("library.json");
+    let source = fs::read_to_string(&companion).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&source).unwrap();
+    assert_eq!(stored["searches"][1]["query"], "  \"уникальная фраза\"  ");
+    let field = format!(r#""id":"{id}""#);
+    let extension = r#""x-search": {"raw": 0.50}"#;
+    fs::write(
+        &companion,
+        source.replace(&field, &format!("{field}, {extension}")),
+    )
+    .unwrap();
+    assert!(run(&["search", "run", "проверка"]).contains(inbox.trim()));
+    assert_eq!(invoke("two", &["search", "run", id]).status.code(), Some(3));
+    fs::remove_file(cache_database(&sandbox)).unwrap();
+    assert!(run(&["search", "run", id]).contains(inbox.trim()));
+    let (path, old) = library_bytes(&root.join("notes"))
+        .into_iter()
+        .find(|(path, _)| path.to_string_lossy().contains(inbox.trim()))
+        .unwrap();
+    let edited = String::from_utf8(old)
+        .unwrap()
+        .replace("уникальная фраза", "новый текст");
+    fs::write(path, edited).unwrap();
+    assert_eq!(run(&["search", "run", id, "--json"]), "[]\n");
+    run(&["search", "edit", id, "новый"]);
+    run(&["search", "rename", id, "Новый поиск"]);
+    assert!(fs::read_to_string(companion).unwrap().contains(extension));
+    assert!(run(&["search", "run", "новый ПОИСК"]).contains(inbox.trim()));
+    assert_eq!(
+        invoke("one", &["search", "edit", id, "AND"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        invoke("one", &["search", "save", "НОВЫЙ ПОИСК", "новый"])
+            .status
+            .code(),
+        Some(4)
+    );
+    assert!(run(&["search", "history"]).contains("новый"));
+    assert_eq!(success(invoke("two", &["search", "history"])), "");
+    run(&["search", "delete", id]);
+    assert_eq!(invoke("one", &["search", "run", id]).status.code(), Some(3));
+}
+
+#[test]
+fn switcher_matches_aliases_and_folders_and_bookmarks_are_portable() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "lib");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "lib"];
+        command.extend_from_slice(args);
+        success(sandbox.invoke(&command, None))
+    };
+    run(&["metadata", "aliases", "a7f3k9m2", "Теория категорий"]);
+    assert!(run(&["switch", "list", "тркг"]).starts_with("a7f3k9m2\t"));
+    let folder_rows = run(&["switch", "list", "/Programming/Haskell"]);
+    assert!(folder_rows.contains("a7f3k9m2\t\"/Programming/Haskell\""));
+    assert_eq!(run(&["switch", "list", "d1t2p3l4"]), "");
+    assert_eq!(run(&["switch", "list", "r1e2t3d4"]), "");
+    run(&["bookmark", "add", "a7f"]);
+    run(&["bookmark", "add", "a7f3k9m2"]);
+    let bookmarks = run(&["bookmark", "list"]);
+    assert_eq!(
+        bookmarks
+            .lines()
+            .map(|line| line.split('\t').next().unwrap())
+            .collect::<Vec<_>>(),
+        ["t2j7v4p6", "a7f3k9m2"]
+    );
+    let filtered = run(&["find", "is:bookmarked"]);
+    assert!(filtered.contains("a7f3k9m2") && filtered.contains("t2j7v4p6"));
+    let companion = root.join("library.json");
+    let source = fs::read_to_string(&companion).unwrap();
+    assert!(source.contains(r#""x-example": {"keep": true}"#));
+    fs::write(
+        &companion,
+        source.replace(r#""t2j7v4p6","#, r#""r1e2t3d4","#),
+    )
+    .unwrap();
+    assert!(run(&["bookmark", "list"]).starts_with("r1e2t3d4\tunavailable\n"));
+    run(&["bookmark", "remove", "r1e2t3d4"]);
+    assert!(run(&["bookmark", "list"]).starts_with("a7f3k9m2\t"));
+}

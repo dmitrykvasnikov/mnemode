@@ -8,13 +8,14 @@ mod local;
 mod store;
 
 pub use app::{
-    BranchEdit, BranchPreview, ChangeSet, FallbackChange, FallbackPreview, FolderView,
+    Bookmark, BranchEdit, BranchPreview, ChangeSet, FallbackChange, FallbackPreview, FolderView,
     HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, ManagedUsage, NavigationImpact,
     Note, NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion,
-    RevisionEntry, RevisionPreview, TagAction, TagPreview, TrashAction, TrashImpact, TrashNote,
-    TrashPreview, TrashRestore, TrashSource,
+    RevisionEntry, RevisionPreview, SwitchMatch, TagAction, TagPreview, TrashAction, TrashImpact,
+    TrashNote, TrashPreview, TrashRestore, TrashSource,
 };
 pub use error::Error;
+pub use format::companion::SavedSearch;
 pub use format::markdown;
 pub use format::note::{ExternalReference, PropertyType, PropertyValue, ScalarType};
 pub use local::DraftSession;

@@ -79,6 +79,19 @@ pub fn find(
     query: &str,
     options: FindOptions<'_>,
 ) -> Result<FindResult, Error> {
+    find_checked(path.as_ref(), query, options, |_| Ok(())).map(|(result, ())| result)
+}
+
+pub(crate) fn validate_query(query: &str) -> Result<(), Error> {
+    syntax::parse(query).map(|_| ())
+}
+
+pub(super) fn find_checked<T>(
+    path: &Path,
+    query: &str,
+    options: FindOptions<'_>,
+    verify: impl Fn(&Sources) -> Result<T, Error>,
+) -> Result<(FindResult, T), Error> {
     let groups = syntax::parse(query)?;
     let zone = TimeZone::get(options.time_zone).map_err(|_| {
         diagnostic(
@@ -91,18 +104,17 @@ pub fn find(
         )
     })?;
     let now = options.now.unwrap_or_else(Timestamp::now);
-    update_with(
-        path.as_ref(),
-        false,
-        &mut |_| true,
-        |sources, db, snapshot| {
-            let hits = evaluate(sources, db, &snapshot, &groups, query, now, &zone)?;
-            Ok(FindResult {
+    update_with(path, false, &mut |_| true, |sources, db, snapshot| {
+        let scope = verify(sources)?;
+        let hits = evaluate(sources, db, &snapshot, &groups, query, now, &zone)?;
+        Ok((
+            FindResult {
                 report: snapshot.report,
                 hits,
-            })
-        },
-    )
+            },
+            scope,
+        ))
+    })
 }
 
 enum Test<'a> {

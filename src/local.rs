@@ -1,11 +1,14 @@
-//! Private, session-specific draft storage. Never use library settings to
-//! choose the local root. A live editor holds only its private session lease.
+//! Private state scoped to a canonical library root and library ID.
+//! A live editor holds only its private draft session lease.
 use crate::{
     Error, Note,
     domain::{checksum, random_hex_id, valid_library_id},
     format::{companion::CheckedJson, note::Document},
     store::{Directory, io_error},
 };
+mod discovery;
+pub(crate) use discovery::{read_history, update_history};
+
 use rustix::fs::OFlags;
 use serde_json::json;
 use std::{
@@ -429,9 +432,18 @@ pub(crate) fn write_choice(
     if previous.as_deref() == Some(bytes) {
         return Ok(());
     }
-    let stage = format!(".{}.choice", random_hex_id()?);
+    publish_private(&dir, name, bytes, previous.is_some())
+}
+
+fn publish_private(
+    dir: &Directory,
+    name: &str,
+    bytes: &[u8],
+    replacing: bool,
+) -> Result<(), Error> {
+    let stage = format!(".{}.stage", random_hex_id()?);
     dir.write_new(stage.as_ref(), bytes, None)?;
-    if previous.is_some() {
+    if replacing {
         dir.swap(stage.as_ref(), name.as_ref())?;
         dir.sync()?;
         dir.remove(&stage, false)?;

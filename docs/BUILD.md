@@ -51,6 +51,8 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | [`link`](#follow-and-edit-stable-links) | Follow links, inspect research views, and edit selected occurrences. |
 | [`related`, `reference`](#edit-related-notes-and-external-references) | Edit curated note relationships and external citations. |
 | [`find`](#search-text-and-filter-notes) | Search passages and apply structured filters to ordinary notes. |
+| [`switch`, `bookmark`](#find-and-open-known-notes) | Rank and open known notes, show recents and manage bookmarks. |
+| [`search`](#save-and-run-named-searches) | Manage named searches and evaluate saved queries. |
 | [`index status`, `index list`, `index rebuild`](#inspect-and-rebuild-the-index) | Check cache freshness, discover indexed notes and rebuild the disposable database. |
 | [`doctor`](#inspect-and-rebuild-the-index) | Inspect source and cache health without writing. |
 
@@ -283,6 +285,39 @@ Task and attachment predicates such as `has:open-tasks` and `has:attachments` gi
 Plain output gives note IDs, virtual folders, source paths and titles, with one-based line and column numbers for snippets. `--json` returns an array in note ID order. Each hit includes the relative path, source SHA-256 digest and up to three passages. Each `span` addresses the original file with zero-based UTF-8 bytes and an exclusive end. `line` and Unicode scalar `column` also start at zero. Matches in decoded Markdown can cover the construct that produced the text. Metadata-only text is shown in `metadata_matches`, and `preview` is available for field-only matches. An empty successful search prints zero plain rows or `[]` with `--json`. Incomplete index coverage is reported on stderr.
 
 Other clients can use `mnemode::index::find` with `FindOptions` to run the same query. Supply an evaluation time to reproduce relative-date results in tests. With no supplied time, each evaluation uses the current clock once.
+
+## Find and open known notes
+
+Use `switch list QUERY` to match partial names and abbreviations against titles, aliases, virtual folder paths and note IDs. A match can use consecutive text or characters in order. Exact titles and full IDs rank ahead of other matches. Other matches are ranked by text similarity, recent opens, open count, bookmarks and the most recent selection for the same normalized switcher query. Ties use recency and then ID. Each row gives the ID, folder path and title. Duplicate titles or shared aliases can appear in separate rows.
+
+```sh
+mnemode --library ./notes switch list mndtr
+mnemode --library ./notes switch open a7f3k9m2 --query mndtr
+mnemode --library ./notes switch list
+mnemode --library ./notes bookmark add a7f3k9m2
+mnemode --library ./notes bookmark list
+mnemode --library ./notes bookmark remove a7f3k9m2
+```
+
+`switch open` writes the selected note's Markdown body and records an open. Pass `--query` to remember the selection for those search terms. An empty switcher query shows ordinary notes most recently opened through the switcher. Bookmarks keep their authored order in `library.json`. A target that becomes unavailable is shown by ID and can still be removed by its full ID. The shared `Library` operations are `quick_switch`, `open_switch_note`, `bookmarks` and `set_bookmark`.
+
+## Save and run named searches
+
+```sh
+mnemode --library ./notes search save 'Haskell reading' 'folder:Programming/Haskell #theory'
+mnemode --library ./notes search list
+mnemode --library ./notes search run 'Haskell reading' --json
+mnemode --library ./notes search edit 'Haskell reading' 'folder:Programming/Haskell level:>=2'
+mnemode --library ./notes search rename 'Haskell reading' 'Haskell theory'
+mnemode --library ./notes search history
+mnemode --library ./notes search delete 'Haskell theory'
+```
+
+Save prints a permanent search ID. Edit, rename, delete and run accept that full ID or a name matched with Unicode normalization and case folding. Save and edit check query syntax and preserve the submitted text. Run resolves filters against the current library and supports the same output and time zone options as `find`. Named searches and bookmarks are portable format-v1 companion data and can be restored using revision history. Rebuilding the index reads the records from the companion.
+
+Successful `find` and `search run` executions record their query in private state. `search history` prints up to 100 distinct query strings, newest first. Switcher ranking uses up to 200 recent notes and 100 query selections. That history is private to the canonical library root and library ID, including when a library is copied to another root. It lives in `discovery.json` in the library's user state directory and survives cache loss.
+
+Clients can call `Library::saved_searches`, `save_search`, `edit_search`, `rename_search`, `delete_search`, `run_search` and `search_history`. `Library::search` runs an ad hoc query and records it for the client. The terminal UI will consume these operations in later navigation work. Smart-folder placement is [Task 38](../tasks/38.md).
 
 ## Edit and filter note metadata
 
