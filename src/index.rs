@@ -1,6 +1,7 @@
 //! Disposable, library-scoped projections over committed sources.
 mod db;
 mod projection;
+mod query;
 mod references;
 mod source;
 #[cfg(test)]
@@ -9,6 +10,7 @@ mod tests;
 pub use projection::{
     DEFAULT_PREVIEW_LENGTH, Link, LinkTarget, Metadata, NoteData, Section, SourceContext, Task,
 };
+pub use query::{FindOptions, FindResult, SearchHit, SearchPassage, find};
 pub use references::{
     BacklinkSource, Backlinks, LinkOccurrence, LinkStatus, Mention, MissingTopic, ReferenceQueries,
     ReferenceSource,
@@ -24,6 +26,7 @@ use crate::{
     store::{Directory, io_error},
 };
 use db::{Db, Staged};
+use projection::SearchText;
 use serde::{Deserialize, Serialize};
 use source::{Input, Sources};
 use std::{
@@ -171,7 +174,7 @@ impl Record {
         fingerprint: String,
         input: Input,
         companion: &Companion,
-    ) -> (Self, String) {
+    ) -> (Self, SearchText) {
         let doc = match input {
             Input::Unexpected => {
                 return (
@@ -179,7 +182,7 @@ impl Record {
                         fingerprint,
                         projection: Projection::Unexpected,
                     },
-                    String::new(),
+                    SearchText::default(),
                 );
             }
             Input::Unreadable(detail) => Err(detail.into()),
@@ -198,7 +201,7 @@ impl Record {
                     NoteData::project(doc, &companion.property_types, DEFAULT_PREVIEW_LENGTH);
                 (Projection::Note(Box::new(data)), searchable)
             }
-            Err(detail) => (Projection::Invalid(detail), String::new()),
+            Err(detail) => (Projection::Invalid(detail), SearchText::default()),
         };
         (
             Self {
@@ -232,8 +235,7 @@ pub fn refresh(path: impl AsRef<Path>) -> Result<Snapshot, Error> {
     update(path.as_ref(), false, Query::All, &mut |_| true)
 }
 
-/// Return ordinary notes matching a literal token phrase. The query language
-/// and passage ranking are separate product work.
+/// Return ordinary notes matching a literal token phrase for index filters.
 pub fn search(path: impl AsRef<Path>, phrase: &str) -> Result<Snapshot, Error> {
     update(path.as_ref(), false, Query::Phrase(phrase), &mut |_| true)
 }
@@ -348,6 +350,37 @@ fn update(
     query: Query<'_>,
     progress: &mut impl FnMut(Progress) -> bool,
 ) -> Result<Snapshot, Error> {
+    update_with(path, rebuild, progress, read_snapshot(query))
+}
+
+fn read_snapshot(
+    query: Query<'_>,
+) -> impl FnMut(&Sources, &Db, Snapshot) -> Result<Snapshot, Error> + '_ {
+    move |sources, db, mut snapshot| {
+        let phrase = match query {
+            Query::All => None,
+            Query::Phrase(phrase) => Some(phrase),
+            Query::Filter(filter) => filter.phrase,
+        };
+        if let Some(phrase) = phrase {
+            let matches = db.matches(phrase)?;
+            snapshot
+                .notes
+                .retain(|note| note.kind == NoteKind::Active && matches.contains(&note.path));
+        }
+        if let Query::Filter(filter) = query {
+            apply_filter(&sources.companion, &mut snapshot, filter)?;
+        }
+        Ok(snapshot)
+    }
+}
+
+fn update_with<T>(
+    path: &Path,
+    rebuild: bool,
+    progress: &mut impl FnMut(Progress) -> bool,
+    mut read: impl FnMut(&Sources, &Db, Snapshot) -> Result<T, Error>,
+) -> Result<T, Error> {
     checkpoint(progress, Phase::Scan, 0)?;
     for _ in 0..2 {
         let sources = Sources::open(path, false, || checkpoint(progress, Phase::Scan, 0))?;
@@ -368,14 +401,14 @@ fn update(
             (None, Some(staged)) => staged.open(&sources.companion.id)?,
             _ => unreachable!("a missing index has a staging database"),
         };
-        let outcome = populate(&sources, &db, query, progress)?;
+        let outcome = populate(&sources, &db, progress, &mut read)?;
         drop(db);
-        if let Some(snapshot) = outcome {
+        if let Some((result, files)) = outcome {
             if let Some(staged) = staged {
-                checkpoint(progress, Phase::Verify, snapshot.report.files)?;
+                checkpoint(progress, Phase::Verify, files)?;
                 staged.publish()?;
             }
-            return Ok(snapshot);
+            return Ok(result);
         }
     }
     Err(Error::conflict(
@@ -383,12 +416,12 @@ fn update(
     ))
 }
 
-fn populate(
+fn populate<T>(
     sources: &Sources,
     db: &Db,
-    query: Query<'_>,
     progress: &mut impl FnMut(Progress) -> bool,
-) -> Result<Option<Snapshot>, Error> {
+    read: &mut impl FnMut(&Sources, &Db, Snapshot) -> Result<T, Error>,
+) -> Result<Option<(T, usize)>, Error> {
     let tx = db.result(db.conn.unchecked_transaction())?;
     let (old_companion, mut prior) = db.inventory()?;
     let companion = checksum(&sources.companion.source);
@@ -405,7 +438,7 @@ fn populate(
                     &tx,
                     &path,
                     &record,
-                    record.note().map(|note| (note, text.as_str())),
+                    record.note().map(|note| (note, &text)),
                 ))?;
                 record
             }
@@ -448,24 +481,12 @@ fn populate(
             return Ok(None);
         }
     }
-    let mut snapshot = summarize(&sources.companion, records, State::Current, false);
-    let phrase = match query {
-        Query::All => None,
-        Query::Phrase(phrase) => Some(phrase),
-        Query::Filter(filter) => filter.phrase,
-    };
-    if let Some(phrase) = phrase {
-        let matches = db.matches(phrase)?;
-        snapshot
-            .notes
-            .retain(|note| note.kind == NoteKind::Active && matches.contains(&note.path));
-    }
-    if let Query::Filter(filter) = query {
-        apply_filter(&sources.companion, &mut snapshot, filter)?;
-    }
-    checkpoint(progress, Phase::Verify, snapshot.report.files)?;
+    let snapshot = summarize(&sources.companion, records, State::Current, false);
+    let files = snapshot.report.files;
+    let result = read(sources, db, snapshot)?;
+    checkpoint(progress, Phase::Verify, files)?;
     db.result(tx.commit())?;
-    Ok(Some(snapshot))
+    Ok(Some((result, files)))
 }
 
 fn checkpoint(

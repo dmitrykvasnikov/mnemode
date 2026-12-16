@@ -31,9 +31,14 @@ fn an_interrupted_rebuild_keeps_the_published_cache() {
     {
         let staged = Staged::new(&cache).unwrap();
         let db = staged.open(library.id()).unwrap();
-        let snapshot = populate(&sources, &db, Query::Phrase("первая запись"), &mut |_| true)
-            .unwrap()
-            .unwrap();
+        let (snapshot, _) = populate(
+            &sources,
+            &db,
+            &mut |_| true,
+            &mut read_snapshot(Query::Phrase("первая запись")),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(snapshot.notes.len(), 1);
         drop(db);
         staged.publish().unwrap();
@@ -45,13 +50,18 @@ fn an_interrupted_rebuild_keeps_the_published_cache() {
         let staged = Staged::new(&cache).unwrap();
         let db = staged.open(library.id()).unwrap();
         let mut edited = false;
-        let result = populate(&sources, &db, Query::All, &mut |progress| {
-            if progress.phase == Phase::Verify && progress.files == 0 && !edited {
-                fs::write(&path, note.source().replace("Первая", "Вторая")).unwrap();
-                edited = true;
-            }
-            true
-        });
+        let result = populate(
+            &sources,
+            &db,
+            &mut |progress| {
+                if progress.phase == Phase::Verify && progress.files == 0 && !edited {
+                    fs::write(&path, note.source().replace("Первая", "Вторая")).unwrap();
+                    edited = true;
+                }
+                true
+            },
+            &mut read_snapshot(Query::All),
+        );
         assert!(
             result.unwrap().is_none(),
             "must retry after an external edit"
@@ -63,9 +73,12 @@ fn an_interrupted_rebuild_keeps_the_published_cache() {
     {
         let staged = Staged::new(&cache).unwrap();
         let db = staged.open(library.id()).unwrap();
-        let result = populate(&sources, &db, Query::All, &mut |progress| {
-            progress.phase != Phase::Verify
-        });
+        let result = populate(
+            &sources,
+            &db,
+            &mut |progress| progress.phase != Phase::Verify,
+            &mut read_snapshot(Query::All),
+        );
         assert!(matches!(result, Err(Error::Cancelled)));
     }
     assert_eq!(fs::read(&published).unwrap(), previous);
@@ -100,9 +113,10 @@ fn note_property_backlinks_reconcile_after_a_companion_only_edit() {
     let db = staged.open(library.id()).unwrap();
     let load = |health| {
         let sources = Sources::open(&library_path, false, || Ok(())).unwrap();
-        let mut snapshot = populate(&sources, &db, Query::All, &mut |_| true)
-            .unwrap()
-            .unwrap();
+        let (mut snapshot, _) =
+            populate(&sources, &db, &mut |_| true, &mut read_snapshot(Query::All))
+                .unwrap()
+                .unwrap();
         if health {
             diagnostics(&sources, &mut snapshot);
         }

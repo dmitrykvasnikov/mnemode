@@ -1,3 +1,4 @@
+use super::query::indexed_words;
 use crate::{
     PropertyType, PropertyValue,
     format::note::Document,
@@ -80,7 +81,7 @@ impl NoteData {
         doc: Document,
         types: &BTreeMap<String, PropertyType>,
         preview_length: usize,
-    ) -> (Self, String) {
+    ) -> (Self, SearchText) {
         let markdown = Markdown::parse_body(doc.body(), doc.body_range().start);
         let mut problems = Vec::new();
         let mut properties = BTreeMap::new();
@@ -190,12 +191,22 @@ impl NoteData {
                 .take(preview_length)
                 .collect()
         });
-        let search = format!(
-            "{}\n{}\n{}\n{}",
-            metadata.aliases.join("\n"),
-            metadata.tags.join("\n"),
-            metadata.description.as_deref().unwrap_or_default(),
-            body
+        let fields = metadata
+            .aliases
+            .iter()
+            .chain(&metadata.tags)
+            .map(String::as_str)
+            .chain(metadata.description.as_deref());
+        let legacy = fields
+            .clone()
+            .chain(std::iter::once(body.text.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace('\0', "\n");
+        let words = indexed_words(
+            std::iter::once(doc.title.as_str())
+                .chain(fields)
+                .chain(body.blocks()),
         );
         (
             Self {
@@ -215,7 +226,7 @@ impl NoteData {
                 problems,
                 metadata_complete,
             },
-            search,
+            SearchText { legacy, words },
         )
     }
 
@@ -231,29 +242,84 @@ impl NoteData {
     }
 }
 
-fn context(source: &str, map: &SourceMap<'_>, span: Span) -> SourceContext {
+pub(super) fn context(source: &str, map: &SourceMap<'_>, span: Span) -> SourceContext {
     let position = map.position(span.start).expect("parsed source position");
+    SourceContext {
+        line: position.line,
+        column: position.column,
+        excerpt: excerpt(source, span.start),
+    }
+}
+
+pub(super) fn excerpt(source: &str, start: usize) -> String {
     let left = |ch| ch != '\r' && ch != '\n';
-    let prefix = source[..span.start]
+    let prefix = source[..start]
         .chars()
         .rev()
         .take_while(|&ch| left(ch))
         .take(60)
         .map(char::len_utf8)
         .sum::<usize>();
-    let excerpt = source[span.start - prefix..]
+    source[start - prefix..]
         .chars()
         .take_while(|&ch| left(ch))
         .take(180)
-        .collect();
-    SourceContext {
-        line: position.line,
-        column: position.column,
-        excerpt,
+        .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct SearchText {
+    pub(super) legacy: String,
+    pub(super) words: String,
+}
+
+#[derive(Default)]
+pub(super) struct SearchBody {
+    pub text: String,
+    pieces: Vec<(Span, Span, bool)>,
+}
+
+impl SearchBody {
+    pub fn from_document(doc: &Document) -> Self {
+        let markdown = Markdown::parse_body(doc.body(), doc.body_range().start);
+        text(&markdown, &doc.source).0
+    }
+
+    fn push(&mut self, text: &str, span: Span, source: &str) {
+        if !text.is_empty() {
+            let start = self.text.len();
+            self.text.push_str(text);
+            let literal = text == &source[span.clone()];
+            self.pieces.push((start..self.text.len(), span, literal));
+        }
+    }
+
+    pub fn blocks(&self) -> impl Iterator<Item = &str> {
+        self.text.split('\0')
+    }
+
+    pub fn source_span(&self, range: Span) -> Option<Span> {
+        let at = |byte: usize| {
+            self.pieces
+                .get(self.pieces.partition_point(|(text, _, _)| text.end <= byte))
+        };
+        let (first, start, exact_start) = at(range.start)?;
+        let (last, end, exact_end) = at(range.end.checked_sub(1)?)?;
+        let start = if *exact_start {
+            start.start + range.start - first.start
+        } else {
+            start.start
+        };
+        let end = if *exact_end {
+            end.start + range.end - last.start
+        } else {
+            end.end
+        };
+        Some(start..end)
     }
 }
 
-fn text(markdown: &Markdown, source: &str) -> (String, String) {
+fn text(markdown: &Markdown, source: &str) -> (SearchBody, String) {
     // Replace native link syntax with the authored label or unresolved topic.
     // Stable IDs and anchors stay in their own projections.
     let mut replacements: Vec<_> = markdown
@@ -285,7 +351,7 @@ fn text(markdown: &Markdown, source: &str) -> (String, String) {
         .collect();
     replacements.sort_unstable_by_key(|(span, _)| span.start);
 
-    let mut body = String::new();
+    let mut body = SearchBody::default();
     let mut prose = String::new();
     let mut parents = Vec::with_capacity(markdown.nodes.len());
     let mut skipped = Vec::with_capacity(markdown.nodes.len());
@@ -310,7 +376,7 @@ fn text(markdown: &Markdown, source: &str) -> (String, String) {
             | NodeKind::CodeBlock { .. }
             | NodeKind::Item
             | NodeKind::TableCell => {
-                body.push('\n');
+                body.text.push('\0');
                 if in_prose {
                     prose.push('\n');
                 }
@@ -325,11 +391,16 @@ fn text(markdown: &Markdown, source: &str) -> (String, String) {
             edits.next();
         }
         let mut rest = node.span.clone();
-        let mut replaced = String::new();
+        let mut append = |fragment: &str, span: Span| {
+            body.push(fragment, span, source);
+            if in_prose && !skip {
+                prose.push_str(fragment);
+            }
+        };
         while let Some((span, label)) = edits.peek().filter(|(span, _)| span.start < rest.end) {
             if span.start >= rest.start {
-                replaced.push_str(&source[rest.start..span.start]);
-                replaced.push_str(label);
+                append(&source[rest.start..span.start], rest.start..span.start);
+                append(label, span.clone());
             }
             rest.start = span.end.min(rest.end);
             if span.end > rest.end {
@@ -337,15 +408,10 @@ fn text(markdown: &Markdown, source: &str) -> (String, String) {
             }
             edits.next();
         }
-        let fragment = if rest.start == node.span.start {
-            value
+        if rest.start == node.span.start {
+            append(value, node.span.clone());
         } else {
-            replaced.push_str(&source[rest]);
-            &replaced
-        };
-        body.push_str(fragment);
-        if in_prose && !skip {
-            prose.push_str(fragment);
+            append(&source[rest.clone()], rest);
         }
     }
     (body, prose)

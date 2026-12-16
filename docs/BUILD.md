@@ -50,6 +50,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | [`metadata`, `property`, `tag`](#edit-and-filter-note-metadata) | Inspect and edit note metadata, resolve aliases, and manage library fields and tags. |
 | [`link`](#follow-and-edit-stable-links) | Follow links, inspect research views, and edit selected occurrences. |
 | [`related`, `reference`](#edit-related-notes-and-external-references) | Edit curated note relationships and external citations. |
+| [`find`](#search-text-and-filter-notes) | Search passages and apply structured filters to ordinary notes. |
 | [`index status`, `index list`, `index rebuild`](#inspect-and-rebuild-the-index) | Check cache freshness, discover indexed notes and rebuild the disposable database. |
 | [`doctor`](#inspect-and-rebuild-the-index) | Inspect source and cache health without writing. |
 
@@ -250,7 +251,38 @@ The local registry under `$XDG_STATE_HOME/mnemode/registry` shares the library k
 
 Indexed reads reconcile external additions, edits, renames and removals. The terminal checks an initialized cache when entering the editor. Regular indexing opens finish pending library writes under the store's recovery rules before scanning. Reconciliation scans source digests and updates changed projections in one transaction. Rebuild verifies the inventory and digests before publishing the replacement. Read-only diagnostics check freshness without initializing the cache or replaying recovery. While checking pending recovery, source counts are provisional.
 
-The shared `mnemode::index` API exposes `refresh`, `search`, `filter`, `complete_tags`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests, raw property YAML and typed values. The first indexed read upgrades a schema-1 or schema-2 cache through the normal staged rebuild. Library files retain format v1. Use the original snapshots and checked store operations for writes.
+The shared `mnemode::index` API exposes `refresh`, `search`, `filter`, `find`, `complete_tags`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests, raw property YAML and typed values. The first indexed read upgrades a schema-1, schema-2 or schema-3 cache through the normal staged rebuild. Library files retain format v1. Use the original snapshots and checked store operations for writes.
+
+## Search text and filter notes
+
+Pass one shell-quoted query to `find`. Use double quotes within it for phrases and field values that contain spaces. Use `--` before a query beginning with a hyphen.
+
+```sh
+mnemode --library PATH find '"replication lag" -windows folder:Linux #troubleshooting'
+mnemode --library PATH find --json 'folder:Music/Jazz released:1960..1969 rating:>=9'
+mnemode --library PATH find --time-zone Europe/Kaliningrad 'modified:30d OR created:2026-12-16'
+mnemode --library PATH find -- '-windows folder:"Linux/Сеть"'
+```
+
+Adjacent terms and explicit `AND` require both sides. A leading `-` or uppercase `NOT` excludes one term before evaluating AND, then uppercase `OR`. For example, `postgresql backup OR "replication lag" -windows` matches either the pair of words or the phrase without Windows. Double quotes make an operator word literal. Within quotes, use `\"` for a literal double quote.
+
+Search uses complete Unicode words with NFC normalization and full case folding. Accents remain significant. A phrase matches consecutive words in order within one Markdown block or one metadata value. Punctuation separates words except for underscores. A passage can span inline formatting or a soft line break. Title, aliases, tags, authored descriptions and indexed Markdown contribute words. Native links contribute their authored labels or unresolved topic text. Ordinary results exclude templates, Trash, revisions and Scratch.
+
+| Filter | Example and behavior |
+|---|---|
+| Folder branch | `folder:Linux`, `folder:/Linux/Сеть` or `folder:"Music/Jazz Club"` matches that path and its descendants. Use `/` for the whole library. Escape a literal slash as `\/` and a literal backslash as `\\` in a component. |
+| Names and tags | `title:"Study log"`, `alias:Monads`, `tag:reading` and `#reading` compare the full normalized value. Ambiguous names can match multiple notes and results show their folders. `id:t2j` selects by full ID or unique prefix. |
+| Dates | `created:2026-12-16`, `modified:2026-12-01..2026-12-16` and `modified:2026` use inclusive local calendar dates or years. `modified:30d`, `modified:2w` and `modified:12h` end at the query time. Days and weeks use local calendar arithmetic and hours use elapsed time. The default zone is UTC. `--time-zone` accepts an IANA name from the installed Linux zoneinfo database. |
+| Properties | `rating:>=9` compares a number. Use `=`, `!=`, `<`, `<=`, `>`, `>=` or an inclusive range such as `released:1960..1969`. Date properties accept inclusive days or years. Datetime properties also accept rolling windows. Use literal text, `true` or `false`, a URL or a full ID for other scalar types. A list matches if any item matches. |
+| Property names | Reserved filters take precedence. Use `prop.title:Draft` to select the declared property called `title`, or `prop."день выпуска":2028-02-29` for a name with spaces. Property names preserve exact spelling and case. |
+| Relationships | `links-to:a7f3k9m2` finds inline referrers, `linked-from:t2j7v4p6` finds inline destinations and `related:a7f3k9m2` finds sources with that curated entry. `references:ID` also searches typed note properties. Use a full ID, a unique prefix or an unambiguous exact title or alias. A full ID can find references to a missing target. |
+| Note state | `has:links`, `has:related`, `has:broken-links`, `is:bookmarked`, `is:overview` and `is:inbox` select those features. `status:` accepts the same values as `is:`, including `active`. |
+
+Task and attachment predicates such as `has:open-tasks` and `has:attachments` give a diagnostic until their data is available in [Task 27](../tasks/27.md) and [Task 29](../tasks/29.md). Malformed operators return exit 2 with a suggested fix. The stderr span `query characters A..B` counts Unicode scalars in the submitted query starting at zero and excludes the endpoint. Use AND, OR or NOT in place of symbolic Boolean operators, and put numeric comparisons after the field colon. Parenthesized groups and wildcard searches are outside this grammar.
+
+Plain output gives note IDs, virtual folders, source paths and titles, with one-based line and column numbers for snippets. `--json` returns an array in note ID order. Each hit includes the relative path, source SHA-256 digest and up to three passages. Each `span` addresses the original file with zero-based UTF-8 bytes and an exclusive end. `line` and Unicode scalar `column` also start at zero. Matches in decoded Markdown can cover the construct that produced the text. Metadata-only text is shown in `metadata_matches`, and `preview` is available for field-only matches. An empty successful search prints zero plain rows or `[]` with `--json`. Incomplete index coverage is reported on stderr.
+
+Other clients can use `mnemode::index::find` with `FindOptions` to run the same query. Supply an evaluation time to reproduce relative-date results in tests. With no supplied time, each evaluation uses the current clock once.
 
 ## Edit and filter note metadata
 

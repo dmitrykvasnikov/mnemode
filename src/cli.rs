@@ -40,6 +40,7 @@ pub(crate) fn run() -> ExitCode {
         .subcommand(relationships::related_command())
         .subcommand(relationships::reference_command())
         .subcommand(index_command())
+        .subcommand(find::command())
         .subcommand(Command::new("doctor").about("Check library health and index freshness without writing"))
         .subcommand(
             Command::new("library")
@@ -124,6 +125,7 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "link" => references::run(path, open, args, &mut output)?,
         "doctor" => index_report(&index::doctor(path)?, &mut output)?,
         "index" => run_index(path, args, &mut output)?,
+        "find" => find::run(path, args, &mut output)?,
         "capture" => {
             let text = capture_text(args)?;
             let inbox = open()?.capture(&text)?;
@@ -471,6 +473,7 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         let code = match &error {
             Error::Cancelled => 130,
+            Error::Query { .. } => 2,
             Error::Missing { .. } => 3,
             Error::Conflict { .. } => 4,
             Error::Io { source, .. } if source.kind() == io::ErrorKind::NotFound => 3,
@@ -491,6 +494,7 @@ impl From<io::Error> for Failure {
         }
     }
 }
+mod find;
 mod metadata;
 mod navigation;
 mod references;

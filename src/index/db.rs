@@ -1,4 +1,4 @@
-use super::{NoteData, Record};
+use super::{NoteData, Record, projection::SearchText};
 use crate::{
     Error,
     domain::random_hex_id,
@@ -17,7 +17,7 @@ use std::{
 
 const FILE: &str = "index.sqlite";
 const CURRENT: &str = "current";
-const SCHEMA: u32 = 3;
+const SCHEMA: u32 = 4;
 
 pub(super) fn lease(
     dir: &Directory,
@@ -157,7 +157,7 @@ impl Db {
                  fingerprint TEXT NOT NULL,
                  projection TEXT NOT NULL
              );
-             CREATE VIRTUAL TABLE passages USING fts5(title, body, tokenize='unicode61');",
+             CREATE VIRTUAL TABLE passages USING fts5(title, body, words, tokenize='unicode61');",
         ))?;
         self.result(self.conn.pragma_update(None, "user_version", SCHEMA))?;
         self.result(
@@ -201,12 +201,22 @@ impl Db {
     }
 
     pub fn matches(&self, phrase: &str) -> Result<HashSet<PathBuf>, Error> {
-        let phrase = format!("\"{}\"", phrase.replace('"', "\"\""));
+        self.match_expression(&format!(
+            "{{title body}} : \"{}\"",
+            phrase.replace('"', "\"\"")
+        ))
+    }
+
+    pub fn matching_words(&self, words: &str) -> Result<HashSet<PathBuf>, Error> {
+        self.match_expression(&format!("words : \"{words}\""))
+    }
+
+    fn match_expression(&self, expression: &str) -> Result<HashSet<PathBuf>, Error> {
         let mut stmt = self.result(self.conn.prepare(
             "SELECT sources.path FROM passages JOIN sources ON passages.rowid = sources.rowid
              WHERE passages MATCH ?1",
         ))?;
-        let rows = self.result(stmt.query_map([phrase], |row| {
+        let rows = self.result(stmt.query_map([expression], |row| {
             row.get::<_, Vec<u8>>(0)
                 .map(|path| PathBuf::from(OsString::from_vec(path)))
         }))?;
@@ -225,7 +235,7 @@ pub(super) fn upsert(
     tx: &Connection,
     path: &Path,
     record: &Record,
-    searchable: Option<(&NoteData, &str)>,
+    searchable: Option<(&NoteData, &SearchText)>,
 ) -> rusqlite::Result<()> {
     let path = path.as_os_str().as_bytes();
     let projection = serde_json::to_string(&record.projection).expect("projection uses JSON data");
@@ -239,8 +249,8 @@ pub(super) fn upsert(
     tx.execute("DELETE FROM passages WHERE rowid = ?1", [row])?;
     if let Some((note, text)) = searchable {
         tx.execute(
-            "INSERT INTO passages(rowid, title, body) VALUES (?1, ?2, ?3)",
-            params![row, note.title, text],
+            "INSERT INTO passages(rowid, title, body, words) VALUES (?1, ?2, ?3, ?4)",
+            params![row, note.title, text.legacy, text.words],
         )?;
     }
     Ok(())

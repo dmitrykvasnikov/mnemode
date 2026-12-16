@@ -7,6 +7,11 @@ use std::{
 #[derive(Debug)]
 pub enum Error {
     Cancelled,
+    Query {
+        /// Zero-based, half-open Unicode scalar offsets in the query.
+        range: std::ops::Range<usize>,
+        detail: String,
+    },
     Invalid {
         path: Option<PathBuf>,
         detail: String,
@@ -57,6 +62,13 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => f.write_str("index rebuild cancelled"),
+            Self::Query { range, detail } => {
+                write!(
+                    f,
+                    "query characters {}..{}: {detail}",
+                    range.start, range.end
+                )
+            }
             Self::Invalid {
                 path: Some(path),
                 detail,

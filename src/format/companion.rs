@@ -19,6 +19,7 @@ pub(crate) struct Companion {
     pub template_folders: HashSet<String>,
     pub folders: BTreeMap<String, Folder>,
     pub property_types: BTreeMap<String, PropertyType>,
+    pub bookmarks: HashSet<String>,
     pub retired: HashSet<String>,
     pub source: Vec<u8>,
 }
@@ -163,7 +164,7 @@ impl Companion {
             Ok(ids)
         };
         let retired = id_set("retired_notes")?;
-        id_set("bookmarks")?;
+        let bookmarks = id_set("bookmarks")?;
         if !doc["searches"].is_array() {
             return Err(invalid("searches must be an array"));
         }
@@ -192,6 +193,7 @@ impl Companion {
             template_folders,
             folders,
             property_types,
+            bookmarks,
             retired,
             source,
         })

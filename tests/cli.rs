@@ -515,6 +515,50 @@ fn cache_database(sandbox: &Sandbox) -> PathBuf {
     databases.into_iter().next().unwrap()
 }
 
+#[test]
+fn find_reports_a_unicode_passage_with_exact_source_coordinates() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "lib");
+    let query = || {
+        success(sandbox.invoke(
+            &[
+                "--library",
+                "lib",
+                "find",
+                "--json",
+                r#""ЗАПИСАТЬ выводы" -windows"#,
+            ],
+            None,
+        ))
+    };
+    let first = query();
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&first).unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["id"], "t2j7v4p6");
+    assert_eq!(row["folder_path"], "/Inbox");
+    let source = fs::read_to_string(root.join(row["path"].as_str().unwrap())).unwrap();
+    let passage = &row["passages"][0];
+    let start = passage["span"]["start"].as_u64().unwrap() as usize;
+    let end = passage["span"]["end"].as_u64().unwrap() as usize;
+    assert_eq!(&source[start..end], "Записать выводы");
+    assert_eq!(passage["line"], source[..start].lines().count() - 1);
+    assert_eq!(passage["column"], 9);
+    assert!(passage["excerpt"].as_str().unwrap().contains("### TODO"));
+    fs::remove_file(cache_database(&sandbox)).unwrap();
+    assert_eq!(query(), first);
+    fs::write(
+        root.join(row["path"].as_str().unwrap()),
+        source
+            .replace("### TODO Записать", "### TODO До — Записать")
+            .replace('\n', "\r\n"),
+    )
+    .unwrap();
+    let updated: Vec<serde_json::Value> = serde_json::from_str(&query()).unwrap();
+    assert_eq!(updated[0]["passages"][0]["column"], 14);
+    assert_ne!(updated[0]["digest"], row["digest"]);
+}
+
 fn rebuild(sandbox: &Sandbox, name: &str) -> String {
     let output = sandbox.invoke(&["--library", name, "index", "rebuild"], None);
     assert!(output.status.success(), "{output:?}");
@@ -604,7 +648,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
     assert_eq!(search("записать выводы"), results);
     assert_eq!(projection(study_path), study);
 
-    for version in [1, 2] {
+    for version in [1, 2, 3] {
         let old = rusqlite::Connection::open(&database).unwrap();
         old.pragma_update(None, "user_version", version).unwrap();
         drop(old);
@@ -613,7 +657,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
         let current: u32 = upgraded
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(current, 3);
+        assert_eq!(current, 4);
         assert_eq!(projection(study_path), study);
     }
     assert_eq!(
@@ -2068,4 +2112,248 @@ fn restoring_a_note_discloses_managed_bytes_in_trash() {
     assert_eq!(fs::read(&trash).unwrap(), bytes);
     assert!(!live.exists());
     assert!(success(run(&["show", id])).contains("Monad laws"));
+}
+
+#[test]
+fn find_combines_roadmap_queries_on_controlled_sources() {
+    use serde_json::{Value, json};
+
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "lib");
+    let companion_path = root.join("library.json");
+    let mut companion: Value = serde_json::from_slice(&fs::read(&companion_path).unwrap()).unwrap();
+    companion["folders"].as_array_mut().unwrap().extend([
+        json!({"id":"f1l2n3x4","name":"Linux","parent":null}),
+        json!({"id":"f2n3e4t5","name":"Сеть","parent":"f1l2n3x4"}),
+        json!({"id":"f3l4t5s6","name":"LinuxTools","parent":null}),
+        json!({"id":"f4m5s6c7","name":"Music","parent":null}),
+        json!({"id":"f5j6z7z8","name":"Jazz","parent":"f4m5s6c7"}),
+        json!({"id":"f6j7z8c9","name":"Jazz Club","parent":"f4m5s6c7"}),
+        json!({"id":"f7p8t9h0","name":r"Путь/и\имя","parent":null}),
+    ]);
+    companion["property_types"]
+        .as_object_mut()
+        .unwrap()
+        .extend([
+            ("rating".into(), json!("number")),
+            ("released".into(), json!("number")),
+            ("title".into(), json!("text")),
+            ("день выпуска".into(), json!("date")),
+            ("время".into(), json!("datetime")),
+            ("код".into(), json!("number")),
+            ("источник".into(), json!("list<note>")),
+        ]);
+    fs::write(
+        &companion_path,
+        serde_json::to_vec_pretty(&companion).unwrap(),
+    )
+    .unwrap();
+    let write = |id, folder, title, extra, body| {
+        let path = root.join(format!("notes/note--{id}.md"));
+        let source = format!(
+            "---\nid: {id}\ntitle: {title:?}\nfolder: {folder}\n\
+            created: \"2026-11-16T00:00:00Z\"\nmodified: \"2026-12-15T23:30:00Z\"\n\
+            {extra}---\n\n{body}\n"
+        );
+        fs::write(path, source).unwrap();
+    };
+    write(
+        "q1l2a3g4",
+        "f2n3e4t5",
+        "Мониторинг",
+        concat!(
+            "aliases: [Сбой, Cafe\u{301}]\n",
+            "tags: [Troubleshooting]\n",
+            "related: [a7f3k9m2]\n",
+            "properties:\n  title: 'Другой'\n  день выпуска: '2028-02-29'\n",
+            "  время: '2026-12-16T01:30:00+02:00'\n  код: 9007199254740993\n",
+            "  источник: [a7f3k9m2]\n",
+        ),
+        "PostgreSQL backup needs replication **lag** checks. Straße. Café.\n\n\
+         Recheck [[a7f3k9m2#b2d8:Monad laws]] and [[m1s2s3g4|missing source]].",
+    );
+    write(
+        "q2l3a4g5",
+        "f1l2n3x4",
+        "Windows notes",
+        "tags: [troubleshooting]\n",
+        "Windows has replication lag.",
+    );
+    write(
+        "q3l4a5g6",
+        "f3l4t5s6",
+        "Другой Linux",
+        "tags: [troubleshooting]\n",
+        "BACKUP of postgresql. cafe\n\nreplication\n\nlag",
+    );
+    write(
+        "q4j5a6z7",
+        "f5j6z7z8",
+        "Monad",
+        "aliases: [Monads]\nproperties:\n  released: 1960\n  rating: 9\n",
+        "Альбом",
+    );
+    write(
+        "q5j6a7z8",
+        "f5j6z7z8",
+        "Второй альбом",
+        "properties:\n  released: 1969\n  rating: 8\n",
+        "Джаз",
+    );
+    write(
+        "q6j7a8z9",
+        "f6j7z8c9",
+        "Третий альбом",
+        "properties:\n  released: 1969\n  rating: 10\n",
+        "Джаз",
+    );
+    write(
+        "q7e8s9c0",
+        "f7p8t9h0",
+        "Экранирование",
+        "",
+        "Неоднозначное имя папки.",
+    );
+
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "lib", "find"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let find = |query| -> Vec<Value> {
+        serde_json::from_str(&success(run(&["--json", "--", query]))).unwrap()
+    };
+    for (query, expected) in [
+        ("postgresql backup", vec!["q1l2a3g4", "q3l4a5g6"]),
+        (r#""replication lag" -windows"#, vec!["q1l2a3g4"]),
+        (
+            r#"PostgreSQL OR "replication lag" -backup"#,
+            vec!["q1l2a3g4", "q2l3a4g5", "q3l4a5g6"],
+        ),
+        ("backup AND NOT replication OR windows", vec!["q2l3a4g5"]),
+        ("-windows folder:Linux", vec!["q1l2a3g4"]),
+        (
+            "folder:/lInUX #TROUBLESHOOTING",
+            vec!["q1l2a3g4", "q2l3a4g5"],
+        ),
+        ("folder:Linux/СЕТЬ", vec!["q1l2a3g4"]),
+        (r#"folder:"Путь\/и\\имя""#, vec!["q7e8s9c0"]),
+        ("folder:Missing", vec![]),
+        (
+            "folder:Music/Jazz released:1960..1969 rating:>=9",
+            vec!["q4j5a6z7"],
+        ),
+        (
+            "folder:Music/Jazz released:1960..1969 rating:<9",
+            vec!["q5j6a7z8"],
+        ),
+        ("rating:!=9 rating:8..10", vec!["q5j6a7z8", "q6j7a8z9"]),
+        ("код:>9007199254740992", vec!["q1l2a3g4"]),
+        ("код:>9007199254740992.0", vec!["q1l2a3g4"]),
+        ("код:9007199254740993", vec!["q1l2a3g4"]),
+        ("title:monad alias:monads", vec!["a7f3k9m2", "q4j5a6z7"]),
+        (
+            r#"title:"  мониторинг  " alias:café prop.title:другой"#,
+            vec!["q1l2a3g4"],
+        ),
+        (r#"prop."день выпуска":2028-02-29"#, vec!["q1l2a3g4"]),
+        ("время:2026-12-15", vec!["q1l2a3g4"]),
+        ("reviewed:false topics:ЗАКОНЫ", vec!["a7f3k9m2"]),
+        (
+            "folder:Linux created:2026-11-16..2026-11-16 modified:2026-12-15",
+            vec!["q1l2a3g4", "q2l3a4g5"],
+        ),
+        ("STRASSE", vec!["q1l2a3g4"]),
+        ("CAFE\u{301}", vec!["q1l2a3g4", "t2j7v4p6"]),
+        ("cafe", vec!["q3l4a5g6"]),
+        ("postgre", vec![]),
+        ("related:a7f3k9m2 источник:a7f3k9m2", vec!["q1l2a3g4"]),
+        ("links-to:a7f", vec!["q1l2a3g4", "t2j7v4p6"]),
+        ("linked-from:СБОЙ", vec!["a7f3k9m2"]),
+        ("references:m1s2s3g4 has:broken-links", vec!["q1l2a3g4"]),
+        ("status:trash OR status:template OR status:scratch", vec![]),
+        ("is:bookmarked", vec!["t2j7v4p6"]),
+        ("is:overview", vec!["a7f3k9m2"]),
+        ("id:q1l2", vec!["q1l2a3g4"]),
+        (r#"title:"Old exercise" OR title:Reading"#, vec![]),
+    ] {
+        let rows = find(query);
+        let ids = rows
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, expected, "{query}");
+    }
+
+    let across_markup = find(r#""replication lag" -windows"#).remove(0);
+    let source = fs::read_to_string(root.join(across_markup["path"].as_str().unwrap())).unwrap();
+    let span = &across_markup["passages"][0]["span"];
+    let start = span["start"].as_u64().unwrap() as usize;
+    let end = span["end"].as_u64().unwrap() as usize;
+    assert_eq!(&source[start..end], "replication **lag");
+    let alias = find("сбой").remove(0);
+    assert_eq!(alias["metadata_matches"], json!(["Сбой"]));
+    assert_eq!(alias["passages"], json!([]));
+    let local = success(run(&[
+        "--json",
+        "--time-zone",
+        "Europe/Kaliningrad",
+        "folder:Linux modified:2026-12-16",
+    ]));
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&local).unwrap().len(), 2);
+    let unknown_zone = run(&["--time-zone", "No/Such_Zone", "backup"]);
+    assert_eq!(unknown_zone.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown_zone.stderr).contains("unknown IANA time zone"));
+
+    for (query, clue) in [
+        ("текст rating:=>9", "characters 13..15"),
+        ("rating>=9", "rating:>=9"),
+        ("rating:>=", "provide a nonempty value"),
+        ("postgresql || backup", "use AND, OR or NOT"),
+        ("(postgresql OR backup)", "remove parentheses"),
+        ("backup OR", "after the operator"),
+        ("OR backup", "on each side"),
+        ("NOT NOT backup", "one NOT"),
+        ("backup AND OR windows", "on each side"),
+        ("backup -", "immediately before"),
+        ("--windows", "immediately before"),
+        (r#""replication lag"#, "close the double quote"),
+        ("modified:2026-02-29", "valid calendar date"),
+        ("created:2026-12-16..2026-12-15", "earlier date first"),
+        ("modified:0d", "positive duration"),
+        ("modified:999999999d", "duration is too large"),
+        (
+            "folder:Linux #troubleshooting has:open-tasks modified:30d",
+            "pending Task 27",
+        ),
+        ("backup OR has:attachments", "pending Task 29"),
+        ("task:open", "pending Task 27"),
+        ("attachment:pdf", "pending Task 29"),
+        ("typo:value", "unknown field"),
+        ("", "enter a word"),
+    ] {
+        let output = run(&["--json", "--", query]);
+        assert_eq!(output.status.code(), Some(2), "{query}: {output:?}");
+        assert!(output.stdout.is_empty(), "{query}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("query characters") && stderr.contains(clue),
+            "{query}: {stderr}"
+        );
+    }
+    let ambiguous = run(&["links-to:Monads"]);
+    assert_eq!(ambiguous.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("/Music/Jazz"));
+    assert_eq!(success(run(&["no-such-word"])), "");
+    assert_eq!(success(run(&["--json", "no-such-word"])), "[]\n");
+
+    let edited = root.join("notes/note--q1l2a3g4.md");
+    let before = fs::read_to_string(&edited).unwrap();
+    fs::write(
+        &edited,
+        before.replace("replication **lag**", "network delays"),
+    )
+    .unwrap();
+    assert!(find(r#""replication lag" -windows"#).is_empty());
+    assert_eq!(find(r#""network delays""#)[0]["id"], "q1l2a3g4");
 }
