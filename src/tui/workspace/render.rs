@@ -1,0 +1,200 @@
+use super::{Content, Focus, Overlay, Pending, Workspace};
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style, Stylize},
+    text::{Line, Span},
+    widgets::{Clear, Paragraph, Wrap},
+};
+
+impl Workspace {
+    pub fn render(&self, frame: &mut Frame) {
+        let area = frame.area();
+        let detailed_status = self.message.contains("failed.")
+            || matches!(&self.active().content, Content::Note(note) if note.status().width() > usize::from(area.width));
+        let status_rows = if detailed_status && area.height >= 8 {
+            3
+        } else {
+            1
+        };
+        let [title, tabs, body, status, help] = Layout::vertical([
+            Constraint::Length(u16::from(area.height >= 5)),
+            Constraint::Length(u16::from(self.tabs && !self.focus_mode && area.height >= 8)),
+            Constraint::Fill(1),
+            Constraint::Length(status_rows),
+            Constraint::Length(u16::from(area.height >= 5)),
+        ])
+        .areas(area);
+
+        let caption = match &self.active().content {
+            Content::Note(note) => format!("{} [{}]", note.base.title(), note.base.id()),
+            _ => self.active().title().into(),
+        };
+        let library = self
+            .library
+            .as_ref()
+            .map(|library| library.path().display().to_string())
+            .unwrap_or_else(|| "No library selected".into());
+        frame.render_widget(Line::from(format!("{caption}  |  {library}")).bold(), title);
+        if !tabs.is_empty() {
+            let titles = self
+                .buffers
+                .iter()
+                .map(|(&id, buffer)| {
+                    let pin = if buffer.pinned { " [Pinned]" } else { "" };
+                    let dirty = if buffer.dirty() { " *" } else { "" };
+                    let text = format!(" {}{pin}{dirty} ", buffer.title());
+                    if id == self.active {
+                        Span::styled(text, Style::default().add_modifier(Modifier::REVERSED))
+                    } else {
+                        Span::raw(text)
+                    }
+                })
+                .collect::<Vec<_>>();
+            frame.render_widget(Line::from(titles), tabs);
+        }
+
+        // At narrow widths the focused pane uses the whole body. Resize never
+        // rewrites the logical focus or removes a buffer.
+        let main = if body.width >= 76 && body.height >= 6 && !self.focus_mode {
+            let [nav, main, inspector] = Layout::horizontal([
+                Constraint::Length(if self.navigation.is_some() { 21 } else { 0 }),
+                Constraint::Fill(1),
+                Constraint::Length(if self.inspector.is_some() { 23 } else { 0 }),
+            ])
+            .areas(body);
+            self.render_sidebar(frame, nav, Focus::Navigation);
+            self.render_sidebar(frame, inspector, Focus::Inspector);
+            self.render_main(frame, main);
+            main
+        } else {
+            match self.focus {
+                Focus::Main => self.render_main(frame, body),
+                focus => self.render_sidebar(frame, body, focus),
+            }
+            body
+        };
+
+        let focus = match self.focus {
+            Focus::Main => "Editor",
+            Focus::Navigation => "Navigation",
+            Focus::Inspector => "Inspector",
+        };
+        let mut line = match &self.active().content {
+            Content::Note(note) => note.status(),
+            Content::Scratch(scratch) => Line::from(if scratch.dirty() {
+                "Scratch modified"
+            } else {
+                "Scratch clean"
+            }),
+            Content::View(_) => Line::from("Read only"),
+        };
+        if !self.message.is_empty() {
+            line.push_span(format!("  |  {}", self.message));
+        }
+        if self.overlay.is_none()
+            && (self.focus != Focus::Main || !matches!(self.active().content, Content::Note(_)))
+        {
+            line = Line::from(format!("Focus: {focus}  |  {line}"));
+        }
+        if let Some(overlay) = &self.overlay {
+            match overlay {
+                Overlay::Picker {
+                    picker,
+                    query,
+                    selected,
+                } => {
+                    let view = self.picker_view(*picker, query, *selected);
+                    let [heading, rows] =
+                        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(main);
+                    frame.render_widget(Clear, main);
+                    frame.render_widget(
+                        Line::from(format!("{}: {query}", view.title)).bold(),
+                        heading,
+                    );
+                    view.render(frame, rows, true);
+                    line = Line::from("Enter Select   Esc Return");
+                }
+                Overlay::Prompt { label, input, .. } => {
+                    line = Line::from(format!("{label}: {input}"));
+                }
+                Overlay::Confirm(pending) => {
+                    let action = match pending {
+                        Pending::Close => "Close paused.",
+                        Pending::Switch(_) => "Switch paused.",
+                    };
+                    line = Line::from(format!("{action} {line}"));
+                }
+            }
+        }
+        frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), status);
+        let keys = match self.overlay {
+            Some(Overlay::Picker { .. }) => "Type to filter   Up/Down Select",
+            Some(Overlay::Prompt { .. }) => "Enter Confirm   Esc Return",
+            Some(Overlay::Confirm(_)) => "k Keep verified draft   Esc Cancel",
+            None => match &self.active().content {
+                Content::Note(note)
+                    if note.modal() || note.reviewing() || self.focus == Focus::Main =>
+                {
+                    note.help()
+                }
+                _ if self.focus == Focus::Inspector => {
+                    "Left/Right Inspector sections  F1 Commands  F6 Focus  Ctrl+Q Quit"
+                }
+                Content::Scratch(_) => {
+                    "F1 Commands  F2 Buffers  F6 Focus  Ctrl+S Save  Ctrl+Q Quit"
+                }
+                _ => "Enter Open  F1 Commands  F2 Buffers  F6 Focus  Ctrl+Q Quit",
+            },
+        };
+        let key_line = if area.width < 53
+            && self.overlay.is_none()
+            && !matches!(&self.active().content, Content::Note(note) if note.modal() || note.reviewing())
+        {
+            "F1 Commands  F6 Focus  Ctrl+Q Quit"
+        } else {
+            keys
+        };
+        frame.render_widget(Line::from(key_line), help);
+    }
+
+    fn render_main(&self, frame: &mut Frame, area: Rect) {
+        match &self.active().content {
+            Content::Note(note) => frame.render_widget(note.visible(), area),
+            Content::Scratch(scratch) => frame.render_widget(&scratch.text, area),
+            Content::View(view) => view.render(
+                frame,
+                area,
+                self.focus == Focus::Main && self.overlay.is_none(),
+            ),
+        }
+    }
+
+    fn render_sidebar(&self, frame: &mut Frame, area: Rect, focus: Focus) {
+        if area.is_empty() {
+            return;
+        }
+        let view = if focus == Focus::Navigation {
+            &self.navigation
+        } else {
+            &self.inspector
+        };
+        if let Some(view) = view {
+            let [header, list] =
+                Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+            let focused = self.focus == focus && self.overlay.is_none();
+            let title = if focus == Focus::Inspector {
+                format!(
+                    "{} {}{}",
+                    if focused { ">" } else { " " },
+                    view.title,
+                    "  ◀ ▶"
+                )
+            } else {
+                format!("{} {}", if focused { ">" } else { " " }, view.title)
+            };
+            frame.render_widget(Line::from(title).bold(), header);
+            view.render(frame, list, focused);
+        }
+    }
+}

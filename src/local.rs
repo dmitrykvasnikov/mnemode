@@ -7,6 +7,7 @@ use crate::{
     store::{Directory, io_error},
 };
 mod discovery;
+pub(crate) mod scratch;
 pub(crate) use discovery::{read_history, update_history};
 
 use rustix::fs::OFlags;

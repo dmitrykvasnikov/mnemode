@@ -36,7 +36,7 @@ Use `cargo fmt --all` to apply formatting. Use `cargo test --frozen --test cli` 
 
 ## CLI capture and retrieval
 
-Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. With terminal input and output, omit the subcommand to open the Inbox editor. Batch invocations require a subcommand. Packaging checks will cover the short `mn` name.
+Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. With terminal input and output, omit the subcommand to open Home. Omit the library path too if you want to open or create a library from Home. Batch invocations require a subcommand. Packaging checks will cover the short `mn` name.
 
 | Command | Result |
 |---|---|
@@ -153,37 +153,49 @@ This disposable example restores the first capture after a second save, then und
 
 Consecutive idle saves to the same note within 30 seconds coalesce when the previous saved source and path match the new base. The newest group keeps the first original and the latest result. Captures, explicit saves, exit flushes that write changes and other operations break the chain. Retention runs after commit and journal retirement. An interrupted cleanup can leave extra data until the next successful save. Preserve any leftovers for inspection.
 
-## Terminal Inbox editor
+## Terminal workspace
 
-Run `mnemode --library /path/to/library` from a terminal. The editor opens the Inbox selected by the library and displays its Markdown source. Use the arrow keys, Home, End, Page Up and Page Down to move. Type or paste to edit, and use Backspace or Delete to remove text.
+Run `mnemode --library /path/to/library` from a terminal. Home starts with Inbox selected. Press Enter to open it. Home also offers Recent, Tasks, Missing notes, Saved searches and New note. Launching with no path offers Open library and Create library.
 
 | Key | Action |
 |---|---|
-| Ctrl+F | Open find. Type a case-sensitive literal and press Enter to move to a match. Esc cancels the prompt. |
-| F3 | Move to the next match, wrapping at the end of the document. |
-| Ctrl+S | Save immediately. The editor also saves after two seconds without a text change. |
-| Ctrl+Q | Flush edits and quit. If saving fails, Esc returns to editing, `k` keeps a verified draft if available and `d` explicitly discards the edits. A competing edit opens the comparison described below. |
+| F1 | Open the command palette. Type part of a command name, use the arrows to select, and press Enter. Esc returns focus to the pane that opened it. |
+| F2 | Open the fuzzy, most-recent-first buffer list. Note IDs distinguish titles that match. Use **List modified buffers** in the palette to show only unsaved work. |
+| F3 | Move to the next in-note find match, wrapping at the end. |
+| F4 / F5 | Go back or forward through open locations, restoring the cursor or selected row. Closing a buffer removes its locations from navigation history. |
+| F6 | Cycle focus through the editor and visible sidebars. |
+| Ctrl+F | Find a case-sensitive literal in a note. Enter moves to a match. Esc cancels. |
+| Ctrl+S | Save immediately. Notes also save after two seconds without a text change. |
+| Ctrl+L | Enter the path of another library. Home opens in the destination after the current buffer is saved or its verified draft is kept. |
+| Ctrl+Q | Flush edits and quit. On a failed note save, Esc returns, `k` keeps a verified draft if available and `d` explicitly discards the edits. A competing edit opens the comparison below. |
 
-The editor periodically checks the open note by ID. A clean buffer reloads automatically. A dirty buffer keeps its text and stops autosaving on conflict. Each edit also checkpoints a private draft. **Unprotected draft** means that recovery cannot be relied on. Keep the editor open until you can save, copy the text or restore access to private storage. See [recovery](#recover-an-interrupted-edit) for the controls.
+The editor displays Markdown source. Use arrow keys, Home, End, Page Up and Page Down to move. Type or paste to edit, and use Backspace or Delete to remove text. Use **Search library** to open a result buffer from a shared [find query](#search-text-and-filter-notes), or open a saved query from Home. Press Enter on a result to open its note. Buffer commands include **Previous buffer**, **Next buffer**, **Last used buffer**, **Toggle buffer pin**, **Close buffer**, **Close other buffers** and **Reopen last closed buffer**. Closing a buffer leaves its note on disk. A blocked close lets you return to the buffer or press `k` if its private checkpoint can be verified. **Close other buffers** keeps pinned buffers and Home.
 
-Run W1, the terminal part of W11 and the idle revision checks on Linux with Python 3.11 or later. These tests use disposable CLI libraries, isolated private state and 80×24 pseudo-terminals.
+Use **Toggle navigation sidebar** to browse the virtual tree, bookmarks, tags, Broken links and Trash. The **Toggle inspector** command shows the current note's outline and read-only context. Focus it with F6, switch sections with Left and Right, and press Enter on an outline entry to go to its heading. At 80×24 the editor and status stay visible with the panels open. Narrow terminals show the focused pane at full width. **Toggle focus mode** hides the sidebars and tabs temporarily. **Toggle tabs** stores a private preference for this library. Open buffers, pins, cursor history and sidebar arrangement are session state.
+
+Use **Open Scratch** for private writing. Scratch writes on each edit to `scratch.md` in the same private scope as the draft registry. It has no note ID and stays outside search and task results. **Clear Scratch** is undoable in the open buffer with Ctrl+U. **Convert Scratch to note** asks for a title, saves a regular note, then clears the matching Scratch version. After an interruption, repeat the conversion with its original title and text. If conversion reports a changed target, compare the saved note and Scratch before editing either. If another session changes Scratch first, the terminal keeps your text in the current buffer. Use **Recover Scratch as note** to save that version under a separate title and return to the latest shared Scratch.
+
+The editor checks the open note by ID. A clean note buffer reloads automatically. A dirty note keeps its text and stops autosaving on conflict. Each edit also checkpoints a private draft. **Unprotected draft** means that recovery cannot be relied on. Keep the editor open until you can save, copy the text or restore access to private storage. See [draft recovery](#recover-an-interrupted-edit).
+
+Run the terminal parts of W1, W10 and W11 on Linux with Python 3.11 or later. These checks use disposable libraries, isolated private state and pseudo-terminals.
 
 ```sh
 cargo build --frozen
 python3 tests/terminal_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/recovery_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+python3 tests/workspace_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 ```
 
 ## Recover an interrupted edit
 
-1. Reopen the same directory with `mnemode --library PATH` under the same user and state directory. Mnemode checks interrupted library writes first. The terminal then offers one abandoned Inbox draft at a time. Running sessions keep separate drafts. CLI `show` reads the recovered library and never applies private drafts.
+1. Reopen the same directory with `mnemode --library PATH` under the same user and state directory. Mnemode checks interrupted library writes first. Open the affected note from Home, the sidebar or search. The terminal then offers one abandoned draft for that note at a time. Running sessions keep separate drafts. CLI `show` reads the recovered library and never applies private drafts.
 2. **Recovered draft** means the original base still matches. **Conflict** means disk changed. Both views start read-only. Press Tab to switch between the draft and the disk snapshot. Use the arrow keys or Page Up and Page Down to inspect both bodies. The editor never appends a recovered capture again.
 3. Choose an action from the table. Reopen to review any other abandoned drafts.
 
 | In comparison | Effect |
 |---|---|
 | `r` | Resume a matching draft. Ctrl+S saves it, further edits enable idle saving and Ctrl+Q flushes it. Every save checks the base again. |
-| Ctrl+N | Keep both. Create a separate note with the draft body in the original folder. Find the new ID in the status line or CLI `list`, then use `show ID`. The current Inbox stays intact. |
+| Ctrl+N | Keep both. Create a separate note with the draft body in the original folder. Find the new ID in the status line or CLI `list`, then use `show ID`. The original note stays intact. |
 | Ctrl+Q | Keep the verified private draft and quit. Reopening offers it again. |
 | Ctrl+D | Request discard. Press `d` to discard the private draft and quit or Esc to cancel. |
 

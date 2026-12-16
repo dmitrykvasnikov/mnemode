@@ -32,9 +32,9 @@ def check_checkpoint(path, before, proposal):
 
 def idle_and_flush(args):
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         term.paste("Слово")
-        term.expect(b"Modified")
+        term.expect_screen("Modified")
         time.sleep(1.2)
         term.paste(" и ещё")
         time.sleep(1.1)
@@ -51,7 +51,7 @@ def idle_and_flush(args):
 
 def idle_history(args):
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         for text in ["Начало", " фразы"]:
             since = len(term.output)
             term.paste(text)
@@ -77,22 +77,22 @@ def idle_history(args):
 def clean_external_then_dirty_capture(args):
     path = note(args)
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         before = path.read_bytes() + "Внешний текст".encode()
         path.write_bytes(before)
-        term.expect(b"Reloaded")
+        term.expect_screen("Reloaded")
         term.expect("текст".encode())
         term.paste("Мой ")
-        term.expect(b"Modified")
+        term.expect_screen("Modified")
         cli(args, "capture", "Другое изменение")
         disk = path.read_bytes()
-        term.expect(b"Conflict")
+        term.expect_screen("Conflict")
         term.expect(b"Tab")
         # A conflict may appear while the user is still typing. Plain
         # letters must never copy the draft or confirm a discard.
         term.send(b"add copy")
         term.send(b"\t")
-        term.expect(b"isk")
+        term.expect_screen("Disk")
         term.expect("изменение".encode())
         term.send(SAVE)
         time.sleep(2.2)
@@ -106,15 +106,15 @@ def clean_external_then_dirty_capture(args):
     check_checkpoint(draft, before, proposal)
     for _ in range(2):
         with editor(args) as term:
-            term.expect(b"Conflict")
+            term.expect_screen("Conflict")
             term.send(b"r" + SAVE + QUIT)
             term.finish()
         assert path.read_bytes() == disk
         check_checkpoint(draft, before, proposal)
     with editor(args) as term:
-        term.expect(b"Conflict")
+        term.expect_screen("Conflict")
         term.send(b"\x0e")  # Ctrl+N
-        term.expect(b"Copied")
+        term.expect_screen("Copied")
         term.send(QUIT)
         term.finish()
     ids = [row.split(b"\t")[0] for row in cli(args, "list").splitlines()]
@@ -129,9 +129,9 @@ def killed_editor(args):
     before = path.read_bytes()
     text = "Черновик\nещё e\u0301 中"
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         term.paste(text)
-        term.expect(b"Modified")
+        term.expect_screen("Modified")
         term.process.kill()
         term.process.wait(timeout=5)
     draft, = drafts(args)
@@ -140,21 +140,21 @@ def killed_editor(args):
     copy = Path(args[-1]).with_name("copy")
     shutil.copytree(args[-1], copy)
     with editor([*args[:-1], str(copy)]) as term:
-        term.expect(b"Clean")
+        term.expect_screen("Clean")
         term.send(QUIT)
         term.finish()
     for _ in range(2):
         with editor(args) as term:
-            term.expect(b"Recovered")
+            term.expect_screen("Recovered")
             term.expect("ещё".encode())
             term.send(QUIT)
             term.finish()
         assert path.read_bytes() == before
         check_checkpoint(draft, before, before + text.encode())
     with editor(args) as term:
-        term.expect(b"Recovered")
+        term.expect_screen("Recovered")
         term.send(b"r")
-        term.expect(b"Modified")
+        term.expect_screen("Modified")
         term.send(SAVE)
         term.expect(b"Saved")
         term.send(QUIT)
@@ -165,18 +165,18 @@ def killed_editor(args):
 
 def two_dirty_sessions(args):
     with editor(args) as first:
-        first.expect(b"Quit")
+        first.expect_screen("Quit")
         first.paste("Первый")
-        first.expect(b"Modified")
+        first.expect_screen("Modified")
         with editor(args) as second:
-            second.expect(b"Clean")
+            second.expect_screen("Clean")
             second.paste("Второй")
-            second.expect(b"Modified")
+            second.expect_screen("Modified")
             assert len(drafts(args)) == 2
             first.send(SAVE)
             first.expect(b"Saved")
             second.send(SAVE)
-            second.expect(b"Conflict")
+            second.expect_screen("Conflict")
             second.send(QUIT)
             second.finish()
         first.send(QUIT)
@@ -188,16 +188,16 @@ def two_dirty_sessions(args):
 
 def failed_exit_flush(args):
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         path = note(args)
         before = path.read_bytes()
         term.paste("Сохранить позже")
-        term.expect(b"Modified")
+        term.expect_screen("Modified")
         path.write_bytes(b"bad header")
         term.send(QUIT)
-        term.expect(b"Unsaved")
-        term.expect(b"failed")
-        term.expect(b"Keep")
+        term.expect_screen("Unsaved")
+        term.expect_screen("failed")
+        term.expect_screen("Keep")
         term.send(b"k")
         term.finish()
     assert path.read_bytes() == b"bad header"
@@ -205,7 +205,7 @@ def failed_exit_flush(args):
     check_checkpoint(draft, before, before + "Сохранить позже".encode())
     path.write_bytes(before)
     with editor(args) as term:
-        term.expect(b"Recovered")
+        term.expect_screen("Recovered")
         term.send(b"r" + QUIT)
         term.finish()
     assert cli(args, "show") == "Сохранить позже".encode()
@@ -214,28 +214,28 @@ def failed_exit_flush(args):
 
 def damaged_checkpoint(args):
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         term.paste("Редактирую")
-        term.expect(b"Modified")
+        term.expect_screen("Modified")
         draft, = drafts(args)
         altered = draft.parent / "proposed.md"
         altered.write_bytes(b"changed externally")
         path = note(args)
         disk = path.read_bytes() + "Третий текст".encode()
         path.write_bytes(disk)
-        term.expect(b"Conflict")
+        term.expect_screen("Conflict")
         term.send(QUIT)
-        term.expect(b"Unprotected")
+        term.expect_screen("Unprotected")
         assert term.process.poll() is None
         term.send(b"\x0e")  # Ctrl+N
-        term.expect(b"Copied")
+        term.expect_screen("Copied")
         term.send(QUIT)
         term.finish()
     assert altered.read_bytes() == b"changed externally"
     assert path.read_bytes() == disk
     assert any(p.read_bytes().endswith("Редактирую".encode()) for p in path.parent.glob("*.md"))
     with editor(args) as term:
-        term.expect(b"Unprotected")
+        term.expect_screen("Unprotected")
         term.send(QUIT)
         term.finish()
     assert altered.read_bytes() == b"changed externally"
@@ -246,7 +246,7 @@ def unavailable_private_storage(args):
     state = Path(args[-1]).parent / "state"
     state.symlink_to(args[-1], target_is_directory=True)
     with editor(args) as term:
-        term.expect(b"Unprotected")
+        term.expect_screen("Unprotected")
         term.paste("Явное сохранение")
         term.send(SAVE)
         term.expect(b"Saved")

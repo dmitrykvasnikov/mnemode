@@ -63,7 +63,7 @@ pub(crate) fn run() -> ExitCode {
                 .arg(Arg::new("id").help("Note ID or unique prefix (defaults to Inbox)")),
         )
         .subcommand(Command::new("list").about("List active note IDs, folder IDs and titles"))
-        .after_help("Open Inbox in a terminal: mnemode --library ./notes\nPipe capture: printf '%s\\n' 'A thought' | mnemode --library ./notes capture")
+        .after_help("Open Home in a terminal: mnemode --library ./notes\nPipe capture: printf '%s\\n' 'A thought' | mnemode --library ./notes capture")
         .get_matches();
 
     match execute(&matches) {
@@ -76,12 +76,21 @@ pub(crate) fn run() -> ExitCode {
 }
 
 fn execute(matches: &ArgMatches) -> Result<(), Failure> {
-    let path = matches
-        .get_one::<PathBuf>("library")
-        .ok_or_else(|| Failure {
-            code: 3,
-            detail: "select a library with --library PATH".into(),
-        })?;
+    let revision_limit = matches.get_one::<NonZeroUsize>("revision-limit").copied();
+    let command = matches.subcommand();
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let path = match matches.get_one::<PathBuf>("library") {
+        Some(path) => path,
+        None if command.is_none() && interactive => {
+            return Ok(crate::tui::run(None, revision_limit)?);
+        }
+        None => {
+            return Err(Failure {
+                code: 3,
+                detail: "select a library with --library PATH".into(),
+            });
+        }
+    };
     let open = || -> Result<Library, Error> {
         let library = Library::open(path)?;
         Ok(
@@ -92,22 +101,20 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
             },
         )
     };
-    let command = matches.subcommand();
     if command.is_none()
         || command
             .is_some_and(|(name, args)| name == "library" && args.subcommand_name() == Some("open"))
     {
-        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        if !interactive {
             return Err(Failure::usage(
                 "library open requires terminal input and output",
             ));
         }
         let library = open()?;
-        let inbox = library.inbox()?;
         if let Err(error) = index::refresh_if_present(path) {
             eprintln!("mnemode: index refresh failed: {error}");
         }
-        return Ok(crate::tui::run(library, inbox)?);
+        return Ok(crate::tui::run(Some(library), revision_limit)?);
     }
     let (command, args) = command.expect("noninteractive command");
     let mut output = io::stdout().lock();

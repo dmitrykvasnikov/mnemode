@@ -50,6 +50,8 @@ class Terminal:
         self.slave = slave
         self.original_modes = original_modes
         self.output = bytearray()
+        self.start = 0
+        self.rows, self.columns = 24, 80
 
     def send(self, data):
         os.write(self.master, data)
@@ -65,17 +67,17 @@ class Terminal:
 
     def expect(self, data, since=0):
         deadline = time.monotonic() + TIMEOUT
-        while self.output.find(data, since) == -1:
+        while self.output.find(data, max(self.start, since)) == -1:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not self.read(remaining):
                 raise AssertionError(f"Missing {data!r} in terminal output: {self.output!r}")
 
     def screen_text(self):
-        # The switching test uses a fixed 80x24 PTY and narrow Cyrillic text.
-        # Cursor moves can split a single displayed word across updates.
-        grid = [[" "] * 80 for _ in range(24)]
+        # Cursor moves can split a displayed word across updates. Replay the
+        # active frame after a resize clears the terminal.
+        grid = [[" "] * self.columns for _ in range(self.rows)]
         row = col = 0
-        parts = re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", self.output.decode("utf-8", "ignore"))
+        parts = re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", self.output.decode("utf-8", "ignore").rsplit("\x1b[2J", 1)[-1])
         for part in parts:
             if part.startswith("\x1b["):
                 cursor = re.fullmatch(r"\x1b\[(\d+);(\d+)H", part)
@@ -83,7 +85,7 @@ class Terminal:
                     row, col = (int(value) - 1 for value in cursor.groups())
             else:
                 for ch in part:
-                    if ch.isprintable() and 0 <= row < 24 and col < 80:
+                    if ch.isprintable() and 0 <= row < self.rows and 0 <= col < self.columns:
                         grid[row][col] = ch
                         col += 1
         return "\n".join("".join(line) for line in grid)
@@ -97,6 +99,7 @@ class Terminal:
 
     def resize(self, rows, columns):
         since = len(self.output)
+        self.rows, self.columns = rows, columns
         termios.tcsetwinsize(self.slave, (rows, columns))
         self.expect(f"\x1b[{rows};1H".encode(), since)
 
@@ -113,7 +116,7 @@ class Terminal:
 
 
 @contextmanager
-def editor(args, *command):
+def editor(args, *command, home=False, without_library=False):
     def claim_terminal():
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -123,12 +126,18 @@ def editor(args, *command):
         termios.tcsetwinsize(slave, (24, 80))
         modes = termios.tcgetattr(slave)
         with subprocess.Popen(
-            [*args, *command], stdin=slave, stdout=slave, stderr=slave,
+            [*(args[:1] if without_library else args), *command], stdin=slave, stdout=slave, stderr=slave,
             preexec_fn=claim_terminal,
             env={"TERM": "xterm-256color", "LANG": "C.UTF-8", **local_paths(args)},
         ) as process:
             try:
-                yield Terminal(process, master, slave, modes)
+                term = Terminal(process, master, slave, modes)
+                if not command and not home:
+                    term.expect_screen("Home")
+                    term.start = len(term.output)
+                    term.send(b"\r")  # Inbox is the first Home entry.
+                    term.expect_screen("Inbox [")
+                yield term
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -148,12 +157,12 @@ def capture_edit_reopen(args):
     assert cli(args, "index", "list", "--phrase", "текст").startswith(note_id.encode())
 
     with editor(args) as term:
-        term.expect(f"Inbox [{note_id}]".encode())
+        term.expect_screen(f"Inbox [{note_id}]")
         term.expect("вторая".encode())
         term.expect("e\u0301".encode())
         term.expect("中".encode())
         term.expect(b"\x1b[24;1H")
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         assert termios.tcgetattr(term.slave) != term.original_modes
         term.send(FIND)
         term.expect(b"Find:")
@@ -164,7 +173,7 @@ def capture_edit_reopen(args):
         term.expect(b"Match")
         term.send(b"\x1b[C" + b"\x1b[3~" * len("текст"))
         term.send("слово".encode())
-        term.expect(b"Modified")
+        term.expect_screen("Modified")
         assert cli(args, "show", note_id) == before
         term.send(SAVE)
         term.expect(b"Saved")
@@ -176,7 +185,7 @@ def capture_edit_reopen(args):
     assert cli(args, "list").split(b"\t", 1)[0].decode() == note_id
     assert b"index\tstale\n" in cli(args, "index", "status")
     with editor(args) as term:
-        term.expect(f"Inbox [{note_id}]".encode())
+        term.expect_screen(f"Inbox [{note_id}]")
         term.expect("[слово]".encode())
         term.send(QUIT)
         term.finish()
@@ -185,16 +194,16 @@ def capture_edit_reopen(args):
 
 def reject_stale_save(args):
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         term.paste("Мой черновик")
-        term.expect(b"Modified")
+        term.expect_screen("Modified")
         cli(args, "capture", "Другое изменение")
         disk = cli(args, "show")
         term.send(SAVE)
-        term.expect(b"Conflict")
+        term.expect_screen("Conflict")
         assert cli(args, "show") == disk
         term.send(b"\x04")  # Ctrl+D
-        term.expect(b"Unsaved")
+        term.expect_screen("Unsaved")
         term.send(b"d")
         term.finish()
     assert cli(args, "show") == disk
@@ -205,7 +214,7 @@ def check_crlf(args):
     cli(args, "capture", input_bytes="Первая\r\nвторая\r\nпоследняя".encode())
     before = cli(args, "show")
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         term.send(FIND)
         term.expect(b"Find:")
         term.paste("Первая")
@@ -235,7 +244,7 @@ def refresh_link_labels(args):
     cli(args, "note", "rename", target, "Новый заголовок")
     before = cli(args, "show")
     with editor(args) as term:
-        term.expect(b"Quit")
+        term.expect_screen("Quit")
         term.send(FIND)
         term.expect(b"Find:")
         term.paste("подпись")
@@ -282,6 +291,7 @@ def switch_libraries(args):
         term.expect_screen("Modified")
         open_path(term, other[-1])
         term.expect_screen("Switched library")
+        term.send(b"\r")
         term.expect_screen("Второй текст")
         term.send(b"\x1bOR")  # F3
         term.expect_screen("enter a find query")
@@ -293,6 +303,8 @@ def switch_libraries(args):
 
         open_path(term, args[-1])
         term.expect_screen("Switched library")
+        term.send(b"\r")
+        term.expect_screen("Первый текст")
         term.paste("Мой черновик")
         term.expect_screen("Modified")
         cli(args, "capture", "Конкурирующий текст")
@@ -308,6 +320,8 @@ def switch_libraries(args):
         term.expect_screen("Switched library")
         assert "Conflict" not in term.screen_text()
         open_path(term, args[-1])
+        term.expect_screen("Switched library")
+        term.send(b"\r")
         term.expect_screen("Conflict")
         term.expect_screen("черновик")
         term.send(QUIT)
@@ -386,7 +400,7 @@ def main(binary):
         related_choices([*base, str(Path(root) / "related")])
         trash_choices([*base, str(Path(root) / "trash")])
         switch_libraries([*base, str(Path(root) / "Первая")])
-        with editor([*base, str(Path(root) / "missing")]) as term:
+        with editor([*base, str(Path(root) / "missing")], home=True) as term:
             term.finish(code=3, entered=False)
             assert b"mnemode:" in term.output and b"missing" in term.output
     print("W1 passed. Verified 80x24, resize, exact CLI bytes, CRLF, terminal restoration and index reconciliation on reopen.")

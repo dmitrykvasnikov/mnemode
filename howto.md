@@ -22,10 +22,12 @@ Choose a directory that does not yet exist. This example uses `~/mnemode-notes`.
 ./target/07/release/mnemode --library ~/mnemode-notes
 ```
 
-Type or paste text to edit the Inbox. Mnemode saves automatically after two seconds without a text change.
+Press Enter on Home to open Inbox. Type or paste text to edit. Mnemode saves automatically after two seconds without a text change.
 
 | Key | Action |
 |---|---|
+| F1 | Open the command palette |
+| F2 | Switch between open buffers |
 | Ctrl+S | Save immediately |
 | Ctrl+F | Find text, then press Enter to jump to a match |
 | F3 | Jump to the next match |

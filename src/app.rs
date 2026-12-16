@@ -4,6 +4,7 @@ mod navigation;
 mod references;
 mod relationships;
 mod revisions;
+mod scratch;
 pub use discovery::{Bookmark, SwitchMatch};
 mod trash;
 pub use metadata::{NoteCandidate, TagAction, TagPreview};
@@ -296,6 +297,17 @@ impl Library {
         folder: Option<&str>,
         body: &str,
     ) -> Result<Note, Error> {
+        self.create_note_checked(title, folder, body, None, |_| Ok(()))
+    }
+
+    fn create_note_checked(
+        &self,
+        title: &str,
+        folder: Option<&str>,
+        body: &str,
+        reserved: Option<&str>,
+        prepare: impl FnOnce(&str) -> Result<(), Error>,
+    ) -> Result<Note, Error> {
         let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
         let (root, _guard, companion, mut inventory) = self.scan(true)?;
         let folder = match folder {
@@ -304,7 +316,13 @@ impl Library {
         };
         inventory.check_title(folder, &key)?;
         inventory.reserve_retained(&root)?;
-        let id = allocate_short_id(|id| inventory.reserves(id, &companion))?;
+        let id = match reserved {
+            Some(id) if inventory.reserves(id, &companion) => {
+                return Err(Error::conflict("pending note ID is already reserved"));
+            }
+            Some(id) => id.to_owned(),
+            None => allocate_short_id(|id| inventory.reserves(id, &companion))?,
+        };
         let bytes = Document::new_source(&id, title, folder, &now()?, body);
         let notes = root.child("notes")?;
         let slug = slug(title);
@@ -333,6 +351,7 @@ impl Library {
                 before: None,
                 after: doc.clone(),
             };
+            prepare(&id)?;
             root.publish(self.id(), vec![version], false, self.revision_limit)?;
             return Ok(self.snapshot(Entry { path, doc }));
         }
