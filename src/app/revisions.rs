@@ -1,8 +1,12 @@
-use super::{Entry, Inventory, Library, Note, NoteEdit};
+use super::{Entry, Inventory, Library, Note, NoteEdit, navigation::parse_proposal, now};
 use crate::{
     Error,
     domain::{checksum, valid_library_id},
-    store::{Directory, history::Group},
+    format::companion::Companion,
+    store::{
+        Directory,
+        history::{Group, Version, note_path},
+    },
 };
 use std::collections::BTreeSet;
 
@@ -12,6 +16,7 @@ pub struct Revision {
     pub saved: String,
     pub notes: Vec<String>,
     pub autosave: bool,
+    pub companion: bool,
 }
 
 impl From<&Group> for Revision {
@@ -21,6 +26,7 @@ impl From<&Group> for Revision {
             saved: group.saved.clone(),
             notes: group.versions.iter().map(|v| v.after.id.clone()).collect(),
             autosave: group.autosave,
+            companion: group.companion.is_some(),
         }
     }
 }
@@ -36,8 +42,22 @@ pub struct RevisionEntry {
 pub struct RevisionPreview {
     pub revision: Revision,
     pub entries: Vec<RevisionEntry>,
+    pub companion: Option<RevisionCompanion>,
     /// Binds confirmation to this library, operation, sources and live bases.
     pub expected: String,
+}
+
+#[derive(Debug)]
+pub struct RevisionCompanion {
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+    pub current: Vec<u8>,
+}
+
+impl RevisionCompanion {
+    pub fn digests(&self) -> [String; 3] {
+        [&self.before, &self.after, &self.current].map(|bytes| checksum(bytes))
+    }
 }
 
 enum Action<'a> {
@@ -59,12 +79,13 @@ impl Library {
     pub fn preview_revision(&self, operation: &str) -> Result<RevisionPreview, Error> {
         let (root, _guard, companion, inventory) = self.scan(false)?;
         inventory.validate_ids(&companion)?;
-        self.preview(&root, &inventory, operation)
+        self.preview(&root, &companion, &inventory, operation)
     }
 
     fn preview(
         &self,
         root: &Directory,
+        companion: &Companion,
         inventory: &Inventory,
         operation: &str,
     ) -> Result<RevisionPreview, Error> {
@@ -87,6 +108,14 @@ impl Library {
         token.extend(inode.to_be_bytes());
         token.extend(self.scope.path.as_os_str().as_encoded_bytes());
         token.push(0);
+        let companion = group.companion.map(|change| {
+            token.extend(checksum(&companion.source).as_bytes());
+            RevisionCompanion {
+                before: change.before,
+                after: change.after,
+                current: companion.source.clone(),
+            }
+        });
         for v in group.versions {
             let current = inventory
                 .active
@@ -121,6 +150,7 @@ impl Library {
         Ok(RevisionPreview {
             revision,
             entries,
+            companion,
             expected: checksum(&token),
         })
     }
@@ -142,13 +172,23 @@ impl Library {
 
     fn apply_revision(&self, operation: &str, action: Action<'_>) -> Result<String, Error> {
         let (root, _guard, companion, inventory) = self.scan(true)?;
-        let preview = self.preview(&root, &inventory, operation)?;
+        let preview = self.preview(&root, &companion, &inventory, operation)?;
         if let Action::Restore(token) | Action::RestoreBefore(token) = action
             && token != preview.expected
         {
             return Err(Error::conflict(
                 "revision preview has changed. Preview the group again",
             ));
+        }
+        if preview.companion.is_some()
+            || preview.entries.iter().any(|entry| {
+                entry
+                    .before
+                    .as_ref()
+                    .is_some_and(|before| before.folder() != entry.after.folder())
+            })
+        {
+            return self.apply_navigation_revision(&root, companion, inventory, preview, action);
         }
         let mut edits = Vec::new();
         for entry in &preview.entries {
@@ -187,6 +227,74 @@ impl Library {
         let change = self.apply_edits(&root, &companion, inventory, &edits, false)?;
         change
             .operation
+            .ok_or_else(|| Error::conflict("the selected content is already current"))
+    }
+
+    fn apply_navigation_revision(
+        &self,
+        root: &Directory,
+        companion: Companion,
+        inventory: Inventory,
+        preview: RevisionPreview,
+        action: Action<'_>,
+    ) -> Result<String, Error> {
+        let undo = matches!(action, Action::Undo);
+        let use_after = matches!(action, Action::Restore(_));
+        let proposed = if let Some(images) = preview.companion {
+            if (undo || images.current != images.before) && images.current != images.after {
+                return Err(Error::conflict(
+                    "library.json changed since this operation. Review its current structure before editing it",
+                ));
+            }
+            if use_after {
+                images.after
+            } else {
+                images.before
+            }
+        } else {
+            companion.source.clone()
+        };
+        let timestamp = now()?;
+        let mut versions = Vec::new();
+        for entry in preview.entries {
+            let before = entry
+                .before
+                .ok_or_else(|| Error::conflict("no original note version"))?;
+            let current = entry
+                .current
+                .ok_or_else(|| Error::conflict("a revision note is no longer active"))?;
+            let after = entry.after;
+            if current.created() != after.created()
+                || (current.folder() != before.folder() && current.folder() != after.folder())
+                || (undo && current.digest() != after.digest())
+            {
+                return Err(Error::conflict(format!(
+                    "note {} changed since this operation",
+                    current.id()
+                )));
+            }
+            let target = if use_after { after } else { before };
+            if current.folder() == target.folder()
+                && current.title() == target.title()
+                && current.body() == target.body()
+            {
+                continue;
+            }
+            versions.push(Version {
+                path: note_path(&current.path)?,
+                after: current.doc.edit_in_folder(
+                    &root.path.join(&current.path),
+                    target.title(),
+                    target.body(),
+                    target.folder(),
+                    &timestamp,
+                )?,
+                before: Some(current.doc),
+            });
+        }
+        let next = parse_proposal(root, &proposed)?;
+        inventory.validate_navigation(&next, &versions)?;
+        self.publish_navigation(root, companion, proposed, versions)?
             .ok_or_else(|| Error::conflict("the selected content is already current"))
     }
 

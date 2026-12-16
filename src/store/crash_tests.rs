@@ -1,6 +1,6 @@
 //! Exercise the real writer in a separate test process. Only this test build
 //! has barriers. No environment variable can stop a shipped application.
-use crate::{Error, Library, NoteEdit, domain::random_hex_id};
+use crate::{BranchEdit, Error, Library, NoteEdit, domain::random_hex_id};
 use std::{
     fs,
     os::unix::process::ExitStatusExt,
@@ -59,8 +59,68 @@ fn writer() {
         "idle" => {
             library.autosave(&library.inbox().unwrap(), "Два").unwrap();
         }
+        "refile" => {
+            let edit = BranchEdit::Delete {
+                refile_to: Some("/Inbox"),
+            };
+            let preview = library.preview_branch("/Ветка", edit, &[]).unwrap();
+            library
+                .apply_branch("/Ветка", edit, &[], &preview.expected)
+                .unwrap();
+        }
         "recover" => (),
         _ => unreachable!(),
+    }
+}
+
+#[test]
+fn interrupted_refile_recovers_notes_companion_and_revision_together() {
+    for (point, committed) in [
+        ("published:1", false),
+        ("published:2", false),
+        ("committed", true),
+    ] {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("library");
+        let library = Library::open(&root).unwrap();
+        let branch = library.create_folder("/", "Ветка").unwrap();
+        let original = library
+            .create_note("Обзор", Some(&branch), "Кириллица")
+            .unwrap();
+        library.set_overview(&branch, Some(original.id())).unwrap();
+        let old_companion = fs::read(root.join("library.json")).unwrap();
+        let original_revisions = library.revisions().unwrap().len();
+        fixture.kill("refile", point);
+        if point == "published:2" {
+            fixture.kill("recover", "selected");
+        }
+        for _ in 0..2 {
+            let recovered = Library::open(&root).unwrap();
+            let note = recovered.read_note(original.id()).unwrap();
+            assert_eq!(note.body(), original.body());
+            assert_eq!(note.relative_path(), original.relative_path());
+            let actual = fs::read(root.join("library.json")).unwrap();
+            assert_eq!(actual == old_companion, !committed);
+            assert_eq!(
+                recovered.revisions().unwrap().len(),
+                original_revisions + usize::from(committed)
+            );
+            if committed {
+                assert!(matches!(
+                    recovered.tree(Some("/Ветка")),
+                    Err(Error::Missing { .. })
+                ));
+                assert_eq!(note.folder(), recovered.inbox().unwrap().folder());
+            } else {
+                assert_eq!(note.source(), original.source());
+                assert_eq!(
+                    recovered.tree(Some("/Ветка")).unwrap()[0]
+                        .overview
+                        .as_deref(),
+                    Some(note.id())
+                );
+            }
+        }
     }
 }
 

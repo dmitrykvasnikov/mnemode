@@ -6,7 +6,7 @@ The first offline workflow is verified. The CLI can create a format-v1 library, 
 
 ## Continue the project
 
-The shared Markdown reader exposes [structure and exact source ranges](docs/BUILD.md#read-markdown-structure-and-edit-by-source-range). Use [`doctor` and `index`](docs/BUILD.md#inspect-and-rebuild-the-index) to inspect source health, discover notes and rebuild the disposable search database. Open this directory as the project root and use the [Task 10 restart prompt](sessions/10.md#pasteable-restart-prompt). [Task 11](tasks/11.md) follows after Task 10 is committed and merged into local `master`. Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
+The shared Markdown reader exposes [structure and exact source ranges](docs/BUILD.md#read-markdown-structure-and-edit-by-source-range). Use [`doctor` and `index`](docs/BUILD.md#inspect-and-rebuild-the-index) to inspect source health, discover notes and rebuild the disposable search database. Press Ctrl+L to switch libraries and use [`tree`, `folder` and `note`](docs/BUILD.md#navigate-and-edit-virtual-folders) for virtual navigation. [Task 12](tasks/12.md) follows after Task 11 is committed and merged into local `master`. Open this directory as the project root and use the [Task 11 restart prompt](sessions/11.md#pasteable-restart-prompt). Keep the same working tree across sessions. See [model guidance](docs/MODELS.md) and [the ledger](STATUS.md).
 
 ## Where to look
 

@@ -8,6 +8,8 @@ A new prepared plan lists the note files in edit order, then `history/<operation
 
 Recovery validates both the structure and bytes of the group against the plan, including every note ID and image, before touching any live file. The marker selects the same side for the notes and revision. Rollback moves a published group back into the journal. Ordinary readers take the library lock and recover first. A writer that saved history separately after commit could lose the entire undo record in a crash.
 
+Task 11 adds an optional `library.json` replacement after the note entries and before the history entries. A companion-only group has an empty `notes` array. The companion and notes share the same prepared plan and commit marker. Both companion images must parse as format v1 with the same library ID. Note images may differ in home while retaining the same note ID and creation time. Ordinary opens reread the selected companion after recovering pending work.
+
 ## Coalescing and expiry
 
 The manifest records the operation, library ID, format, saved UTC time, ordered note IDs and content changes. It never contains history writes. Two optional fields refine the v1 record.
@@ -17,7 +19,7 @@ The manifest records the operation, library ID, format, saved UTC time, ordered 
 
 Every save commits independently. The journal's before image is always the last disk version. A coalesced revision instead carries the first before image and the newest after image, so undo reverses the burst. The predecessor stays intact until journal retirement. Readers can suppress a superseded group even if cleanup stopped after retirement. The predecessor ID remains in the manifest after expiry and is unnecessary for ordinary restore.
 
-Expiry keeps a whole group while any member needs it among its latest distinct raw source digests. Both sides of retained revisions pin managed bytes. A moved group is revalidated under its `.expired` name before removal. Cleanup is best effort after commit. A later write retries retention according to its own limit. Backwards time or tied save times can defer expiry. Retained sibling inodes are outside the revision limit because independent processes may still hold them open.
+Expiry keeps a whole group while a note needs it among its latest distinct raw source digests or the companion needs it among its latest saves. The companion uses the same configured count as each note. Both sides of retained note revisions pin managed bytes. A moved group is revalidated under its `.expired` name before removal. Cleanup is best effort after commit. A later write retries retention according to its own limit. Backwards time or tied save times can defer expiry. Retained sibling inodes are outside the revision limit because independent processes may still hold them open.
 
 ## Current editing boundary
 

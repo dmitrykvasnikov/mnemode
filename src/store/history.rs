@@ -4,7 +4,10 @@ use super::Directory;
 use crate::{
     Error,
     domain::{checksum, valid_digest, valid_library_id},
-    format::{companion::CheckedJson, note::Document},
+    format::{
+        companion::{CheckedJson, Companion},
+        note::Document,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -113,11 +116,9 @@ impl Version {
                 let after = read(&change.after)?;
                 let before = change.before.as_deref().map(read).transpose()?;
                 if !ids.insert(after.id.clone())
-                    || before.as_ref().is_some_and(|doc| {
-                        doc.id != after.id
-                            || doc.created != after.created
-                            || doc.folder != after.folder
-                    })
+                    || before
+                        .as_ref()
+                        .is_some_and(|doc| doc.id != after.id || doc.created != after.created)
                 {
                     return Err(invalid());
                 }
@@ -129,6 +130,46 @@ impl Version {
             })
             .collect()
     }
+}
+
+pub(crate) struct CompanionVersion {
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+impl CompanionVersion {
+    pub(super) fn change(&self) -> Change {
+        Change {
+            path: "library.json".into(),
+            before: Some(checksum(&self.before)),
+            after: checksum(&self.after),
+        }
+    }
+
+    pub(super) fn read(change: &Change, objects: &Directory, library: &str) -> Result<Self, Error> {
+        let read = |key: &str| {
+            let bytes = objects.read(key.as_ref())?;
+            if checksum(&bytes) != key
+                || Companion::parse(Path::new("library.json"), bytes.clone())?.id != library
+            {
+                return Err(invalid());
+            }
+            Ok(bytes)
+        };
+        Ok(Self {
+            before: read(change.before.as_deref().ok_or_else(invalid)?)?,
+            after: read(&change.after)?,
+        })
+    }
+}
+
+pub(super) fn content_paths(changes: &[Change]) -> (usize, usize) {
+    let notes = changes
+        .iter()
+        .take_while(|c| c.path.starts_with("notes/"))
+        .count();
+    let total = notes + usize::from(changes.get(notes).is_some_and(|c| c.path == "library.json"));
+    (notes, total)
 }
 
 pub(super) fn images(versions: &[Version]) -> BTreeMap<String, &[u8]> {
@@ -145,6 +186,7 @@ pub(crate) struct Group {
     pub operation: String,
     pub saved: String,
     pub versions: Vec<Version>,
+    pub companion: Option<CompanionVersion>,
     pub autosave: bool,
     instant: i128,
     coalesces: Option<String>,
@@ -163,6 +205,7 @@ impl Group {
         operation: String,
         saved: String,
         versions: Vec<Version>,
+        companion: Option<CompanionVersion>,
         autosave: bool,
     ) -> Result<Self, Error> {
         let instant = timestamp(&saved)?;
@@ -170,6 +213,7 @@ impl Group {
             operation,
             saved,
             versions,
+            companion,
             autosave,
             instant,
             coalesces: None,
@@ -202,7 +246,7 @@ impl Group {
         let mut value = json!({
             "format": 1, "library_id": library, "operation": self.operation, "saved": self.saved,
             "notes": self.versions.iter().map(|v| &v.after.id).collect::<Vec<_>>(),
-            "changes": self.versions.iter().map(|v| v.change().json()).collect::<Vec<_>>(),
+            "changes": self.changes().iter().map(Change::json).collect::<Vec<_>>(),
         });
         if self.autosave {
             value["autosave"] = true.into();
@@ -213,10 +257,28 @@ impl Group {
         value.to_string().into_bytes()
     }
 
+    pub(super) fn changes(&self) -> Vec<Change> {
+        self.versions
+            .iter()
+            .map(Version::change)
+            .chain(self.companion.iter().map(CompanionVersion::change))
+            .collect()
+    }
+
+    pub(super) fn images(&self) -> BTreeMap<String, &[u8]> {
+        let mut data = images(&self.versions);
+        if let Some(companion) = &self.companion {
+            for bytes in [&companion.before, &companion.after] {
+                data.insert(checksum(bytes), bytes);
+            }
+        }
+        data
+    }
+
     pub(super) fn stage(&self, journal: &Directory, manifest: &[u8]) -> Result<(), Error> {
         let dir = journal.mkdir("revision")?;
         let objects = dir.mkdir("objects")?;
-        for (key, bytes) in images(&self.versions) {
+        for (key, bytes) in self.images() {
             objects.write_new(key.as_ref(), bytes, None)?;
         }
         objects.sync()?;
@@ -229,10 +291,24 @@ impl Group {
         let CheckedJson(value) = serde_json::from_slice(&raw).map_err(|_| invalid())?;
         let changes = Change::parse(&value, library, operation)?;
         let objects = dir.child("objects")?;
-        let versions = Version::read(&changes, &objects)?;
+        let (notes, total) = content_paths(&changes);
+        if total != changes.len() {
+            return Err(invalid());
+        }
+        let versions = Version::read(&changes[..notes], &objects)?;
+        let companion = changes
+            .get(notes)
+            .map(|change| CompanionVersion::read(change, &objects, library))
+            .transpose()?;
         let saved = value["saved"].as_str().ok_or_else(invalid)?;
         let autosave = value.get("autosave").is_some_and(|v| v == true);
-        let mut group = Self::new(operation.into(), saved.into(), versions, autosave)?;
+        let mut group = Self::new(
+            operation.into(),
+            saved.into(),
+            versions,
+            companion,
+            autosave,
+        )?;
         if let Some(id) = value.get("coalesces") {
             let id = id
                 .as_str()
@@ -241,9 +317,15 @@ impl Group {
             group.coalesces = Some(id.into());
         }
         // Never garbage-collect unknown fields, encodings or extra files.
-        if (autosave && (group.versions.len() != 1 || group.versions[0].before.is_none()))
+        if (autosave
+            && (group.companion.is_some()
+                || group.versions.len() != 1
+                || group.versions[0]
+                    .before
+                    .as_ref()
+                    .is_none_or(|before| before.folder != group.versions[0].after.folder)))
             || dir.entries()?.len() != 2
-            || objects.entries()?.len() != images(&group.versions).len()
+            || objects.entries()?.len() != group.images().len()
             || value.to_string().as_bytes() != group.manifest(library)
         {
             return Err(invalid());
@@ -265,21 +347,17 @@ impl Group {
 
     pub(super) fn verify_content(
         &self,
-        versions: &[Version],
+        changes: &[Change],
         history: &Directory,
         library: &str,
     ) -> Result<(), Error> {
-        let mut actual = self
-            .versions
-            .iter()
-            .map(Version::change)
-            .collect::<Vec<_>>();
+        let mut actual = self.changes();
         if let Some(id) = &self.coalesces {
             let prior = Self::read(&history.child(id)?, library, id)?;
             self.verify_predecessor(&prior)?;
             actual[0].before = Some(prior.versions[0].change().after);
         }
-        if actual.into_iter().ne(versions.iter().map(Version::change)) {
+        if actual != changes {
             return Err(invalid());
         }
         Ok(())
@@ -294,7 +372,7 @@ impl Group {
             before: None,
             after: checksum(manifest),
         }];
-        for key in images(&self.versions).into_keys() {
+        for key in self.images().into_keys() {
             changes.push(Change {
                 path: format!("{root}/objects/{key}"),
                 before: None,
@@ -314,7 +392,7 @@ impl Group {
             return Err(invalid());
         }
         let objects = dir.child("objects")?;
-        for key in images(&self.versions).into_keys() {
+        for key in self.images().into_keys() {
             objects.remove(&key, false)?;
         }
         dir.remove("objects", true)?;
@@ -376,9 +454,14 @@ impl Directory {
         let mut counts: HashMap<&str, HashSet<String>> = HashMap::new();
         let superseded: HashSet<_> = groups.iter().filter_map(|g| g.coalesces.as_ref()).collect();
         let mut expired = Vec::new();
+        let mut companion_count = 0;
         for group in &groups {
             let mut keep = false;
             if !superseded.contains(&group.operation) {
+                if group.companion.is_some() && companion_count < limit {
+                    companion_count += 1;
+                    keep = true;
+                }
                 for v in &group.versions {
                     let seen = counts.entry(&v.after.id).or_default();
                     if seen.len() < limit && seen.insert(checksum(v.after.source.as_bytes())) {

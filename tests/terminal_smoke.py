@@ -6,6 +6,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ END_PASTE_MODE = b"\x1b[?2004l"
 SAVE = b"\x13"
 QUIT = b"\x11"
 FIND = b"\x06"
+OPEN_LIBRARY = b"\x0c"
 
 
 def local_paths(args):
@@ -66,6 +68,31 @@ class Terminal:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not self.read(remaining):
                 raise AssertionError(f"Missing {data!r} in terminal output: {self.output!r}")
+
+    def screen_text(self):
+        # The switching test uses a fixed 80x24 PTY and narrow Cyrillic text.
+        # Cursor moves can split a single displayed word across updates.
+        grid = [[" "] * 80 for _ in range(24)]
+        row = col = 0
+        parts = re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", self.output.decode("utf-8", "ignore"))
+        for part in parts:
+            if part.startswith("\x1b["):
+                cursor = re.fullmatch(r"\x1b\[(\d+);(\d+)H", part)
+                if cursor:
+                    row, col = (int(value) - 1 for value in cursor.groups())
+            else:
+                for ch in part:
+                    if ch.isprintable() and 0 <= row < 24 and col < 80:
+                        grid[row][col] = ch
+                        col += 1
+        return "\n".join("".join(line) for line in grid)
+
+    def expect_screen(self, text):
+        deadline = time.monotonic() + TIMEOUT
+        while text not in (screen := self.screen_text()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not self.read(remaining):
+                raise AssertionError(f"Missing {text!r} on screen:\n{screen}")
 
     def resize(self, rows, columns):
         since = len(self.output)
@@ -200,6 +227,68 @@ def check_crlf(args):
     assert actual == expected, actual
 
 
+def switch_libraries(args):
+    root = Path(args[-1]).parent
+    other = [*args[:-1], str(root / "Вторая")]
+    cli(args, "library", "create")
+    shutil.copytree(args[-1], other[-1], ignore=shutil.ignore_patterns(".mnemode"))
+    assert cli(args, "capture", "Первый текст") == cli(other, "capture", "Второй текст")
+    assert cli(args, "index", "list", "--phrase", "Первый")
+    assert cli(other, "index", "list", "--phrase", "Второй")
+
+    def open_path(term, path):
+        term.send(OPEN_LIBRARY)
+        term.expect_screen("Open library:")
+        term.paste(path)
+        term.send(b"\r")
+
+    with editor(args) as term:
+        term.expect_screen("Первый текст")
+        term.send(FIND)
+        term.expect_screen("Find:")
+        term.paste("Первый")
+        term.send(b"\r")
+        term.expect_screen("Match")
+        open_path(term, str(root / "missing"))
+        term.expect_screen("Open failed.")
+        term.paste(" правка")
+        term.expect_screen("Modified")
+        open_path(term, other[-1])
+        term.expect_screen("Switched library")
+        term.expect_screen("Второй текст")
+        term.send(b"\x1bOR")  # F3
+        term.expect_screen("enter a find query")
+        assert "Modified" not in term.screen_text()
+        assert "правка".encode() in cli(args, "show")
+        assert "правка".encode() not in cli(other, "show")
+        assert cli(args, "index", "list", "--phrase", "Второй") == b""
+        assert cli(other, "index", "list", "--phrase", "Первый") == b""
+
+        open_path(term, args[-1])
+        term.expect_screen("Switched library")
+        term.paste("Мой черновик")
+        term.expect_screen("Modified")
+        cli(args, "capture", "Конкурирующий текст")
+        term.expect_screen("Conflict")
+        disk = cli(args, "show")
+        open_path(term, other[-1])
+        term.expect_screen("Switch paused.")
+        term.send(b"\x1b")
+        term.expect_screen("Conflict")
+        open_path(term, other[-1])
+        term.expect_screen("Switch paused.")
+        term.send(b"k")
+        term.expect_screen("Switched library")
+        assert "Conflict" not in term.screen_text()
+        open_path(term, args[-1])
+        term.expect_screen("Conflict")
+        term.expect_screen("черновик")
+        term.send(QUIT)
+        term.finish()
+    assert cli(args, "show") == disk
+    assert "черновик".encode() not in cli(other, "show")
+
+
 def main(binary):
     with tempfile.TemporaryDirectory(prefix="mnemode-06-smoke-") as root:
         base = [str(Path(binary).resolve()), "--library"]
@@ -207,10 +296,12 @@ def main(binary):
         capture_edit_reopen(args)
         reject_stale_save(args)
         check_crlf([*base, str(Path(root) / "crlf")])
+        switch_libraries([*base, str(Path(root) / "Первая")])
         with editor([*base, str(Path(root) / "missing")]) as term:
             term.finish(code=3, entered=False)
             assert b"mnemode:" in term.output and b"missing" in term.output
     print("W1 passed. Verified 80x24, resize, exact CLI bytes, CRLF, terminal restoration and index reconciliation on reopen.")
+    print("Library switching passed with copied IDs, isolated find and index results, dirty saves and a retained conflict draft.")
 
 
 if __name__ == "__main__":

@@ -29,13 +29,17 @@ pub(crate) fn run() -> ExitCode {
             .value_name("N").value_parser(value_parser!(NonZeroUsize))
             .help("Retain N distinct saves per note after writes (default 20, minimum 1)"))
         .subcommand(history_command())
+        .subcommand(navigation::folder_command())
+        .subcommand(navigation::note_command())
+        .subcommand(navigation::tree_command())
         .subcommand(index_command())
         .subcommand(Command::new("doctor").about("Check library health and index freshness without writing"))
         .subcommand(
             Command::new("library")
                 .about("Manage libraries")
                 .subcommand_required(true)
-                .subcommand(Command::new("create").about("Create a library at a fresh path")),
+                .subcommand(Command::new("create").about("Create a library at a fresh path"))
+                .subcommand(Command::new("open").about("Open the selected library in the terminal editor")),
         )
         .subcommand(
             Command::new("capture")
@@ -77,20 +81,33 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
             },
         )
     };
-    let Some((command, args)) = matches.subcommand() else {
+    let command = matches.subcommand();
+    if command.is_none()
+        || command
+            .is_some_and(|(name, args)| name == "library" && args.subcommand_name() == Some("open"))
+    {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Err(Failure::usage(
+                "library open requires terminal input and output",
+            ));
+        }
         let library = open()?;
         let inbox = library.inbox()?;
         if let Err(error) = index::refresh_if_present(path) {
             eprintln!("mnemode: index refresh failed: {error}");
         }
         return Ok(crate::tui::run(library, inbox)?);
-    };
+    }
+    let (command, args) = command.expect("noninteractive command");
     let mut output = io::stdout().lock();
     match command {
         "library" => {
             Library::create(path)?;
         }
         "history" => history(&open()?, args, &mut output)?,
+        "folder" => navigation::run_folder(&open()?, args, &mut output)?,
+        "note" => navigation::run_note(&open()?, args, &mut output)?,
+        "tree" => navigation::run_tree(&open()?, args, &mut output)?,
         "doctor" => index_report(&index::doctor(path)?, &mut output)?,
         "index" => run_index(path, args, &mut output)?,
         "capture" => {
@@ -234,7 +251,7 @@ fn history_command() -> Command {
             .help("Select the version before the edit")
     };
     Command::new("history")
-        .about("Inspect and reverse saved note edits")
+        .about("Inspect and reverse saved edits")
         .subcommand_required(true)
         .subcommand(Command::new("list").about("List retained groups, newest first"))
         .subcommand(
@@ -245,9 +262,13 @@ fn history_command() -> Command {
         .subcommand(
             Command::new("show")
                 .arg(operation())
-                .arg(Arg::new("id").required(true).help("Full note ID"))
+                .arg(
+                    Arg::new("id")
+                        .required(true)
+                        .help("Full note ID or library.json"),
+                )
                 .arg(before())
-                .about("Write one saved Markdown source including its header"),
+                .about("Write one saved Markdown source or library companion"),
         )
         .subcommand(
             Command::new("restore")
@@ -260,7 +281,7 @@ fn history_command() -> Command {
                         .value_name("TOKEN")
                         .help("First line of history preview for this group"),
                 )
-                .about("Restore the group's saved titles and bodies as a new change"),
+                .about("Restore the group's saved content or navigation as a new change"),
         )
         .subcommand(
             Command::new("undo")
@@ -273,7 +294,13 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
     let (command, args) = args.subcommand().expect("required history command");
     if command == "list" {
         for revision in library.revisions()? {
-            let kind = if revision.autosave { "idle" } else { "save" };
+            let kind = if revision.companion {
+                "companion"
+            } else if revision.autosave {
+                "idle"
+            } else {
+                "save"
+            };
             writeln!(
                 output,
                 "{}\t{}\t{kind}\t{}",
@@ -288,8 +315,20 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
     match command {
         "show" => {
             let id = args.get_one::<String>("id").unwrap();
-            let entry = library
-                .preview_revision(op)?
+            let preview = library.preview_revision(op)?;
+            if id == "library.json" {
+                let change = preview.companion.ok_or_else(|| Failure {
+                    code: 3,
+                    detail: "library.json is absent from the revision".into(),
+                })?;
+                let bytes = if args.get_flag("before") {
+                    change.before
+                } else {
+                    change.after
+                };
+                return Ok(output.write_all(&bytes)?);
+            }
+            let entry = preview
                 .entries
                 .into_iter()
                 .find(|e| e.after.id() == id)
@@ -331,6 +370,10 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
                     hash(Some(&entry.after)),
                     hash(entry.current.as_ref())
                 )?;
+            }
+            if let Some(change) = preview.companion {
+                let [before, after, current] = change.digests();
+                writeln!(output, "library.json\t{before}\t{after}\t{current}")?;
             }
         }
         "restore" => {
@@ -411,3 +454,4 @@ impl From<io::Error> for Failure {
         }
     }
 }
+mod navigation;

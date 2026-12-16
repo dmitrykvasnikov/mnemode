@@ -76,6 +76,51 @@ fn success(output: Output) -> String {
 }
 
 #[test]
+fn folder_tree_lists_a_new_empty_branch() {
+    let sandbox = Sandbox::new();
+    success(sandbox.invoke(&["--library", "primary", "library", "create"], None));
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let id = success(run(&["folder", "create", "Пустая ветка"]));
+    let tree = success(run(&["tree"]));
+    assert!(tree.contains(&format!("folder\t{}\t\"/Пустая ветка\"", id.trim())));
+    let note = success(run(&[
+        "note",
+        "new",
+        "Обзор",
+        "--folder",
+        id.trim(),
+        "--text",
+        "Кириллица",
+    ]));
+    let note = note.trim();
+    success(run(&["folder", "overview", id.trim(), note]));
+    assert!(success(run(&["tree", id.trim()])).contains(&format!("overview\t{note}")));
+    assert_eq!(
+        success(run(&[
+            "note",
+            "move",
+            note,
+            "/Inbox",
+            "--title",
+            "Новое имя"
+        ]))
+        .trim(),
+        note
+    );
+    assert_eq!(
+        success(run(&["note", "rename", note, "Запись"])).trim(),
+        note
+    );
+    assert!(success(run(&["tree", "/Inbox"])).contains(&format!("note\t{note}\t\"Запись\"")));
+    assert!(!success(run(&["tree", id.trim()])).contains(note));
+    assert_eq!(success(run(&["show", note])), "Кириллица");
+}
+
+#[test]
 fn captures_and_reopens_the_selected_inbox() {
     let sandbox = Sandbox::new();
     success(sandbox.invoke(&["--library", "primary", "library", "create"], None));
@@ -680,4 +725,64 @@ fn cancelled_cli_rebuild_preserves_the_previous_cache() {
     assert!(output.stdout.is_empty());
     assert_eq!(fs::read(database).unwrap(), cache_bytes);
     assert_eq!(library_bytes(&root), before);
+}
+
+#[test]
+fn branch_cli_previews_before_mutating_and_exposes_recovery_history() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "primary");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let before = fs::read(root.join("library.json")).unwrap();
+    let preview = success(run(&["folder", "delete", "/Programming/Haskell"]));
+    assert!(preview.contains("blocked\t"));
+    assert!(preview.contains("a7f3k9m2"));
+    assert!(preview.contains("search-review\ts1o2p3n4"));
+    let preview = success(run(&[
+        "folder",
+        "delete",
+        "/Programming/Haskell",
+        "--refile-to",
+        "/Inbox",
+        "--rewrite-search",
+        "s1o2p3n4",
+        "folder:Inbox #книга",
+    ]));
+    assert!(preview.contains("search-edit\ts1o2p3n4"));
+    assert_eq!(fs::read(root.join("library.json")).unwrap(), before);
+    let token = preview.lines().next().unwrap();
+    let op = success(run(&[
+        "folder",
+        "delete",
+        "/Programming/Haskell",
+        "--refile-to",
+        "/Inbox",
+        "--rewrite-search",
+        "s1o2p3n4",
+        "folder:Inbox #книга",
+        "--expect",
+        token,
+    ]));
+    let op = op.trim();
+    let tree = success(run(&["tree", "/Inbox"]));
+    assert!(tree.contains("note\ta7f3k9m2"));
+    assert!(!tree.contains("overview\ta7f3k9m2"));
+    let indexed = success(run(&["index", "list"]));
+    assert!(indexed.contains("a7f3k9m2\tf1n2b3x4\t\"notes/monad--a7f3k9m2.md\""));
+    rebuild(&sandbox, "primary");
+    assert_eq!(success(run(&["index", "list"])), indexed);
+    assert_eq!(success(run(&["tree", "/Inbox"])), tree);
+    assert_eq!(
+        success(run(&["history", "show", op, "library.json", "--before"])).as_bytes(),
+        before
+    );
+    let moved = success(run(&["show", "a7f3k9m2"]));
+    assert!(moved.contains("## Monad laws"));
+    assert_eq!(run(&["library", "open"]).status.code(), Some(2));
+    success(run(&["history", "undo", op]));
+    assert_eq!(fs::read(root.join("library.json")).unwrap(), before);
+    assert!(success(run(&["tree", "/Programming/Haskell"])).contains("overview\ta7f3k9m2"));
 }

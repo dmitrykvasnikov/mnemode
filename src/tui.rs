@@ -98,6 +98,8 @@ impl Drop for TerminalModes {
 enum Mode {
     Edit,
     Find(String),
+    SwitchPath(String),
+    ConfirmSwitch(Library),
     ConfirmDiscard,
 }
 
@@ -182,7 +184,9 @@ impl Editor {
 
     fn tick(&mut self) {
         let now = Instant::now();
-        if self.review.is_some() || matches!(self.mode, Mode::ConfirmDiscard) {
+        if self.review.is_some()
+            || matches!(self.mode, Mode::ConfirmDiscard | Mode::ConfirmSwitch(_))
+        {
             self.next_check = now + CHECK_INTERVAL;
             return;
         }
@@ -205,7 +209,9 @@ impl Editor {
                         show_disk: false,
                         can_resume: false,
                     });
-                    self.mode = Mode::Edit;
+                    if !matches!(self.mode, Mode::SwitchPath(_)) {
+                        self.mode = Mode::Edit;
+                    }
                     self.save_at = None;
                     self.message.clear();
                 } else {
@@ -274,6 +280,38 @@ impl Editor {
         }
     }
 
+    fn request_switch(&mut self, path: String) {
+        self.mode = Mode::Edit;
+        if path.is_empty() {
+            return;
+        }
+        let destination = self.library.open_for_switch(&path).and_then(|library| {
+            let inbox = library.inbox()?;
+            Ok((library, inbox))
+        });
+        match destination {
+            Ok((library, inbox)) => {
+                if self.library.same_local_library(&library) {
+                    self.message = "This library is already open".into();
+                } else if self.review.is_none() && self.save(false) {
+                    self.switch(library, inbox);
+                } else {
+                    self.mode = Mode::ConfirmSwitch(library);
+                }
+            }
+            Err(error) => self.message = format!("Open failed. {error}"),
+        }
+    }
+
+    fn switch(&mut self, library: Library, inbox: Note) {
+        let refresh = mnemode::index::refresh_if_present(library.path());
+        *self = Self::new(library, inbox);
+        self.message = match refresh {
+            Ok(()) => "Switched library".into(),
+            Err(error) => format!("Index refresh failed. {error}"),
+        };
+    }
+
     fn review_key(&mut self, key: KeyEvent) -> bool {
         let review = self.review.as_mut().expect("in review");
         match (key.code, key.modifiers) {
@@ -330,6 +368,11 @@ impl Editor {
     fn handle(&mut self, event: Event) -> bool {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => match &mut self.mode {
+                Mode::Edit
+                    if (key.code, key.modifiers) == (KeyCode::Char('l'), KeyModifiers::CONTROL) =>
+                {
+                    self.mode = Mode::SwitchPath(String::new());
+                }
                 Mode::Edit if self.review.is_some() => return self.review_key(key),
                 Mode::Edit => return self.edit_key(key),
                 Mode::Find(query) => match (key.code, key.modifiers) {
@@ -347,6 +390,33 @@ impl Editor {
                         query.pop();
                     }
                     (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT) => query.push(ch),
+                    _ => {}
+                },
+                Mode::SwitchPath(path) => match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => self.mode = Mode::Edit,
+                    (KeyCode::Enter, _) => {
+                        let path = std::mem::take(path);
+                        self.request_switch(path);
+                    }
+                    (KeyCode::Backspace, _) => {
+                        path.pop();
+                    }
+                    (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT) => path.push(ch),
+                    _ => {}
+                },
+                Mode::ConfirmSwitch(_) => match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => self.mode = Mode::Edit,
+                    (KeyCode::Char('k'), KeyModifiers::NONE) if self.keep_draft() => {
+                        if let Mode::ConfirmSwitch(library) =
+                            std::mem::replace(&mut self.mode, Mode::Edit)
+                        {
+                            // Recheck the destination after the confirmation wait.
+                            match library.inbox() {
+                                Ok(inbox) => self.switch(library, inbox),
+                                Err(error) => self.message = format!("Open failed. {error}"),
+                            }
+                        }
+                    }
                     _ => {}
                 },
                 Mode::ConfirmDiscard => match key.code {
@@ -368,8 +438,10 @@ impl Editor {
                     self.text.insert_str(paste);
                     self.changed();
                 }
-                Mode::Find(query) => query.extend(paste.chars().filter(|ch| !ch.is_control())),
-                Mode::ConfirmDiscard => {}
+                Mode::Find(query) | Mode::SwitchPath(query) => {
+                    query.extend(paste.chars().filter(|ch| !ch.is_control()))
+                }
+                Mode::ConfirmDiscard | Mode::ConfirmSwitch(_) => {}
             },
             // Each draw measures the terminal again, including after resize.
             _ => {}
@@ -476,7 +548,13 @@ impl Editor {
             Constraint::Length(u16::from(area.height >= 5)),
         ])
         .areas(area);
-        let title_line = Line::from(format!("{} [{}]", self.base.title(), self.base.id())).bold();
+        let title_line = Line::from(format!(
+            "{} [{}]  |  {}",
+            self.base.title(),
+            self.base.id(),
+            self.library.path().display()
+        ))
+        .bold();
         frame.render_widget(title_line, title);
         let visible = match &self.review {
             Some(review) if review.show_disk => &review.disk,
@@ -512,6 +590,18 @@ impl Editor {
                 Span::raw(query),
                 Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
             ]),
+            Mode::SwitchPath(path) => Line::from(vec![
+                Span::raw("Open library: "),
+                Span::raw(path),
+                Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
+            ]),
+            Mode::ConfirmSwitch(_) => Line::from(if let Some(warning) = &self.warning {
+                format!("Switch paused. Unprotected draft. {warning}")
+            } else if self.message.is_empty() {
+                "Switch paused. Your draft is still open".into()
+            } else {
+                format!("Switch paused. {}", self.message)
+            }),
             Mode::ConfirmDiscard => Line::from(format!(
                 "Unsaved changes. d Discard and quit   Esc Cancel  {}",
                 self.message
@@ -523,18 +613,23 @@ impl Editor {
         );
         let keys = match self.mode {
             Mode::Find(_) => "Enter Find   Esc Cancel",
+            Mode::SwitchPath(_) => "Enter Open   Esc Cancel",
+            Mode::ConfirmSwitch(_) if self.warning.is_none() => {
+                "k Keep draft and switch   Esc Cancel"
+            }
+            Mode::ConfirmSwitch(_) => "Esc Return to current library",
             Mode::ConfirmDiscard if self.warning.is_none() => "k Keep draft and quit",
             Mode::ConfirmDiscard => "No safe checkpoint. Esc to return",
             Mode::Edit if self.review.is_some() => match &self.review {
                 Some(review) if review.can_resume => {
-                    "Tab Compare   r Resume   Ctrl+N Copy   Ctrl+D Discard   Ctrl+Q Keep draft"
+                    "Tab Compare   r Resume   Ctrl+N Copy   Ctrl+L Open   Ctrl+Q Keep draft"
                 }
                 _ if self.warning.is_some() => {
-                    "Tab Compare   Ctrl+N Copy to note   Ctrl+D Discard   Ctrl+Q Quit"
+                    "Tab Compare   Ctrl+N Copy   Ctrl+D Discard   Ctrl+L Open   Ctrl+Q Quit"
                 }
-                _ => "Tab Compare   Ctrl+N Copy to note   Ctrl+D Discard   Ctrl+Q Keep draft",
+                _ => "Tab Compare   Ctrl+N Copy   Ctrl+D Discard   Ctrl+L Open   Ctrl+Q Keep draft",
             },
-            _ => "Ctrl+S Save   Ctrl+F Find   F3 Next   Ctrl+Q Quit",
+            _ => "Ctrl+S Save   Ctrl+F Find   Ctrl+L Open library   Ctrl+Q Quit",
         };
         frame.render_widget(Line::from(keys), help);
     }

@@ -5,7 +5,7 @@ use crate::{
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     fmt,
     path::Path,
 };
@@ -14,10 +14,19 @@ pub(crate) struct Companion {
     pub id: String,
     pub inbox_folder: String,
     pub inbox_note: String,
+    pub templates_folder: String,
     pub template_folders: HashSet<String>,
-    pub folders: HashSet<String>,
+    pub folders: BTreeMap<String, Folder>,
     pub retired: HashSet<String>,
     pub source: Vec<u8>,
+}
+
+pub(crate) struct Folder {
+    pub parent: Option<String>,
+    pub name: String,
+    pub key: String,
+    pub overview: Option<String>,
+    pub default_template: Option<String>,
 }
 
 impl Companion {
@@ -76,7 +85,7 @@ impl Companion {
         let inbox_folder = short(&doc, "inbox_folder")?;
         let templates_folder = short(&doc, "templates_folder")?;
         let inbox_note = short(&doc, "inbox_note")?;
-        let mut parents = HashMap::new();
+        let mut folders = BTreeMap::new();
         let mut names = HashSet::new();
         for folder in doc["folders"]
             .as_array()
@@ -92,23 +101,33 @@ impl Companion {
                 .as_str()
                 .ok_or_else(|| invalid("missing folder name"))?;
             let key = name_key(name).map_err(invalid)?;
-            if parents.insert(folder_id, parent).is_some() || !names.insert((parent, key)) {
+            if !names.insert((parent, key.clone())) || folders.contains_key(&folder_id) {
                 return Err(invalid("duplicate folder ID or sibling name"));
             }
-            for field in ["overview", "default_template"] {
-                if folder.get(field).is_some() {
-                    short(folder, field)?;
-                }
-            }
+            let optional = |field| folder.get(field).map(|_| short(folder, field)).transpose();
+            folders.insert(
+                folder_id,
+                Folder {
+                    parent: parent.map(str::to_owned),
+                    name: name.into(),
+                    key,
+                    overview: optional("overview")?,
+                    default_template: optional("default_template")?,
+                },
+            );
         }
         if inbox_folder == templates_folder
-            || parents.get(&inbox_folder) != Some(&None)
-            || parents.get(&templates_folder) != Some(&None)
+            || folders
+                .get(&inbox_folder)
+                .is_none_or(|f| f.parent.is_some())
+            || folders
+                .get(&templates_folder)
+                .is_none_or(|f| f.parent.is_some())
         {
             return Err(invalid("Inbox and Templates must be distinct root folders"));
         }
         let mut template_folders = HashSet::new();
-        for folder in parents.keys() {
+        for folder in folders.keys() {
             let mut visited = HashSet::new();
             let mut current = Some(folder.as_str());
             while let Some(ancestor) = current {
@@ -118,9 +137,11 @@ impl Companion {
                 if ancestor == templates_folder {
                     template_folders.insert(folder.clone());
                 }
-                current = *parents
+                current = folders
                     .get(ancestor)
-                    .ok_or_else(|| invalid("missing parent folder"))?;
+                    .ok_or_else(|| invalid("missing parent folder"))?
+                    .parent
+                    .as_deref();
             }
         }
         let id_set = |field: &str| {
@@ -150,8 +171,9 @@ impl Companion {
             id: id.into(),
             inbox_folder,
             inbox_note,
+            templates_folder,
             template_folders,
-            folders: parents.into_keys().collect(),
+            folders,
             retired,
             source,
         })
@@ -213,3 +235,5 @@ impl<'de> Visitor<'de> for UniqueMembers {
         Ok(Value::Null)
     }
 }
+mod edit;
+pub(crate) use edit::CompanionDraft;

@@ -10,7 +10,7 @@ pub use projection::{Link, LinkTarget, Metadata, NoteData, Section, Task};
 use crate::{
     Error,
     app::read_companion,
-    domain::{checksum, valid_short_id},
+    domain::{checksum, name_key, valid_short_id},
     format::{companion::Companion, note::Document},
     local::index_cache,
     store::{Directory, io_error},
@@ -468,7 +468,7 @@ fn summarize(companion: &Companion, records: Inventory, state: State, pending: b
             report.incomplete(note.path, format!("claims retired note ID {id}"));
             continue;
         }
-        if note.kind != NoteKind::Trash && !companion.folders.contains(&note.data.folder) {
+        if note.kind != NoteKind::Trash && !companion.folders.contains_key(&note.data.folder) {
             report.incomplete(note.path, "note belongs to a missing folder");
             continue;
         }
@@ -504,6 +504,43 @@ fn summarize(companion: &Companion, records: Inventory, state: State, pending: b
             "library.json",
             "Inbox note is absent, conflicted or outside the Inbox folder",
         );
+    }
+    let active = notes
+        .iter()
+        .filter(|note| note.kind != NoteKind::Trash)
+        .map(|note| (note.data.id.as_str(), note))
+        .collect::<BTreeMap<_, _>>();
+    for (id, folder) in &companion.folders {
+        if let Some(overview) = &folder.overview
+            && !active
+                .get(overview.as_str())
+                .is_some_and(|note| note.kind == NoteKind::Active && note.data.folder == *id)
+        {
+            report.incomplete(
+                "library.json",
+                format!("folder {id} has an invalid overview {overview}"),
+            );
+        }
+        if let Some(default) = &folder.default_template
+            && !active
+                .get(default.as_str())
+                .is_some_and(|note| note.kind == NoteKind::Template)
+        {
+            report.incomplete(
+                "library.json",
+                format!("folder {id} has an invalid default template {default}"),
+            );
+        }
+    }
+    let mut titles = BTreeMap::new();
+    for note in active.values() {
+        let key = name_key(&note.data.title).expect("projection contains a validated title");
+        if let Some(other) = titles.insert((&note.data.folder, key), &note.path) {
+            report.incomplete(
+                &note.path,
+                format!("folder-local title conflicts with {}", other.display()),
+            );
+        }
     }
     Snapshot { report, notes }
 }

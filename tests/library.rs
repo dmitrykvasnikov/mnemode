@@ -829,3 +829,299 @@ fn unknown_managed_reference_never_authorizes_collection() {
         Err(Error::Conflict { .. })
     ));
 }
+
+#[test]
+fn branch_moves_preserve_overviews_duplicate_leaf_names_and_one_home() {
+    use mnemode::{BranchEdit, NavigationImpact};
+    let fixture = Fixture::golden();
+    let extension = r#""\u0078-folder": {"example" : 9007199254740993.125, "text" : "\u0410"}"#;
+    let companion = String::from_utf8(fixture.bytes("library.json"))
+        .unwrap()
+        .replace(
+            r#""default_template": "d1t2p3l4""#,
+            &format!(r#""default_template": "d1t2p3l4", {extension}"#),
+        );
+    fs::write(fixture.0.join("library.json"), companion).unwrap();
+    let library = Library::open(&fixture.0).unwrap();
+    let other = library.create_folder("/", "Другая ветка").unwrap();
+    let destination = library.create_folder("/", "Новый родитель").unwrap();
+    let duplicate = library.create_folder(&other, "Haskell").unwrap();
+    let independent = library
+        .create_note("Monad", Some(&duplicate), "Другой текст")
+        .unwrap();
+    let nested = library
+        .create_folder("/Programming/Haskell", r"Теория/Алгебра\а")
+        .unwrap();
+    let bound = library
+        .create_note(
+            "Пример",
+            Some(r"/programming/HASKELL/теория\/алгебра\\А"),
+            "Содержимое",
+        )
+        .unwrap();
+    assert_eq!(bound.folder(), nested);
+    library
+        .create_folder(&duplicate, "  Кеи\u{306}с  ")
+        .unwrap();
+    assert!(matches!(
+        library.create_folder(&duplicate, "КЕЙС"),
+        Err(Error::Conflict { .. })
+    ));
+
+    let exact = fixture.bytes("library.json");
+    let note = fixture.bytes(MONAD);
+    let loop_move = BranchEdit::Move {
+        parent: &nested,
+        name: None,
+    };
+    assert!(matches!(
+        library.preview_branch("f2p3r4g5", loop_move, &[]),
+        Err(Error::Conflict { .. })
+    ));
+    let collision = BranchEdit::Move {
+        parent: &other,
+        name: None,
+    };
+    assert!(matches!(
+        library.preview_branch("/Programming/Haskell", collision, &[]),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(fixture.bytes("library.json"), exact);
+    assert_eq!(fixture.bytes(MONAD), note);
+
+    let edit = BranchEdit::Move {
+        parent: &destination,
+        name: None,
+    };
+    let preview = library
+        .preview_branch("/Programming/Haskell", edit, &[])
+        .unwrap();
+    assert!(preview.impacts.iter().any(|impact| matches!(impact,
+        NavigationImpact::Overview { folder, note, retained: true }
+            if folder == "f3h4s5k6" && note == "a7f3k9m2"
+    )));
+    assert_eq!(fixture.bytes("library.json"), exact);
+    library
+        .apply_branch("f3h4s5k6", edit, &[], &preview.expected)
+        .unwrap();
+    assert_eq!(fixture.bytes(MONAD), note);
+    let companion = String::from_utf8(fixture.bytes("library.json")).unwrap();
+    assert!(companion.contains(r#""x-example": {"keep": true}"#));
+    assert!(companion.contains(extension));
+
+    let tree = Library::open(&fixture.0).unwrap().tree(None).unwrap();
+    let all_notes = library.list_notes().unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for folder in &tree {
+        for note in &folder.notes {
+            assert_eq!(note.folder(), folder.id);
+            assert!(seen.insert(note.id()));
+        }
+    }
+    assert_eq!(seen, all_notes.iter().map(|note| note.id()).collect());
+    let moved = tree.iter().find(|folder| folder.id == "f3h4s5k6").unwrap();
+    assert_eq!(moved.path, "/Новый родитель/Haskell");
+    assert!(
+        tree.iter()
+            .any(|folder| folder.path == "/Другая ветка/Haskell")
+    );
+    assert_eq!(moved.notes[0].id(), moved.overview.as_deref().unwrap());
+    assert_eq!(
+        library.read_note(independent.id()).unwrap().folder(),
+        duplicate
+    );
+    assert!(
+        tree.iter()
+            .any(|folder| folder.path == "/Programming/Empty" && folder.notes.is_empty())
+    );
+}
+
+#[test]
+fn moving_an_overview_checks_title_and_undoes_the_group() {
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let old = library.read_note("a7f3k9m2").unwrap();
+    let other = library
+        .create_note("  MONAD  ", Some("/Programming/Empty"), "Отдельно")
+        .unwrap();
+    let before = fixture.bytes("library.json");
+    assert!(matches!(
+        library.move_note(&old, "/Programming/Empty", None),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(fixture.bytes("library.json"), before);
+    assert_eq!(fixture.bytes(MONAD), old.source().as_bytes());
+    assert!(matches!(
+        library.set_overview("/Programming/Empty", Some(old.id())),
+        Err(Error::Conflict { .. })
+    ));
+    let moved = library
+        .move_note(&old, "/Programming/Empty", Some("Монада"))
+        .unwrap();
+    assert_eq!(moved.id(), old.id());
+    assert_eq!(moved.created(), old.created());
+    assert_eq!(moved.relative_path(), old.relative_path());
+    assert_eq!(moved.body(), old.body());
+    assert_eq!(moved.folder(), other.folder());
+    let patched = moved
+        .source()
+        .replacen("folder: f4e5m6p7", "folder: f3h4s5k6", 1)
+        .replacen(moved.modified(), old.modified(), 1)
+        .replacen("title: \"Монада\"", "title: \"Monad\"", 1);
+    assert_eq!(patched, old.source());
+    assert_eq!(
+        library.tree(Some("/Programming/Haskell")).unwrap()[0].overview,
+        None
+    );
+    let operation = library.revisions().unwrap().remove(0).operation;
+    assert!(
+        library
+            .preview_revision(&operation)
+            .unwrap()
+            .companion
+            .is_some()
+    );
+    library.undo_revision(&operation).unwrap();
+    assert_eq!(fixture.bytes("library.json"), before);
+    let restored = library.read_note(old.id()).unwrap();
+    assert_eq!(
+        (restored.title(), restored.folder()),
+        (old.title(), old.folder())
+    );
+    assert_eq!(
+        library.tree(Some("/Programming/Haskell")).unwrap()[0]
+            .overview
+            .as_deref(),
+        Some(old.id())
+    );
+}
+
+#[test]
+fn deletion_refiles_contents_and_rechecks_previews_and_search_choices() {
+    use mnemode::{BranchEdit, NavigationImpact};
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let removal = BranchEdit::Delete { refile_to: None };
+    let empty = library
+        .preview_branch("/Programming/Empty", removal, &[])
+        .unwrap();
+    assert!(empty.blocked.is_none());
+    library
+        .apply_branch("/Programming/Empty", removal, &[], &empty.expected)
+        .unwrap();
+
+    let id = library
+        .create_folder("/Programming/Haskell", "Теория")
+        .unwrap();
+    let child = library
+        .create_note("Пример", Some(&id), "Под веткой")
+        .unwrap();
+    let before = fixture.bytes("library.json");
+    let nonempty = library
+        .preview_branch("/Programming/Haskell", removal, &[])
+        .unwrap();
+    assert!(nonempty.blocked.is_some());
+    assert!(nonempty.impacts.iter().any(|impact| matches!(impact,
+        NavigationImpact::Note { id, .. } if id == child.id()
+    )));
+    assert!(matches!(
+        library.apply_branch("/Programming/Haskell", removal, &[], &nonempty.expected),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(fixture.bytes("library.json"), before);
+
+    let refile = BranchEdit::Delete {
+        refile_to: Some("/Inbox"),
+    };
+    let search = [("s1o2p3n4", "folder:Inbox #reading")];
+    let stale = library
+        .preview_branch("/Programming/Haskell", refile, &search)
+        .unwrap();
+    library
+        .create_note("Новая", Some("/Programming/Haskell"), "Данные")
+        .unwrap();
+    assert!(matches!(
+        library.apply_branch("/Programming/Haskell", refile, &search, &stale.expected),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(fixture.bytes("library.json"), before);
+    let preview = library
+        .preview_branch("/Programming/Haskell", refile, &search)
+        .unwrap();
+    assert!(preview.impacts.iter().any(|impact| matches!(impact,
+        NavigationImpact::SavedSearch { query, replacement: Some(text), .. }
+            if query == "folder:Inbox #reading has:open-tasks" && text == search[0].1
+    )));
+    let operation = library
+        .apply_branch("/Programming/Haskell", refile, &search, &preview.expected)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        library.tree(Some("/Programming/Haskell")),
+        Err(Error::Missing { .. })
+    ));
+    let original = library.read_note("a7f3k9m2").unwrap();
+    assert_eq!(original.folder(), "f1n2b3x4");
+    assert_eq!(original.relative_path(), Path::new(MONAD));
+    assert_eq!(
+        library.tree(Some("/Inbox/Теория")).unwrap()[0].notes[0].id(),
+        child.id()
+    );
+    assert!(
+        String::from_utf8(fixture.bytes("library.json"))
+            .unwrap()
+            .contains(r#""query": "folder:Inbox #reading""#)
+    );
+    library.undo_revision(&operation).unwrap();
+    assert_eq!(fixture.bytes("library.json"), before);
+    assert_eq!(library.read_note("a7f3k9m2").unwrap().folder(), "f3h4s5k6");
+}
+
+#[test]
+fn previews_and_snapshots_cannot_cross_copied_libraries() {
+    use mnemode::BranchEdit;
+    let first = Fixture::golden();
+    let second = Fixture::golden();
+    let a = Library::open(&first.0).unwrap();
+    let b = a.open_for_switch(&second.0).unwrap();
+    assert_eq!(a.id(), b.id());
+    assert!(!a.same_local_library(&b));
+    let edit = BranchEdit::Rename("Языки");
+    let preview = a.preview_branch("/Programming", edit, &[]).unwrap();
+    assert!(matches!(
+        b.apply_branch("/Programming", edit, &[], &preview.expected),
+        Err(Error::Conflict { .. })
+    ));
+    let note = a.read_note("a7f3k9m2").unwrap();
+    assert!(matches!(
+        b.move_note(&note, "/Inbox", None),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(second.bytes("library.json"), first.bytes("library.json"));
+    assert!(matches!(
+        a.move_note(&a.inbox().unwrap(), "/Programming", None),
+        Err(Error::Conflict { .. })
+    ));
+    let crossing = BranchEdit::Move {
+        parent: "/Templates",
+        name: None,
+    };
+    assert!(matches!(
+        a.preview_branch("/Programming", crossing, &[]),
+        Err(Error::Conflict { .. })
+    ));
+    let branch = a.create_folder("/", "Черновые шаблоны").unwrap();
+    let candidate = a.create_note("Книга", Some(&branch), "Заготовка").unwrap();
+    let preview = a.preview_branch(&branch, crossing, &[]).unwrap();
+    assert!(preview.impacts.iter().any(|impact| matches!(
+        impact, mnemode::NavigationImpact::Note { id, was_template: false, is_template: true, .. }
+            if id == candidate.id()
+    )));
+    a.apply_branch(&branch, crossing, &[], &preview.expected)
+        .unwrap();
+    assert_eq!(a.read_note(candidate.id()).unwrap().folder(), branch);
+    assert_eq!(
+        a.tree(Some("/Templates/Черновые шаблоны")).unwrap()[0].id,
+        branch
+    );
+}

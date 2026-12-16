@@ -65,12 +65,16 @@ impl Sources {
                 .map_err(|error| io_error("unlock library", &lock_path, error))?;
             super::wait_lock(lock, &lock_path, true, &mut check)?;
         }
-        let companion = read_companion(&root)?;
+        let mut companion = read_companion(&root)?;
         if companion.id != initial_id {
             return Err(Error::conflict("library identity changed during open"));
         }
         if !read_only && pending {
             root.recover(&companion.id)?;
+            companion = read_companion(&root)?;
+            if companion.id != initial_id {
+                return Err(Error::conflict("library identity changed during recovery"));
+            }
             pending = false;
         }
 

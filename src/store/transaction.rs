@@ -2,7 +2,7 @@
 //! Validate every pair before recovery moves even the first inode.
 use super::{
     Directory,
-    history::{Change, Group, Version, images},
+    history::{Change, CompanionVersion, Group, Version, content_paths, images},
     io_error,
 };
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
 use rustix::fs::{self, RenameFlags};
 use serde_json::json;
 use std::{collections::BTreeMap, ffi::OsStr, io};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 struct Target<'a> {
     change: &'a Change,
@@ -29,7 +30,7 @@ struct Pair<'a> {
 }
 
 impl<'a> Target<'a> {
-    // All paths have already passed history::note_path. Walk with NOFOLLOW.
+    // Targets are library.json or validated note paths. Walk with NOFOLLOW.
     fn open(
         root: &Directory,
         change: &'a Change,
@@ -38,7 +39,11 @@ impl<'a> Target<'a> {
     ) -> Result<Self, Error> {
         let mut parts = change.path.split('/');
         let name = parts.next_back().unwrap();
-        let mut dir = root.child("notes")?;
+        let mut dir = root.child(if change.path == "library.json" {
+            "."
+        } else {
+            "notes"
+        })?;
         for component in parts.skip(1) {
             dir = dir.child(component)?;
         }
@@ -70,7 +75,7 @@ impl<'a> Target<'a> {
         ))
     }
 
-    fn stage(&self, version: &Version) -> Result<(), Error> {
+    fn stage(&self, after: &[u8]) -> Result<(), Error> {
         let permissions = if let Some(expected) = &self.change.before {
             let (current, meta) = self.dir.read_with_meta(self.name)?;
             if checksum(&current) != *expected {
@@ -83,11 +88,7 @@ impl<'a> Target<'a> {
             }
             None
         };
-        self.dir.write_new(
-            self.part.as_ref(),
-            version.after.source.as_bytes(),
-            permissions,
-        )?;
+        self.dir.write_new(self.part.as_ref(), after, permissions)?;
         self.dir.sync()
     }
 
@@ -124,18 +125,18 @@ impl<'a> Target<'a> {
         Ok(())
     }
 
-    fn publish(&self, version: &Version) -> Result<(), Error> {
+    fn publish(&self, before: Option<&[u8]>, after: &[u8]) -> Result<(), Error> {
         let pair = self.inspect()?;
         if pair.published || pair.slot != Some(self.new.as_str()) {
             return Err(self.conflict());
         }
-        if let Some(base) = &version.before {
+        if let Some(base) = before {
             self.dir.exchange(
                 self.name,
                 self.new.as_ref(),
                 self.old.as_ref(),
-                &digest(base.source.as_bytes()),
-                &digest(version.after.source.as_bytes()),
+                &digest(base),
+                &digest(after),
             )?;
         } else {
             self.dir
@@ -190,7 +191,7 @@ struct RevisionSlot<'a> {
 }
 
 impl RevisionSlot<'_> {
-    fn inspect(&self, versions: &[Version]) -> Result<(bool, Group, Vec<u8>), Error> {
+    fn inspect(&self, changes: &[Change]) -> Result<(bool, Group, Vec<u8>), Error> {
         let live = self.history.exists(self.operation.as_ref())?;
         if live == self.journal.exists("revision".as_ref())? {
             return Err(Error::conflict("missing or duplicate revision directory"));
@@ -207,7 +208,7 @@ impl RevisionSlot<'_> {
                 "revision files disagree with prepared plan",
             ));
         }
-        group.verify_content(versions, &self.history, self.library)?;
+        group.verify_content(changes, &self.history, self.library)?;
         Ok((live, group, manifest))
     }
 
@@ -244,12 +245,33 @@ impl Directory {
         autosave: bool,
         limit: usize,
     ) -> Result<String, Error> {
+        self.publish_changes(library, versions, None, autosave, limit)
+    }
+
+    pub(crate) fn publish_changes(
+        &self,
+        library: &str,
+        versions: Vec<Version>,
+        companion: Option<CompanionVersion>,
+        autosave: bool,
+        limit: usize,
+    ) -> Result<String, Error> {
         let operation = random_hex_id()?;
-        let saved = versions[0].after.modified.clone();
+        let saved = match versions.first() {
+            Some(version) => version.after.modified.clone(),
+            None => OffsetDateTime::now_utc()
+                .format(&Rfc3339)
+                .map_err(|error| {
+                    Error::invalid(None, format!("cannot encode current time: {error}"))
+                })?,
+        };
         let prior = self.history(library)?;
-        let mut changes = versions.iter().map(Version::change).collect::<Vec<_>>();
+        let mut group = Group::new(operation.clone(), saved, versions, companion, autosave)?;
+        let mut changes = group.changes();
         let count = changes.len();
-        let mut group = Group::new(operation.clone(), saved, versions, autosave)?;
+        if count == 0 {
+            return Err(Error::invalid(None, "empty transaction"));
+        }
         let state = self.child(".mnemode")?;
         let pending = state.ensure_child("transactions")?;
         let building = format!("{operation}.building");
@@ -260,7 +282,8 @@ impl Directory {
             return Err(Error::conflict("revision ID already exists"));
         }
         // Capture immediate before images before extending an autosave burst.
-        let mut data = images(&group.versions)
+        let mut data = group
+            .images()
             .into_iter()
             .map(|(key, bytes)| (key, bytes.to_owned()))
             .collect::<BTreeMap<_, _>>();
@@ -275,7 +298,7 @@ impl Directory {
         })
         .to_string();
         data.insert(checksum(&manifest), manifest.clone());
-        for (key, bytes) in images(&group.versions) {
+        for (key, bytes) in group.images() {
             data.entry(key).or_insert_with(|| bytes.to_owned());
         }
         for (key, bytes) in &data {
@@ -283,14 +306,18 @@ impl Directory {
         }
         objects.sync()?;
         group.stage(&journal, &manifest)?;
-        let versions = Version::read(&changes[..count], &objects)?;
+        let (notes, _) = content_paths(&changes);
+        Version::read(&changes[..notes], &objects)?;
+        if notes < count {
+            CompanionVersion::read(&changes[notes], &objects, library)?;
+        }
         let targets = changes[..count]
             .iter()
             .enumerate()
             .map(|(i, c)| Target::open(self, c, &operation, i))
             .collect::<Result<Vec<_>, _>>()?;
-        for (target, version) in targets.iter().zip(&versions) {
-            target.stage(version)?;
+        for target in &targets {
+            target.stage(&data[&target.change.after])?;
             #[cfg(test)]
             super::crash_tests::barrier("staging");
         }
@@ -316,21 +343,26 @@ impl Directory {
             library,
             changes: &changes[count..],
         };
-        if revision.inspect(&versions)?.0 {
+        if revision.inspect(&changes[..count])?.0 {
             return Err(Error::conflict("revision already published"));
         }
         for target in &targets {
             target.inspect()?;
         }
-        for (target, version) in targets.iter().zip(&versions) {
-            target.publish(version)?;
+        for target in &targets {
+            let before = target
+                .change
+                .before
+                .as_ref()
+                .map(|key| data[key].as_slice());
+            target.publish(before, &data[&target.change.after])?;
             #[cfg(test)]
             super::crash_tests::barrier("published");
         }
         revision.select(false, true)?;
         #[cfg(test)]
         super::crash_tests::barrier("history");
-        if !revision.inspect(&versions)?.0 {
+        if !revision.inspect(&changes[..count])?.0 {
             return Err(Error::conflict("missing published revision"));
         }
         for target in &targets {
@@ -396,15 +428,17 @@ impl Directory {
         let CheckedJson(plan) = serde_json::from_slice(&raw)
             .map_err(|_| Error::conflict("invalid transaction JSON"))?;
         let changes = Change::parse(&plan, library, operation)?;
-        let count = changes
-            .iter()
-            .take_while(|c| c.path.starts_with("notes/"))
-            .count();
+        let (notes, count) = content_paths(&changes);
         if count == 0 {
-            return Err(Error::conflict("missing note changes"));
+            return Err(Error::conflict("missing authored changes"));
         }
         let objects = journal.child("objects")?;
-        let versions = Version::read(&changes[..count], &objects)?;
+        let versions = Version::read(&changes[..notes], &objects)?;
+        let companion = if notes < count {
+            Some(CompanionVersion::read(&changes[notes], &objects, library)?)
+        } else {
+            None
+        };
         let targets = changes[..count]
             .iter()
             .enumerate()
@@ -417,6 +451,9 @@ impl Directory {
             return Err(Error::conflict("damaged commit marker"));
         }
         let mut keys = images(&versions).into_keys().collect::<Vec<_>>();
+        if let Some(companion) = &companion {
+            keys.extend([checksum(&companion.before), checksum(&companion.after)]);
+        }
         let revision = if count < changes.len() {
             let slot = RevisionSlot {
                 history: self.child("history")?,
@@ -425,8 +462,8 @@ impl Directory {
                 library,
                 changes: &changes[count..],
             };
-            let (live, group, manifest) = slot.inspect(&versions)?;
-            let mut required = images(&group.versions);
+            let (live, group, manifest) = slot.inspect(&changes[..count])?;
+            let mut required = group.images();
             required.insert(checksum(&manifest), &manifest);
             for (key, bytes) in required {
                 if objects.read(key.as_ref())? != bytes {
@@ -437,7 +474,14 @@ impl Directory {
             Some((slot, live, group))
         } else {
             // Task 07 journals have no revision directory.
-            if journal.exists("revision".as_ref())? {
+            if companion.is_some()
+                || versions.iter().any(|v| {
+                    v.before
+                        .as_ref()
+                        .is_some_and(|before| before.folder != v.after.folder)
+                })
+                || journal.exists("revision".as_ref())?
+            {
                 return Err(Error::conflict("unclaimed revision in journal"));
             }
             None
@@ -461,7 +505,7 @@ impl Directory {
             slot.select(*live, committed)?;
             #[cfg(test)]
             super::crash_tests::barrier("recovered-history");
-            if slot.inspect(&versions)?.0 != committed {
+            if slot.inspect(&changes[..count])?.0 != committed {
                 return Err(Error::conflict("revision recovery failed"));
             }
         }
@@ -524,7 +568,7 @@ impl Directory {
         if let Some(group) = aborted {
             let revision = journal.child("revision")?;
             let objects = revision.child("objects")?;
-            for key in images(&group.versions).into_keys() {
+            for key in group.images().into_keys() {
                 objects.remove(&key, false)?;
             }
             revision.remove("objects", true)?;

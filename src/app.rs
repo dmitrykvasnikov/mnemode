@@ -1,5 +1,7 @@
+mod navigation;
 mod revisions;
-pub use revisions::{Revision, RevisionEntry, RevisionPreview};
+pub use navigation::{BranchEdit, BranchPreview, FolderView, NavigationImpact};
+pub use revisions::{Revision, RevisionCompanion, RevisionEntry, RevisionPreview};
 
 use crate::{
     Error,
@@ -178,6 +180,21 @@ impl Library {
         &self.scope.id
     }
 
+    pub fn path(&self) -> &Path {
+        &self.scope.path
+    }
+
+    pub fn same_local_library(&self, other: &Self) -> bool {
+        self.scope == other.scope
+    }
+
+    /// Open a destination for an in-process switch with the same run options.
+    pub fn open_for_switch(&self, path: impl AsRef<Path>) -> Result<Self, Error> {
+        let mut destination = Self::open(path)?;
+        destination.revision_limit = self.revision_limit;
+        Ok(destination)
+    }
+
     /// Apply a per-note revision limit to future commits through this handle.
     pub fn with_revision_limit(mut self, limit: NonZeroUsize) -> Self {
         self.revision_limit = limit.get();
@@ -255,10 +272,10 @@ impl Library {
     ) -> Result<Note, Error> {
         let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
         let (root, _guard, companion, mut inventory) = self.scan(true)?;
-        let folder = folder.unwrap_or(&companion.inbox_folder);
-        if !companion.folders.contains(folder) {
-            return Err(Error::missing(format!("folder {folder:?} does not exist")));
-        }
+        let folder = match folder {
+            Some(target) => companion.resolve_folder(target)?,
+            None => &companion.inbox_folder,
+        };
         inventory.check_title(folder, &key)?;
         inventory.reserve_retained(&root)?;
         let id = allocate_short_id(|id| inventory.reserves(id, &companion))?;
@@ -429,7 +446,7 @@ impl Library {
             drop(guard);
             guard = root.lock(true)?;
         }
-        let companion = read_companion(&root)?;
+        let mut companion = read_companion(&root)?;
         if companion.id != self.scope.id {
             return Err(Error::conflict(
                 "library identity has changed since it was opened",
@@ -437,6 +454,10 @@ impl Library {
         }
         if recover {
             root.recover(&companion.id)?;
+            companion = read_companion(&root)?;
+            if companion.id != self.scope.id {
+                return Err(Error::conflict("library identity changed during recovery"));
+            }
         }
         let inventory = Inventory::load(&root, &companion, write)?;
         Ok((root, guard, companion, inventory))
@@ -473,7 +494,7 @@ impl Inventory {
         walk(&notes, Path::new("notes"), &mut |dir, name, path| {
             if path.extension() == Some("md".as_ref()) {
                 let doc = Document::parse(&dir.path.join(name), dir.read(name)?)?;
-                if !companion.folders.contains(&doc.folder) {
+                if !companion.folders.contains_key(&doc.folder) {
                     return Err(Error::invalid(
                         Some(&dir.path.join(name)),
                         "note belongs to a missing folder",

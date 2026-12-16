@@ -41,10 +41,12 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | Command | Result |
 |---|---|
 | `library create` | Initializes a fresh directory under an existing parent. |
+| `library open` | Opens the selected library's Inbox in a terminal. |
 | `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox. Prints the full Inbox ID. An omitted argument reads stdin through EOF. |
 | `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
+| [`tree`, `folder`, `note`](#navigate-and-edit-virtual-folders) | Browse the hierarchy, manage branches and move or rename notes. |
 | [`index status`, `index list`, `index rebuild`](#inspect-and-rebuild-the-index) | Check cache freshness, discover indexed notes and rebuild the disposable database. |
 | [`doctor`](#inspect-and-rebuild-the-index) | Inspect source and cache health without writing. |
 
@@ -78,19 +80,41 @@ Run this example from the repository root with the staged Cargo cache. Each comm
 )
 ```
 
+## Navigate and edit virtual folders
+
+Use `mnemode --library PATH` before the commands below. Give a folder's full ID, a unique ID prefix or an absolute virtual path such as `'/Programming/Haskell'`. Use `/` as the root when creating or moving folders. Within a name, escape literal slash and backslash as `\/` and `\\`. Folder components and folder-local titles compare by trimmed Unicode case-folded NFC. Output retains display spelling.
+
+| Command | Result |
+|---|---|
+| `tree [FOLDER]` | Walk the chosen subtree, or all folders. Indentation shows depth and the tagged rows give an ID and a quoted folder path or title. Empty folders have their own row. An overview appears first and once in its folder. |
+| `folder create NAME [--parent FOLDER]` | Create an empty folder and print its ID. The default parent is the virtual root. |
+| `folder overview FOLDER [NOTE]` | Assign a direct ordinary note by ID or unique prefix. Omit the note to clear the assignment. |
+| `folder rename FOLDER NAME` | Preview a branch rename. |
+| `folder move FOLDER PARENT [--name NAME]` | Preview moving a branch. If a sibling has the same name, choose a new name or cancel. |
+| `folder delete FOLDER [--refile-to FOLDER]` | Preview removing a folder. A populated folder requires a destination outside its branch. Its immediate child folders and direct notes go to that destination. |
+| `note new TITLE [--folder FOLDER] [--text MARKDOWN]` | Create a note, defaulting to Inbox. Without `--text`, the command reads a pipe through EOF or creates an empty note from a terminal. |
+| `note move ID FOLDER [--title TITLE]` | Move a note without changing its ID or filename. If it was the source overview, clear the assignment in the same revision. |
+| `note rename ID TITLE` | Change a note's title in its current folder. |
+
+For a branch rename, move or deletion, review the rows and repeat the same command with `--expect TOKEN` from the first line. A blocked deletion preview shows the contents and the reason it cannot proceed. Stop after the preview to cancel. A changed scope requires a fresh preview. Confirmation prints the grouped revision ID when a change is saved. The Inbox note and the Inbox and Templates roots have required roles. An edit that would strand a default template or introduce an invalid overview reports a conflict. For a note title conflict, choose `--title` for the move or rename explicitly. The merge workflow is covered by Task 26.
+
+Branch previews show saved queries that mention `folder:` for manual review. Include `--rewrite-search ID QUERY` to preview a specific replacement alongside the branch change. Repeat the flag for additional queries and pass the same choices at confirmation.
+
+Press Ctrl+L in the terminal editor and enter the directory of an existing library. Enter opens it and Esc cancels. A dirty buffer is saved in its original library before the switch. If saving is blocked, press `k` to keep a verified private draft and switch, or Esc to remain in the current library. Switch back to review a retained draft. The incoming library starts in its Inbox with a fresh editor and its own index and private drafts. A failed open leaves the current buffer available. CLI selection remains per invocation through `--library`.
+
 ## Inspect and restore revisions
 
-Run the following commands with `mnemode --library PATH`. Use the full operation and note IDs printed by `history list`. History records changed saves, captures and new notes. Each row represents one complete operation, even when it affected several notes.
+Run the following commands with `mnemode --library PATH`. Use the full operation and note IDs printed by `history list`. History records changed saves, captures, new notes and navigation edits. Each row represents one complete operation, even when it affected several files.
 
 | Command | Result |
 |---|---|
 | `history list` | Newest first, with tab-separated operation ID, UTC time, save type and comma-separated note IDs. |
 | `history preview OP` | A confirmation token on the first line, followed by each note ID and SHA-256 values for the original, saved and current sources. A dash means absent. |
-| `history show OP ID` | Exact saved Markdown including front matter. Add `--before` to see the original. No original exists for a new note. |
+| `history show OP ID` | Exact saved Markdown including front matter. Use `library.json` in place of a note ID to inspect a companion change. Add `--before` to see the original. No original exists for a new note. |
 | `history undo OP` | Reverse all edits in the group if every saved version still matches disk. Undo cannot delete a newly created note. |
-| `history restore OP --expect TOKEN` | Restore the saved titles and bodies across the group. Add `--before` to select the originals after reviewing intervening edits. |
+| `history restore OP --expect TOKEN` | Restore the group's saved content or navigation. Add `--before` to select the originals after reviewing intervening edits. |
 
-Review every member with `history show` and compare against the live sources before using the token. Restore rechecks the operation, local library, current paths and raw digests under the write lock. If the preview is stale, review a fresh one. An absent note, different creation time or home, duplicate identity or conflicting title stops the edit. Undo and restore preserve other current header fields, stamp changed notes with a fresh modification time and print the new operation ID. A request that would change nothing leaves history alone and reports a conflict. The history viewer has no Markdown execution or rendering step.
+Review every member with `history show` and compare against the live sources before using the token. Restore rechecks the operation, local library, current paths and raw digests under the write lock. If the preview is stale, review a fresh one. An absent note, different creation time, unexpected home, duplicate identity or conflicting title stops the edit. For a structural restore, the current companion must match one of the recorded versions. Undo requires the saved result. Undo and restore preserve other current header fields, stamp changed notes with a fresh modification time and print the new operation ID. A request that would change nothing leaves history alone and reports a conflict. The history viewer has no Markdown execution or rendering step.
 
 This disposable example restores the first capture after a second save, then undoes the restore.
 
@@ -165,13 +189,13 @@ Run `mnemode --library PATH list` to resume recovery. Normal opens and subsequen
 
 | Evidence on disk | What survives reopening |
 |---|---|
-| Only `.mnemode/<operation>.building/` and sibling `.part` files | The original notes and history remain active. Unclaimed staging stays available for inspection. |
+| Only `.mnemode/<operation>.building/` and sibling `.part` files | The original notes, companion and history remain active. Unclaimed staging stays available for inspection. |
 | `.mnemode/transactions/<operation>/prepared.json` without `committed` | The complete previous set, including absence for a new note. The proposed revision is withdrawn. A `marker.tmp` file alone has no authority. |
 | A matching `committed` marker | The complete new set and its one revision group. The marker contains the SHA-256 of `prepared.json` followed by a line feed. |
 | Retired or expired directories under `.mnemode/` | The selected state has already been published. An interrupted cleanup can leave `<operation>.retired` or `<operation>.expired`. Neither authorizes replay. |
 | An unknown version, unrelated digest, missing object or ambiguous slot | Recovery stops. Batch commands report the conflict on stderr and return 4. Preserve all versions. |
 
-- A prepared journal contains synchronized `objects/<sha256>` images and ordered changes. The first entries identify note paths. Each zero-based ordinal selects its sibling `.mn-<operation>-<ordinal>.part`, `.new` or `.old` slot. A replacement keeps the actual displaced file or rolled-back proposal in `.old`. Earlier saves may use a note ID in the slot name. These hidden files can receive late writes through an external handle and are outside history expiry.
+- A prepared journal contains synchronized `objects/<sha256>` images and ordered changes. Note paths come first, followed by `library.json` when changed. Each zero-based ordinal selects its sibling `.mn-<operation>-<ordinal>.part`, `.new` or `.old` slot. A replacement keeps the actual displaced file or rolled-back proposal in `.old`. Earlier saves may use a note ID in the slot name. These hidden files can receive late writes through an external handle and are outside history expiry.
 - The remaining entries describe a complete revision staged in the journal's `revision/` directory and published together at `history/<operation>/`. Its `revision.json` lists only authored changes. Its `objects/` stores both sides by SHA-256. During an autosave burst the journal preserves the immediate rollback base and the revision preserves the start of the burst. Older single-note journals without a revision remain recoverable.
 - For space or permission failures restore access or free space and reopen. For a conflict stop writers, preserve the entire directory including hidden files and private drafts, and investigate on a separate copy. Compare each live file, slot and object against the plan with `sha256sum`. Check the revision at both possible locations. Exactly one should exist for a pending operation with history.
 - Keep any third version separately. If all expected pairs can be independently verified, restore them on the copy, reopen twice and compare every member and history entry. For an older unclaimed `.new`, preserve it outside the copy's notes tree before reopening. Never guess a marker, discard a suspect slot or edit a damaged plan to force recovery. If uncertain, keep the evidence and recover the text manually into a fresh library. Uncoordinated external programs can observe intermediate files.

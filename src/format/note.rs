@@ -22,6 +22,7 @@ pub(crate) struct Document {
     pub managed: Result<Vec<String>, String>,
     body_start: usize,
     title_span: Option<Range<usize>>,
+    folder_span: Option<Range<usize>>,
     modified_span: Option<Range<usize>>,
     separator: &'static str,
 }
@@ -182,7 +183,7 @@ impl Document {
             Ok((value, span))
         };
         let (id, _) = scalar("id")?;
-        let (folder, _) = scalar("folder")?;
+        let (folder, folder_span) = scalar("folder")?;
         if !valid_short_id(&id) || !valid_short_id(&folder) {
             return Err(invalid("invalid id or folder field"));
         }
@@ -213,6 +214,7 @@ impl Document {
             title_key,
             body_start: header_end + closing,
             title_span,
+            folder_span,
             modified_span,
             separator: if closing == 3 { open } else { "" },
             source,
@@ -254,6 +256,17 @@ impl Document {
         body: &str,
         modified: &str,
     ) -> Result<Self, Error> {
+        self.edit_in_folder(path, title, body, &self.folder, modified)
+    }
+
+    pub fn edit_in_folder(
+        &self,
+        path: &Path,
+        title: &str,
+        body: &str,
+        folder: &str,
+        modified: &str,
+    ) -> Result<Self, Error> {
         let needs_span = |field: &str| {
             Error::invalid(
                 Some(path),
@@ -272,6 +285,14 @@ impl Document {
                 quoted(title),
             ));
         }
+        if folder != self.folder {
+            patches.push((
+                self.folder_span
+                    .clone()
+                    .ok_or_else(|| needs_span("folder"))?,
+                folder.into(),
+            ));
+        }
         patches.sort_by_key(|(span, _)| span.start);
         let mut edited = String::new();
         let mut copied = 0;
@@ -288,7 +309,7 @@ impl Document {
 
         let parsed = Self::parse(path, edited.into_bytes())?;
         if parsed.id != self.id
-            || parsed.folder != self.folder
+            || parsed.folder != folder
             || parsed.created != self.created
             || parsed.title != title
             || parsed.modified != modified
