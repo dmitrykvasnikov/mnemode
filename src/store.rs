@@ -1,4 +1,5 @@
 pub(crate) mod history;
+pub(crate) mod lifecycle;
 mod transaction;
 
 use crate::{Error, domain::digest};

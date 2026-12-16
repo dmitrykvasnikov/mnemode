@@ -349,6 +349,32 @@ def related_choices(args):
     assert related(source) == [] and related(target) == []
 
 
+def trash_choices(args):
+    cli(args, "library", "create")
+    note = cli(args, "note", "new", "Обзор", "--text", "Проверка").decode().strip()
+    with editor(args, "trash", "move", note) as term:
+        term.expect(b"Move this note to Trash?")
+        term.send(b"n\n")
+        term.finish(code=130, entered=False)
+    assert cli(args, "show", note) == "Проверка".encode()
+    with editor(args, "trash", "move", note) as term:
+        term.expect(b"Move this note to Trash?")
+        term.send(b"y\n")
+        term.finish(entered=False)
+    original = json.loads(cli(args, "trash", "list"))
+    assert [row["id"] for row in original] == [note]
+    with editor(args, "trash", "purge", note) as term:
+        term.expect(b"Type purge to confirm")
+        term.send(b"y\n")
+        term.finish(code=130, entered=False)
+    assert json.loads(cli(args, "trash", "list")) == original
+    with editor(args, "trash", "purge", note) as term:
+        term.expect(b"Type purge to confirm")
+        term.send(b"purge\n")
+        term.finish(entered=False)
+    assert json.loads(cli(args, "trash", "list")) == []
+
+
 def main(binary):
     with tempfile.TemporaryDirectory(prefix="mnemode-06-smoke-") as root:
         base = [str(Path(binary).resolve()), "--library"]
@@ -358,6 +384,7 @@ def main(binary):
         check_crlf([*base, str(Path(root) / "crlf")])
         refresh_link_labels([*base, str(Path(root) / "links")])
         related_choices([*base, str(Path(root) / "related")])
+        trash_choices([*base, str(Path(root) / "trash")])
         switch_libraries([*base, str(Path(root) / "Первая")])
         with editor([*base, str(Path(root) / "missing")]) as term:
             term.finish(code=3, entered=False)
@@ -366,6 +393,7 @@ def main(binary):
     print("Library switching passed with copied IDs, isolated find and index results, dirty saves and a retained conflict draft.")
     print("Link fallback refresh passed with Cyrillic labels, a fixed label and continued editing at the same cursor.")
 
+    print("Trash confirmation passed with cancellation and successful move and purge in a terminal.")
     print("Related notes passed with both terminal answers, a remembered choice, an explicit override and prompt-free one-way removal.")
 
 

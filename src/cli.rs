@@ -29,6 +29,7 @@ pub(crate) fn run() -> ExitCode {
             .value_name("N").value_parser(value_parser!(NonZeroUsize))
             .help("Retain N distinct saves per note after writes (default 20, minimum 1)"))
         .subcommand(history_command())
+        .subcommand(trash::command())
         .subcommand(navigation::folder_command())
         .subcommand(navigation::note_command())
         .subcommand(navigation::tree_command())
@@ -111,6 +112,7 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
             Library::create(path)?;
         }
         "history" => history(&open()?, args, &mut output)?,
+        "trash" => trash::run(&open()?, args, &mut output)?,
         "folder" => navigation::run_folder(&open()?, args, &mut output)?,
         "note" => navigation::run_note(&open()?, args, &mut output)?,
         "tree" => navigation::run_tree(&open()?, args, &mut output)?,
@@ -493,3 +495,4 @@ mod metadata;
 mod navigation;
 mod references;
 mod relationships;
+mod trash;

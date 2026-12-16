@@ -9,9 +9,10 @@ mod store;
 
 pub use app::{
     BranchEdit, BranchPreview, ChangeSet, FallbackChange, FallbackPreview, FolderView,
-    HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, NavigationImpact, Note,
-    NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion,
-    RevisionEntry, RevisionPreview, TagAction, TagPreview,
+    HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, ManagedUsage, NavigationImpact,
+    Note, NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion,
+    RevisionEntry, RevisionPreview, TagAction, TagPreview, TrashAction, TrashImpact, TrashNote,
+    TrashPreview, TrashRestore, TrashSource,
 };
 pub use error::Error;
 pub use format::markdown;

@@ -190,12 +190,23 @@ impl CompanionDraft {
     }
 
     pub(crate) fn append_folder(&mut self, folder: Value) -> Result<(), Error> {
-        let array = self.collection("folders")?;
+        self.append_item("folders", &folder)
+    }
+
+    pub(crate) fn retire_notes(&mut self, ids: &[&str]) -> Result<(), Error> {
+        for id in ids {
+            self.append_item("retired_notes", &Value::from(*id))?;
+        }
+        Ok(())
+    }
+
+    fn append_item(&mut self, name: &str, item: &Value) -> Result<(), Error> {
+        let array = self.collection(name)?;
         let items = item_spans(&self.0[array.clone()])?;
         let (at, comma) = items
             .last()
             .map_or((array.start + 1, ""), |last| (array.start + last.end, ","));
-        self.0.insert_str(at, &format!("{comma}\n    {folder}"));
+        self.0.insert_str(at, &format!("{comma}\n    {item}"));
         Ok(())
     }
 

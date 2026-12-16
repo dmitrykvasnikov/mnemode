@@ -1683,3 +1683,389 @@ fn external_reference_cli_reads_and_replaces_ordered_entries() {
     success(run(&["reference", "set", id, "[]"]));
     assert_eq!(success(run(&["reference", "list", id])).trim(), "[]");
 }
+
+#[test]
+fn trash_requires_confirmation_and_preserves_note_identity() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let target = success(run(&["note", "new", "Монада"]));
+    let id = target.trim();
+    let path = only_note_path(&sandbox, id);
+    let original = fs::read(&path).unwrap();
+    let preview = |action| {
+        let output = success(run(&["trash", "preview", action, id]));
+        serde_json::from_str::<serde_json::Value>(&output).unwrap()
+    };
+
+    let moving = preview("move");
+    let token = moving["expected"].as_str().unwrap();
+    assert_eq!(run(&["trash", "move", id]).status.code(), Some(2));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    success(run(&["trash", "move", id, "--expect", token]));
+    assert!(!path.exists());
+    let trash_path = sandbox.0.join(format!("primary/trash/notes/{id}.md"));
+    assert_eq!(fs::read(&trash_path).unwrap(), original);
+
+    let purging = preview("purge");
+    let token = purging["expected"].as_str().unwrap();
+    assert_eq!(
+        run(&["trash", "purge", id, "--expect", token])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(fs::read(&trash_path).unwrap(), original);
+    success(run(&["trash", "restore", id]));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(!trash_path.exists());
+}
+
+#[test]
+fn trash_preview_and_purge_keep_stable_links_and_folder_roles_consistent() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "library");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "library"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let read =
+        |args: &[&str]| -> serde_json::Value { serde_json::from_str(&success(run(args))).unwrap() };
+    let id = "a7f3k9m2";
+    let home = "/Programming/Haskell";
+    let moved = || {
+        let preview = read(&["trash", "preview", "move", "a7f"]);
+        success(run(&[
+            "trash",
+            "move",
+            "a7f",
+            "--expect",
+            preview["expected"].as_str().unwrap(),
+        ]));
+        preview
+    };
+    let original = root.join("notes/monad--a7f3k9m2.md");
+    let trashed = root.join("trash/notes/a7f3k9m2.md");
+    let study = root.join("notes/study-log--t2j7v4p6.md");
+    success(run(&["note", "rename", id, "Монада"]));
+    fs::write(
+        &original,
+        fs::read_to_string(&original)
+            .unwrap()
+            .replace("## Monad laws {#b2d8}", "## Законы монад {#b2d8}"),
+    )
+    .unwrap();
+    success(run(&["related", "add", "t2j", id, "--one-way"]));
+    success(run(&[
+        "property",
+        "set",
+        "t2j",
+        "reading_log",
+        "\"a7f3k9m2\"",
+    ]));
+    let study_bytes = fs::read(&study).unwrap();
+    let original_bytes = fs::read(&original).unwrap();
+    let plan = moved();
+    let impact = &plan["notes"][0];
+    assert_eq!(impact["note"]["title"], "Монада");
+    assert_eq!(impact["incoming_count"], 1);
+    assert_eq!(impact["incoming_sources"][0]["inline_occurrences"], 3);
+    assert_eq!(impact["incoming_sources"][0]["related"], true);
+    assert_eq!(
+        impact["incoming_sources"][0]["properties"],
+        serde_json::json!(["reading_log"])
+    );
+    assert_eq!(impact["clear_overviews"], serde_json::json!([home]));
+    assert_eq!(plan["managed_files"][0]["active_notes"], 2);
+    assert!(!impact["retained_revisions"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read(&trashed).unwrap(), original_bytes);
+    assert_eq!(read(&["link", "trashed"]).as_array().unwrap().len(), 3);
+    assert_eq!(read(&["link", "broken"]), serde_json::json!([]));
+    assert!(
+        read(&["trash", "list"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == id)
+    );
+    assert!(!success(run(&["tree", home])).contains(id));
+
+    let duplicate = success(run(&["note", "new", "мОНАДА", "--folder", home]));
+    let restore = run(&["trash", "restore", id]);
+    assert_eq!(restore.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&restore.stderr).contains("--title, --folder or cancel"));
+    assert_eq!(fs::read(&trashed).unwrap(), original_bytes);
+    success(run(&[
+        "trash",
+        "restore",
+        id,
+        "--title",
+        "Монада в контексте",
+    ]));
+    let links = read(&["link", "outgoing", "t2j"]);
+    assert_eq!(links[0]["label"], "Монада в контексте");
+    assert_eq!(links[1]["label"], "monadic computation");
+    assert_eq!(links[2]["label"], "Законы монад");
+    assert_eq!(links[2]["status"], "resolved");
+    let tree = success(run(&["tree", home]));
+    assert!(tree.contains(id) && tree.contains(duplicate.trim()) && !tree.contains("overview"));
+
+    moved();
+    let reviewed = read(&["trash", "preview", "purge", id]);
+    let token = reviewed["expected"].as_str().unwrap();
+    assert_eq!(reviewed["backup_option"], "--backup NEW_DIRECTORY");
+    assert_eq!(reviewed["managed_files"][0]["active_notes"], 1);
+    let sibling = sandbox.0.join("existing");
+    fs::create_dir(&sibling).unwrap();
+    let current = fs::read(&trashed).unwrap();
+    assert!(
+        !run(&[
+            "trash",
+            "purge",
+            id,
+            "--expect",
+            token,
+            "--confirm",
+            "--backup",
+            "existing"
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(fs::read(&trashed).unwrap(), current);
+    success(run(&[
+        "trash",
+        "purge",
+        id,
+        "--expect",
+        token,
+        "--confirm",
+        "--backup",
+        "backup",
+    ]));
+    assert_eq!(
+        fs::read(sandbox.0.join("backup/a7f3k9m2.md")).unwrap(),
+        current
+    );
+    assert!(!trashed.exists());
+    assert!(!run(&["trash", "restore", id]).status.success());
+    let replacement = success(run(&[
+        "note",
+        "new",
+        "Монада в контексте",
+        "--folder",
+        home,
+    ]));
+    assert_ne!(replacement.trim(), id);
+    let broken = read(&["link", "broken"]);
+    assert_eq!(broken.as_array().unwrap().len(), 3);
+    assert!(
+        broken
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["status"] == "broken")
+    );
+    let missing = read(&["link", "missing"]);
+    assert_eq!(missing.as_array().unwrap().len(), 1);
+    assert_eq!(missing[0]["topic"], "Category theory");
+    assert_eq!(
+        read(&["link", "backlinks", id])["sources"][0]["related"],
+        true
+    );
+    rebuild(&sandbox, "library");
+    assert_eq!(read(&["link", "broken"]), broken);
+    assert_eq!(fs::read(&study).unwrap(), study_bytes);
+
+    let companion: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("library.json")).unwrap()).unwrap();
+    assert!(
+        companion["retired_notes"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(id))
+    );
+    assert_eq!(companion["x-example"]["keep"], true);
+    let overview_before_trash = reviewed["notes"][0]["retained_revisions"][0]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        run(&["history", "undo", overview_before_trash])
+            .status
+            .code(),
+        Some(4)
+    );
+}
+
+#[test]
+fn trash_handles_missing_homes_stale_plans_and_library_isolation() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "library");
+    let other = seed_library(&sandbox, "other");
+    let invoke = |library: &str, args: &[&str]| {
+        let mut command = vec!["--library", library];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let run = |args: &[&str]| invoke("library", args);
+    let preview =
+        |args: &[&str]| serde_json::from_str::<serde_json::Value>(&success(run(args))).unwrap();
+    let template = "d1t2p3l4";
+    let template_path = root.join(format!("trash/notes/{template}.md"));
+    let first = preview(&["trash", "preview", "move", template]);
+    let token = first["expected"].as_str().unwrap();
+    assert_eq!(
+        first["notes"][0]["clear_template_defaults"],
+        serde_json::json!(["/Programming/Haskell"])
+    );
+    assert_eq!(
+        invoke("other", &["trash", "move", template, "--expect", token])
+            .status
+            .code(),
+        Some(4)
+    );
+    assert!(!other.join(format!("trash/notes/{template}.md")).exists());
+    success(run(&["trash", "move", template, "--expect", token]));
+    assert!(template_path.exists());
+    let companion: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("library.json")).unwrap()).unwrap();
+    assert!(
+        companion["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f.get("default_template").is_none())
+    );
+    assert_eq!(
+        run(&["trash", "preview", "move", "i1n2b3x4"]).status.code(),
+        Some(4)
+    );
+
+    let note = success(run(&[
+        "note",
+        "new",
+        "Переносимая",
+        "--folder",
+        "/Programming/Empty",
+        "--text",
+        "Кириллица",
+    ]));
+    let id = note.trim();
+    let plan = preview(&["trash", "preview", "move", id]);
+    success(run(&[
+        "trash",
+        "move",
+        id,
+        "--expect",
+        plan["expected"].as_str().unwrap(),
+    ]));
+    let folder_plan = success(run(&["folder", "delete", "/Programming/Empty"]));
+    success(run(&[
+        "folder",
+        "delete",
+        "/Programming/Empty",
+        "--expect",
+        folder_plan.lines().next().unwrap(),
+    ]));
+    let gone = run(&["trash", "restore", id]);
+    assert_eq!(gone.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("original folder is gone"));
+    success(run(&["trash", "restore", id, "--folder", "/Inbox"]));
+    assert_eq!(success(run(&["show", id])), "Кириллица");
+    assert!(success(run(&["tree", "/Inbox"])).contains(id));
+
+    let purge = preview(&["trash", "preview", "purge", "--all"]);
+    let old_token = purge["expected"].as_str().unwrap();
+    let plan = preview(&["trash", "preview", "move", id]);
+    success(run(&[
+        "trash",
+        "move",
+        id,
+        "--expect",
+        plan["expected"].as_str().unwrap(),
+    ]));
+    assert_eq!(
+        run(&[
+            "trash",
+            "purge",
+            "--all",
+            "--expect",
+            old_token,
+            "--confirm"
+        ])
+        .status
+        .code(),
+        Some(4)
+    );
+    assert!(template_path.exists());
+    let purge = preview(&["trash", "preview", "purge", "--all"]);
+    let selected = purge["notes"].as_array().unwrap();
+    success(run(&[
+        "trash",
+        "purge",
+        "--all",
+        "--expect",
+        purge["expected"].as_str().unwrap(),
+        "--confirm",
+    ]));
+    assert_eq!(preview(&["trash", "list"]), serde_json::json!([]));
+    let companion: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("library.json")).unwrap()).unwrap();
+    for row in selected {
+        assert!(
+            companion["retired_notes"]
+                .as_array()
+                .unwrap()
+                .contains(&row["note"]["id"])
+        );
+    }
+    assert!(
+        other
+            .join("trash/notes")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_some()
+    );
+}
+
+#[test]
+fn restoring_a_note_discloses_managed_bytes_in_trash() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "library");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "library"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let id = "a7f3k9m2";
+    let plan: serde_json::Value =
+        serde_json::from_str(&success(run(&["trash", "preview", "move", id]))).unwrap();
+    success(run(&[
+        "trash",
+        "move",
+        id,
+        "--expect",
+        plan["expected"].as_str().unwrap(),
+    ]));
+    let digest = plan["managed_files"][0]["sha256"].as_str().unwrap();
+    let live = root.join("files").join(digest);
+    let trash = root.join("trash/files").join(digest);
+    fs::create_dir_all(trash.parent().unwrap()).unwrap();
+    let bytes = fs::read(&live).unwrap();
+    fs::rename(&live, &trash).unwrap();
+    let restore = run(&["trash", "restore", id]);
+    assert!(restore.status.success(), "{restore:?}");
+    let diagnostic = String::from_utf8(restore.stderr).unwrap();
+    assert!(diagnostic.contains(&format!(
+        "recoverable individually from trash/files/{digest}"
+    )));
+    assert_eq!(fs::read(&trash).unwrap(), bytes);
+    assert!(!live.exists());
+    assert!(success(run(&["show", id])).contains("Monad laws"));
+}

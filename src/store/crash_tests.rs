@@ -1,6 +1,6 @@
 //! Exercise the real writer in a separate test process. Only this test build
 //! has barriers. No environment variable can stop a shipped application.
-use crate::{BranchEdit, Error, Library, NoteEdit, TagAction, domain::random_hex_id};
+use crate::{BranchEdit, Error, Library, NoteEdit, TagAction, TrashAction, domain::random_hex_id};
 use std::{
     fs,
     os::unix::process::ExitStatusExt,
@@ -74,6 +74,32 @@ fn writer() {
                 .unwrap();
             library
                 .apply_tag(TagAction::Merge, "Старая", "Новая", &preview.expected)
+                .unwrap();
+        }
+        "trash" => {
+            let note = library
+                .list_notes()
+                .unwrap()
+                .into_iter()
+                .find(|note| note.title() == "Обзор")
+                .unwrap();
+            let action = TrashAction::Move(note.id());
+            let preview = library.preview_trash(action).unwrap();
+            library
+                .apply_trash(action, &preview.expected, None)
+                .unwrap();
+        }
+        "restore" => {
+            let notes = library.trashed_notes().unwrap();
+            library
+                .restore_trashed(&notes[0].id, Some("/Inbox"), Some("Восстановлена"))
+                .unwrap();
+        }
+        "purge" => {
+            let action = TrashAction::Purge(None);
+            let preview = library.preview_trash(action).unwrap();
+            library
+                .apply_trash(action, &preview.expected, None)
                 .unwrap();
         }
         "recover" => (),
@@ -164,6 +190,106 @@ fn interrupted_refile_recovers_notes_companion_and_revision_together() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn interrupted_note_lifecycle_recovers_files_roles_and_retired_ids() {
+    for (action, stage, committed) in [
+        ("trash", "staged", false),
+        ("trash", "published:2", false),
+        ("trash", "committed", true),
+        ("restore", "published:2", false),
+        ("restore", "committed", true),
+        ("purge", "published:2", false),
+        ("purge", "reclaimed", true),
+    ] {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("library");
+        let library = Library::open(&root).unwrap();
+        let home = library.create_folder("/", "Ветка").unwrap();
+        let note = library
+            .create_note("Обзор", Some(&home), "Первый текст")
+            .unwrap();
+        library.set_overview(&home, Some(note.id())).unwrap();
+        let trash = root.join(format!("trash/notes/{}.md", note.id()));
+        if action != "trash" {
+            let move_note = TrashAction::Move(note.id());
+            let before = library.preview_trash(move_note).unwrap();
+            library
+                .apply_trash(move_note, &before.expected, None)
+                .unwrap();
+        }
+        fixture.kill(action, stage);
+        if stage == "published:2" {
+            fixture.kill("recover", "selected");
+        }
+        for _ in 0..2 {
+            let recovered = Library::open(&root).unwrap();
+            let active = (action == "trash" && !committed) || (action == "restore" && committed);
+            let retired = action == "purge" && committed;
+            let companion: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join("library.json")).unwrap()).unwrap();
+            assert_eq!(
+                companion["retired_notes"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!(note.id())),
+                retired
+            );
+            let branch = &recovered.tree(Some("/Ветка")).unwrap()[0];
+            assert_eq!(
+                branch.overview.as_deref(),
+                (action == "trash" && !committed).then_some(note.id())
+            );
+            if active {
+                let current = recovered.read_note(note.id()).unwrap();
+                assert_eq!(current.body(), note.body());
+                if action == "restore" {
+                    assert_eq!(current.title(), "Восстановлена");
+                    assert_eq!(current.folder(), recovered.inbox().unwrap().folder());
+                } else {
+                    assert_eq!(current.source(), note.source());
+                }
+            } else {
+                assert!(matches!(
+                    recovered.read_note(note.id()),
+                    Err(Error::Missing { .. })
+                ));
+            }
+            if active || retired {
+                assert!(!trash.exists());
+            } else {
+                assert_eq!(fs::read(&trash).unwrap(), note.source().as_bytes());
+            }
+            assert!(
+                fs::read_dir(root.join(".mnemode/transactions"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn lifecycle_recovery_stops_when_a_displaced_file_changes() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("library");
+    let library = Library::open(&root).unwrap();
+    let note = library
+        .create_note("Обзор", None, "Исходный текст")
+        .unwrap();
+    fixture.kill("trash", "published:1");
+    let journal = fixture.journal();
+    let operation = journal.file_name().unwrap().to_str().unwrap();
+    let retained = root.join(format!("notes/.mn-{operation}-0.old"));
+    fs::write(&retained, "Независимая запись").unwrap();
+    for _ in 0..2 {
+        assert!(matches!(Library::open(&root), Err(Error::Conflict { .. })));
+        assert_eq!(fs::read_to_string(&retained).unwrap(), "Независимая запись");
+        assert!(!root.join(note.relative_path()).exists());
+        assert!(journal.exists());
     }
 }
 

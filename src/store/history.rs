@@ -20,7 +20,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub(super) struct Change {
     pub path: String,
     pub before: Option<String>,
-    pub after: String,
+    pub after: Option<String>,
 }
 
 impl Change {
@@ -46,17 +46,18 @@ impl Change {
                     Some(Value::String(s)) if valid_digest(s) => Some(s.clone()),
                     _ => return Err(invalid()),
                 };
-                let after = value["after"]
-                    .as_str()
-                    .filter(|s| valid_digest(s))
-                    .ok_or_else(invalid)?;
-                if before.as_deref() == Some(after) || !paths.insert(path) {
+                let after = match value.get("after") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(s)) if valid_digest(s) => Some(s.clone()),
+                    _ => return Err(invalid()),
+                };
+                if before == after || !paths.insert(path) {
                     return Err(invalid());
                 }
                 Ok(Self {
                     path: path.into(),
                     before,
-                    after: after.into(),
+                    after,
                 })
             })
             .collect()
@@ -93,7 +94,7 @@ impl Version {
                 .before
                 .as_ref()
                 .map(|doc| checksum(doc.source.as_bytes())),
-            after: checksum(self.after.source.as_bytes()),
+            after: Some(checksum(self.after.source.as_bytes())),
         }
     }
 
@@ -113,7 +114,7 @@ impl Version {
                     }
                     Document::parse(&objects.path.join(key), bytes)
                 };
-                let after = read(&change.after)?;
+                let after = read(change.after.as_deref().ok_or_else(invalid)?)?;
                 let before = change.before.as_deref().map(read).transpose()?;
                 if !ids.insert(after.id.clone())
                     || before
@@ -142,7 +143,7 @@ impl CompanionVersion {
         Change {
             path: "library.json".into(),
             before: Some(checksum(&self.before)),
-            after: checksum(&self.after),
+            after: Some(checksum(&self.after)),
         }
     }
 
@@ -158,7 +159,7 @@ impl CompanionVersion {
         };
         Ok(Self {
             before: read(change.before.as_deref().ok_or_else(invalid)?)?,
-            after: read(&change.after)?,
+            after: read(change.after.as_deref().ok_or_else(invalid)?)?,
         })
     }
 }
@@ -355,7 +356,7 @@ impl Group {
         if let Some(id) = &self.coalesces {
             let prior = Self::read(&history.child(id)?, library, id)?;
             self.verify_predecessor(&prior)?;
-            actual[0].before = Some(prior.versions[0].change().after);
+            actual[0].before = prior.versions[0].change().after;
         }
         if actual != changes {
             return Err(invalid());
@@ -370,13 +371,13 @@ impl Group {
         let mut changes = vec![Change {
             path: format!("{root}/revision.json"),
             before: None,
-            after: checksum(manifest),
+            after: Some(checksum(manifest)),
         }];
         for key in self.images().into_keys() {
             changes.push(Change {
                 path: format!("{root}/objects/{key}"),
                 before: None,
-                after: key,
+                after: Some(key),
             });
         }
         changes

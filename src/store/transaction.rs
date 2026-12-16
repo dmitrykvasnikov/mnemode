@@ -4,6 +4,7 @@ use super::{
     Directory,
     history::{Change, CompanionVersion, Group, Version, content_paths, images},
     io_error,
+    lifecycle::Lifecycle,
 };
 use crate::{
     Error,
@@ -30,7 +31,7 @@ struct Pair<'a> {
 }
 
 impl<'a> Target<'a> {
-    // Targets are library.json or validated note paths. Walk with NOFOLLOW.
+    // Callers validate path scope before opening targets. Walk with NOFOLLOW.
     fn open(
         root: &Directory,
         change: &'a Change,
@@ -39,12 +40,8 @@ impl<'a> Target<'a> {
     ) -> Result<Self, Error> {
         let mut parts = change.path.split('/');
         let name = parts.next_back().unwrap();
-        let mut dir = root.child(if change.path == "library.json" {
-            "."
-        } else {
-            "notes"
-        })?;
-        for component in parts.skip(1) {
+        let mut dir = root.child(parts.next().unwrap_or("."))?;
+        for component in parts {
             dir = dir.child(component)?;
         }
         let stem = format!(".mn-{operation}-{ordinal}");
@@ -75,7 +72,7 @@ impl<'a> Target<'a> {
         ))
     }
 
-    fn stage(&self, after: &[u8]) -> Result<(), Error> {
+    fn stage(&self, after: Option<&[u8]>) -> Result<(), Error> {
         let permissions = if let Some(expected) = &self.change.before {
             let (current, meta) = self.dir.read_with_meta(self.name)?;
             if checksum(&current) != *expected {
@@ -88,8 +85,11 @@ impl<'a> Target<'a> {
             }
             None
         };
-        self.dir.write_new(self.part.as_ref(), after, permissions)?;
-        self.dir.sync()
+        if let Some(after) = after {
+            self.dir.write_new(self.part.as_ref(), after, permissions)?;
+            self.dir.sync()?;
+        }
+        Ok(())
     }
 
     // The displaced file may itself have a writer. Missing, additional and
@@ -106,7 +106,7 @@ impl<'a> Target<'a> {
         }
         let retained = slot.as_ref().map(|(_, image)| image.as_str());
         let before = self.change.before.as_deref();
-        let after = Some(self.change.after.as_str());
+        let after = self.change.after.as_deref();
         let pair = (live.as_deref(), retained);
         if pair != (before, after) && pair != (after, before) {
             return Err(self.conflict());
@@ -125,21 +125,26 @@ impl<'a> Target<'a> {
         Ok(())
     }
 
-    fn publish(&self, before: Option<&[u8]>, after: &[u8]) -> Result<(), Error> {
+    fn ready(&self) -> Result<(), Error> {
         let pair = self.inspect()?;
-        if pair.published || pair.slot != Some(self.new.as_str()) {
+        if pair.published || pair.slot != self.change.after.as_ref().map(|_| self.new.as_str()) {
             return Err(self.conflict());
         }
-        if let Some(base) = before {
-            self.dir.exchange(
+        Ok(())
+    }
+
+    fn publish(&self, before: Option<&[u8]>, after: Option<&[u8]>) -> Result<(), Error> {
+        self.ready()?;
+        match (before, after) {
+            (Some(base), Some(after)) => self.dir.exchange(
                 self.name,
                 self.new.as_ref(),
                 self.old.as_ref(),
                 &digest(base),
                 &digest(after),
-            )?;
-        } else {
-            self.dir
+            )?,
+            (None, Some(_)) => self
+                .dir
                 .rename_absent(self.new.as_ref(), self.name)
                 .map_err(|error| {
                     if error.is_io(io::ErrorKind::AlreadyExists) {
@@ -147,23 +152,60 @@ impl<'a> Target<'a> {
                     } else {
                         error
                     }
-                })?;
+                })?,
+            (Some(_), None) => self.dir.rename_absent(self.name, self.old.as_ref())?,
+            (None, None) => return Err(self.conflict()),
+        }
+        self.dir.sync()?;
+        self.verify(true)
+    }
+
+    // Only marked lifecycle operations can have already reclaimed a verified
+    // removal. The immutable before image remains in the journal until retire.
+    fn removal_reclaimed(&self, committed: bool) -> Result<bool, Error> {
+        if !committed || self.change.after.is_some() {
+            return Ok(false);
+        }
+        for name in [
+            self.name,
+            self.part.as_ref(),
+            self.new.as_ref(),
+            self.old.as_ref(),
+        ] {
+            if self.dir.exists(name)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn reclaim_removal(&self) -> Result<(), Error> {
+        if self.change.after.is_none() {
+            if !self.removal_reclaimed(true)? {
+                self.verify(true)?;
+                self.dir.remove(&self.old, false)?;
+            }
             self.dir.sync()?;
         }
-        self.verify(true)
+        Ok(())
     }
 
     fn select(&self, committed: bool) -> Result<(), Error> {
         let pair = self.inspect()?;
         let mut slot = pair.slot;
         if pair.published != committed {
-            match (self.change.before.is_some(), slot) {
+            let live = if pair.published {
+                &self.change.after
+            } else {
+                &self.change.before
+            };
+            match (live.is_some(), slot) {
                 (true, Some(name)) => self.dir.swap(name.as_ref(), self.name)?,
                 (false, Some(name)) => {
                     self.dir.rename_absent(name.as_ref(), self.name)?;
                     slot = None;
                 }
-                (false, None) => self.dir.rename_absent(self.name, self.old.as_ref())?,
+                (true, None) => self.dir.rename_absent(self.name, self.old.as_ref())?,
                 _ => return Err(self.conflict()),
             }
             self.dir.sync()?;
@@ -227,6 +269,11 @@ impl RevisionSlot<'_> {
     }
 }
 
+pub(super) enum Publication<'a> {
+    Revision(&'a Group),
+    Lifecycle(Lifecycle),
+}
+
 impl Directory {
     pub fn has_pending(&self) -> Result<bool, Error> {
         let Some(state) = self.optional_child(".mnemode")? else {
@@ -272,16 +319,6 @@ impl Directory {
         if count == 0 {
             return Err(Error::invalid(None, "empty transaction"));
         }
-        let state = self.child(".mnemode")?;
-        let pending = state.ensure_child("transactions")?;
-        let building = format!("{operation}.building");
-        let journal = state.mkdir(&building)?;
-        let objects = journal.mkdir("objects")?;
-        let history = self.ensure_child("history")?;
-        if history.exists(operation.as_ref())? {
-            return Err(Error::conflict("revision ID already exists"));
-        }
-        // Capture immediate before images before extending an autosave burst.
         let mut data = group
             .images()
             .into_iter()
@@ -292,32 +329,80 @@ impl Directory {
         }
         let manifest = group.manifest(library);
         changes.extend(group.history_changes(&manifest));
-        let plan = json!({
-            "format": 1, "library_id": library, "operation": operation,
-            "changes": changes.iter().map(Change::json).collect::<Vec<_>>(),
-        })
-        .to_string();
-        data.insert(checksum(&manifest), manifest.clone());
+        data.insert(checksum(&manifest), manifest);
         for (key, bytes) in group.images() {
             data.entry(key).or_insert_with(|| bytes.to_owned());
         }
-        for (key, bytes) in &data {
+        self.publish_prepared(
+            library,
+            &operation,
+            &changes,
+            &data,
+            Publication::Revision(&group),
+        )?;
+        // A cleanup error must never make a committed append look retryable.
+        let _ = self.prune(library, limit, &operation);
+        Ok(operation)
+    }
+
+    pub(super) fn publish_prepared(
+        &self,
+        library: &str,
+        operation: &str,
+        changes: &[Change],
+        data: &BTreeMap<String, Vec<u8>>,
+        publication: Publication<'_>,
+    ) -> Result<(), Error> {
+        let state = self.child(".mnemode")?;
+        let pending = state.ensure_child("transactions")?;
+        let building = format!("{operation}.building");
+        let journal = state.mkdir(&building)?;
+        let objects = journal.mkdir("objects")?;
+        let mut plan = json!({
+            "format": 1, "library_id": library, "operation": operation,
+            "changes": changes.iter().map(Change::json).collect::<Vec<_>>(),
+        });
+        for (key, bytes) in data {
             objects.write_new(key.as_ref(), bytes, None)?;
         }
         objects.sync()?;
-        group.stage(&journal, &manifest)?;
-        let (notes, _) = content_paths(&changes);
-        Version::read(&changes[..notes], &objects)?;
-        if notes < count {
-            CompanionVersion::read(&changes[notes], &objects, library)?;
-        }
+        let (count, revision) = match publication {
+            Publication::Revision(group) => {
+                let history = self.ensure_child("history")?;
+                if history.exists(operation.as_ref())? {
+                    return Err(Error::conflict("revision ID already exists"));
+                }
+                group.stage(&journal, &group.manifest(library))?;
+                let (notes, count) = content_paths(changes);
+                Version::read(&changes[..notes], &objects)?;
+                if notes < count {
+                    CompanionVersion::read(&changes[notes], &objects, library)?;
+                }
+                (
+                    count,
+                    Some(RevisionSlot {
+                        history,
+                        journal: &journal,
+                        operation,
+                        library,
+                        changes: &changes[count..],
+                    }),
+                )
+            }
+            Publication::Lifecycle(kind) => {
+                plan["lifecycle"] = json!(kind.name());
+                kind.validate(self, changes, &objects, library)?;
+                (changes.len(), None)
+            }
+        };
+        let plan = plan.to_string();
         let targets = changes[..count]
             .iter()
             .enumerate()
-            .map(|(i, c)| Target::open(self, c, &operation, i))
+            .map(|(i, c)| Target::open(self, c, operation, i))
             .collect::<Result<Vec<_>, _>>()?;
         for target in &targets {
-            target.stage(&data[&target.change.after])?;
+            target.stage(target.change.after.as_ref().map(|key| data[key].as_slice()))?;
             #[cfg(test)]
             super::crash_tests::barrier("staging");
         }
@@ -325,29 +410,26 @@ impl Directory {
         journal.sync()?;
         #[cfg(test)]
         super::crash_tests::barrier("building");
-        state.move_to(&building, &pending, &operation)?;
+        state.move_to(&building, &pending, operation)?;
         #[cfg(test)]
         super::crash_tests::barrier("staged");
         for target in &targets {
-            target
-                .dir
-                .rename_absent(target.part.as_ref(), target.new.as_ref())?;
-            target.dir.sync()?;
+            if target.change.after.is_some() {
+                target
+                    .dir
+                    .rename_absent(target.part.as_ref(), target.new.as_ref())?;
+                target.dir.sync()?;
+            }
             #[cfg(test)]
             super::crash_tests::barrier("prepared");
         }
-        let revision = RevisionSlot {
-            history,
-            journal: &journal,
-            operation: &operation,
-            library,
-            changes: &changes[count..],
-        };
-        if revision.inspect(&changes[..count])?.0 {
+        if let Some(revision) = &revision
+            && revision.inspect(&changes[..count])?.0
+        {
             return Err(Error::conflict("revision already published"));
         }
         for target in &targets {
-            target.inspect()?;
+            target.ready()?;
         }
         for target in &targets {
             let before = target
@@ -355,15 +437,20 @@ impl Directory {
                 .before
                 .as_ref()
                 .map(|key| data[key].as_slice());
-            target.publish(before, &data[&target.change.after])?;
+            target.publish(
+                before,
+                target.change.after.as_ref().map(|key| data[key].as_slice()),
+            )?;
             #[cfg(test)]
             super::crash_tests::barrier("published");
         }
-        revision.select(false, true)?;
-        #[cfg(test)]
-        super::crash_tests::barrier("history");
-        if !revision.inspect(&changes[..count])?.0 {
-            return Err(Error::conflict("missing published revision"));
+        if let Some(revision) = &revision {
+            revision.select(false, true)?;
+            #[cfg(test)]
+            super::crash_tests::barrier("history");
+            if !revision.inspect(&changes[..count])?.0 {
+                return Err(Error::conflict("missing published revision"));
+            }
         }
         for target in &targets {
             target.verify(true)?;
@@ -371,7 +458,7 @@ impl Directory {
         if journal.read("prepared.json".as_ref())? != plan.as_bytes() {
             return Err(Error::conflict("prepared plan changed during publication"));
         }
-        for (key, bytes) in &data {
+        for (key, bytes) in data {
             if objects.read(key.as_ref())? != *bytes {
                 return Err(Error::conflict(format!(
                     "recovery image {key} changed during publication"
@@ -388,10 +475,12 @@ impl Directory {
         journal.sync()?;
         #[cfg(test)]
         super::crash_tests::barrier("committed");
-        pending.retire(&state, &operation, &data.keys().collect::<Vec<_>>(), None)?;
-        // A cleanup error must never make a committed append look retryable.
-        let _ = self.prune(library, limit, &operation);
-        Ok(operation)
+        for target in &targets {
+            target.reclaim_removal()?;
+        }
+        #[cfg(test)]
+        super::crash_tests::barrier("reclaimed");
+        pending.retire(&state, operation, &data.keys().collect::<Vec<_>>(), None)
     }
 
     pub fn recover(&self, library: &str) -> Result<(), Error> {
@@ -428,6 +517,16 @@ impl Directory {
         let CheckedJson(plan) = serde_json::from_slice(&raw)
             .map_err(|_| Error::conflict("invalid transaction JSON"))?;
         let changes = Change::parse(&plan, library, operation)?;
+        if let Some(kind) = plan.get("lifecycle") {
+            return self.recover_lifecycle(
+                pending,
+                &journal,
+                &raw,
+                &changes,
+                Lifecycle::parse(kind)?,
+                (library, operation),
+            );
+        }
         let (notes, count) = content_paths(&changes);
         if count == 0 {
             return Err(Error::conflict("missing authored changes"));
@@ -528,6 +627,61 @@ impl Directory {
             let _ = self.prune(library, usize::MAX, operation);
         }
         Ok(())
+    }
+
+    fn recover_lifecycle(
+        &self,
+        pending: &Self,
+        journal: &Self,
+        raw: &[u8],
+        changes: &[Change],
+        kind: Lifecycle,
+        (library, operation): (&str, &str),
+    ) -> Result<(), Error> {
+        let objects = journal.child("objects")?;
+        let keys = kind.validate(self, changes, &objects, library)?;
+        let committed = journal.exists("committed".as_ref())?;
+        if committed
+            && journal.read("committed".as_ref())? != format!("{}\n", checksum(raw)).as_bytes()
+        {
+            return Err(Error::conflict("damaged commit marker"));
+        }
+        let targets = changes
+            .iter()
+            .enumerate()
+            .map(|(i, change)| Target::open(self, change, operation, i))
+            .collect::<Result<Vec<_>, _>>()?;
+        for target in &targets {
+            if !target.removal_reclaimed(committed)? {
+                target.inspect()?;
+            }
+        }
+        #[cfg(test)]
+        super::crash_tests::barrier("classified");
+        for target in &targets {
+            if !target.removal_reclaimed(committed)? {
+                target.select(committed)?;
+            }
+            #[cfg(test)]
+            super::crash_tests::barrier("selected");
+        }
+        for target in &targets {
+            if !target.removal_reclaimed(committed)? {
+                target.verify(committed)?;
+            }
+        }
+        if committed {
+            journal.sync()?;
+            for target in &targets {
+                target.reclaim_removal()?;
+            }
+        }
+        pending.retire(
+            &self.child(".mnemode")?,
+            operation,
+            &keys.iter().collect::<Vec<_>>(),
+            None,
+        )
     }
 
     pub(super) fn move_to(&self, name: &str, destination: &Self, to: &str) -> Result<(), Error> {

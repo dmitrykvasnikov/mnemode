@@ -3,6 +3,7 @@ mod navigation;
 mod references;
 mod relationships;
 mod revisions;
+mod trash;
 pub use metadata::{NoteCandidate, TagAction, TagPreview};
 pub use navigation::{BranchEdit, BranchPreview, FolderView, NavigationImpact};
 pub use references::{
@@ -10,6 +11,9 @@ pub use references::{
 };
 pub use relationships::{RelatedAction, RelatedEdit};
 pub use revisions::{Revision, RevisionCompanion, RevisionEntry, RevisionPreview};
+pub use trash::{
+    ManagedUsage, TrashAction, TrashImpact, TrashNote, TrashPreview, TrashRestore, TrashSource,
+};
 
 use crate::{
     Error,

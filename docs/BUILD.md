@@ -209,7 +209,7 @@ The shared Rust API lives in `src/lib.rs`. `Library::create` takes a fresh path 
 
 Pass a slice of snapshot and `NoteEdit` pairs to `Library::edit_notes`. The returned `ChangeSet` contains snapshots in input order and one operation ID, or no ID for a no-op. Use `revisions`, `preview_revision`, `undo_revision`, `restore_revision` and `restore_before` for the same operations as the CLI. Configure a handle with `with_revision_limit`. The editor calls `autosave` only for idle saves.
 
-`revision_pins` reports managed digests on either side of retained revisions after pending recovery. It never follows external paths or deletes files. Treat any error as an incomplete inventory. A future purge must recheck references under its own write lock, including active notes, Trash and any new pending work.
+`revision_pins` reports managed digests on either side of retained revisions after pending recovery. It never follows external paths or deletes files. Treat any error as an incomplete inventory. Managed-file purge must recheck references under its own write lock, including active notes, Trash and any new pending work.
 
 Run these checks using disposable libraries. The kill barriers exist only in the unit-test build. The store requires Linux no-replace rename, atomic exchange, file locking and directory sync. Keep history and the journal on the same filesystem.
 
@@ -340,3 +340,24 @@ mnemode --library PATH reference set NOTE '[{"url":"https://example.test/guide",
 ```
 
 URLs are stored as text. Reference edits validate absolute URLs and reject exact duplicate entries. Each set replaces the selected list, including any comments and formatting within that YAML field. Use `history` to inspect or undo the replacement.
+
+## Move notes to Trash, restore or purge
+
+Run the commands below with `mnemode --library PATH`. Use a disposable library for purge examples.
+
+| Command | Result |
+|---|---|
+| `trash list` | List trashed notes as JSON with their IDs, titles, original folder IDs and source digests. |
+| `trash preview move NOTE` | Review a move from active notes to Trash. |
+| `trash move NOTE --expect TOKEN` | Apply the reviewed move using the preview's `expected` value. |
+| `trash restore NOTE [--title TITLE] [--folder FOLDER]` | Restore the original ID and home. Choose a new title or existing destination if the original home is gone or its title is taken. |
+| `trash preview purge NOTE` or `trash preview purge --all` | Review selected trashed notes, consequences and the backup option. |
+| `trash purge NOTE --expect TOKEN --confirm [--backup NEW_DIRECTORY]` | Permanently remove the reviewed note. Use `--all` in place of NOTE to empty the note Trash. |
+
+Use full note IDs or unique prefixes. A preview counts distinct source notes across ordinary notes, templates and Trash, including self-references. Each source row reports inline occurrences, curated Related notes and typed note-property fields. The preview also lists affected overview and default-template roles, retained revisions and current managed-file usage. A preview becomes stale if the checked library sources or the displayed impact change. The batch commands return exit code 2 for missing confirmation and 4 for stale previews or restore conflicts.
+
+In a terminal, `trash move NOTE` and `trash purge NOTE` show the preview and ask for confirmation. Press Enter or decline to cancel with exit code 130. Purge requires typing `purge` at the prompt. With `--backup`, the destination must be a new directory outside the selected library. The command saves and syncs the exact selected Markdown and its preview before purging. These copies may contain private text. The full-library backup and restore workflow belongs to [Task 33](../tasks/33.md).
+
+Moving a note clears its overview and default-template assignments. The Inbox note is required. Restore preserves the body, creation time, anchors and unknown fields. Restore into an available home without changing the title to recover the exact source bytes. Set folder roles again explicitly if needed. Links to the restored ID resolve again. After purge, `link broken` lists affected inline links and `link backlinks ID` can still inspect metadata references. Title-only links stay in `link missing` until explicitly resolved. Purge reserves removed IDs, leaves retained revisions readable and covers note Trash only.
+
+Managed-file counts describe the current library. `active_notes` includes templates, `trashed_notes` counts restorable sources and `retained_revisions` counts each group once if either image references the digest. The note commands preserve managed and external bytes. Restore reports referenced bytes in `trash/files/` for individual recovery and flags missing bytes. [Task 30](../tasks/30.md) integrates managed-file moves, individual restore and purge with these counts.
