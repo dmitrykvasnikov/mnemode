@@ -1,4 +1,6 @@
-use super::{Document, PropertyType, decode_scalar, name_key, properties, quoted};
+use super::{
+    Document, ExternalReference, PropertyType, decode_scalar, name_key, properties, quoted,
+};
 use crate::Error;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
@@ -11,6 +13,11 @@ pub(crate) enum MetadataEdit<'a> {
     },
     Aliases(&'a [String]),
     Description(Option<&'a str>),
+    Related {
+        id: &'a str,
+        add: bool,
+    },
+    References(&'a [ExternalReference]),
     AddTag(&'a str),
     ChangeTag {
         index: usize,
@@ -24,6 +31,8 @@ impl MetadataEdit<'_> {
             Self::Property { .. } => "properties",
             Self::Aliases(_) => "aliases",
             Self::Description(_) => "description",
+            Self::Related { .. } => "related",
+            Self::References(_) => "references",
             Self::AddTag(_) | Self::ChangeTag { .. } => "tags",
         }
     }
@@ -49,6 +58,7 @@ impl Document {
         let mut source_patch = None;
         let mut expected_metadata = None;
         let mut expected_property = None;
+        let mut expected_references = None;
         match edit {
             MetadataEdit::Property { name, value } => {
                 let mut fields = mapping.get("properties");
@@ -109,6 +119,50 @@ impl Document {
                     mapping.remove("description");
                 }
                 expected_metadata = Some(before);
+            }
+            MetadataEdit::Related { id, add } => {
+                let mut before = meta()?;
+                if add {
+                    if before.related.iter().any(|entry| entry == id) {
+                        return Ok(None);
+                    }
+                    before.related.push(id.to_owned());
+                    if let Some(YamlNode::Sequence(values)) = mapping.get(field) {
+                        values.push(value_node(&quoted(id)));
+                    } else {
+                        mapping.set(field, value_node(&format!("[{}]", quoted(id))));
+                    }
+                } else {
+                    let Some(YamlNode::Sequence(values)) = mapping.get(field) else {
+                        return Ok(None);
+                    };
+                    let matches: Vec<_> = before
+                        .related
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, entry)| (entry == id).then_some(index))
+                        .collect();
+                    if matches.is_empty() {
+                        return Ok(None);
+                    }
+                    before.related.retain(|entry| entry != id);
+                    if before.related.is_empty() {
+                        mapping.set(field, value_node("[]"));
+                    } else {
+                        for index in matches.into_iter().rev() {
+                            values.remove(index);
+                        }
+                    }
+                }
+                expected_metadata = Some(before);
+            }
+            MetadataEdit::References(values) => {
+                if self.references.as_deref() == Ok(values) {
+                    return Ok(None);
+                }
+                let literal = json_literal(&serde_json::json!(values));
+                mapping.set(field, value_node(&literal));
+                expected_references = Some(values);
             }
             MetadataEdit::AddTag(tag) => {
                 let mut before = meta()?;
@@ -209,6 +263,11 @@ impl Document {
             if before.is_some_and(|before| before.ok() == actual && actual.is_some()) {
                 return Ok(None);
             }
+        }
+        if let Some(values) = expected_references
+            && edited.references.as_deref() != Ok(values)
+        {
+            return Err(invalid("references edit failed round-trip validation"));
         }
         if self.source == edited.source {
             return Ok(None);

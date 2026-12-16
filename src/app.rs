@@ -1,12 +1,14 @@
 mod metadata;
 mod navigation;
 mod references;
+mod relationships;
 mod revisions;
 pub use metadata::{NoteCandidate, TagAction, TagPreview};
 pub use navigation::{BranchEdit, BranchPreview, FolderView, NavigationImpact};
 pub use references::{
     FallbackChange, FallbackPreview, HeadingSelection, LinkChoice, LinkEdit, LinkSelection,
 };
+pub use relationships::{RelatedAction, RelatedEdit};
 pub use revisions::{Revision, RevisionCompanion, RevisionEntry, RevisionPreview};
 
 use crate::{
@@ -638,6 +640,11 @@ impl Inventory {
     }
 
     fn lookup(&mut self, id: &str, companion: &Companion) -> Result<Entry, Error> {
+        let index = self.lookup_index(id, companion)?;
+        Ok(self.active.swap_remove(index))
+    }
+
+    fn lookup_index(&self, id: &str, companion: &Companion) -> Result<usize, Error> {
         if !id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
             || id.len() > 8
             || !id
@@ -688,7 +695,7 @@ impl Inventory {
                 selected.doc.id
             )));
         }
-        Ok(self.active.swap_remove(index))
+        Ok(index)
     }
 
     fn check_title(&self, folder: &str, key: &str) -> Result<(), Error> {

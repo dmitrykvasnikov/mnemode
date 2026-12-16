@@ -49,6 +49,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | [`tree`, `folder`, `note`](#navigate-and-edit-virtual-folders) | Browse the hierarchy, manage branches and move or rename notes. |
 | [`metadata`, `property`, `tag`](#edit-and-filter-note-metadata) | Inspect and edit note metadata, resolve aliases, and manage library fields and tags. |
 | [`link`](#follow-and-edit-stable-links) | Follow links, inspect research views, and edit selected occurrences. |
+| [`related`, `reference`](#edit-related-notes-and-external-references) | Edit curated note relationships and external citations. |
 | [`index status`, `index list`, `index rebuild`](#inspect-and-rebuild-the-index) | Check cache freshness, discover indexed notes and rebuild the disposable database. |
 | [`doctor`](#inspect-and-rebuild-the-index) | Inspect source and cache health without writing. |
 
@@ -314,3 +315,28 @@ Following a topic displays the candidate paths. To start a new topic, use `note 
 Automatic labels display the live note or heading title. A title or heading rename changes only the target note. A subsequent body save or capture refreshes representable colon fallbacks in the saved note. Bulk refresh previews the exact replacements and can be undone through its revision. Fixed labels and unresolved or unavailable targets retain their authored text. If a replacement would change Markdown interpretation, an existing fallback is retained. A new automatic link can use the bare ID form in that context.
 
 Use `Snapshot::references` on an unfiltered `index::refresh` snapshot for reads. Use `Library::edit_link`, `preview_fallback_refresh` and `apply_fallback_refresh` for checked writes. The mention view searches contiguous source prose. A phrase split by Markdown markup or a line break is outside that view.
+
+
+## Edit related notes and external references
+
+Use `mnemode --library PATH` before these commands. Notes accept full IDs and unique ID prefixes.
+
+| Command | Result |
+|---|---|
+| `related list NOTE` | Print the ordered array of curated note IDs as JSON. |
+| `related add NOTE TARGET` | Add the target to the source list and offer to add the reverse entry if it is absent. |
+| `related remove NOTE TARGET` | Remove the entry and offer to remove the reverse when both entries exist. Removing a one-way entry skips the question. |
+| `reference list NOTE` | Print the ordered array of external citations as JSON. |
+| `reference set NOTE JSON` | Replace the entire References list, in the supplied order. Use `[]` to clear it. |
+
+Pass `--reciprocal` for Yes or `--one-way` for No. Without a flag or remembered answer, commands that need a choice ask on a terminal and return exit 2 in batch mode. Use `--remember` with an explicit choice, or answer the terminal follow-up, to save an answer for this library and action. An explicit flag overrides the remembered choice for the current run. If a preference write fails after the edit, the diagnostic identifies the committed revision.
+
+Related edits check both selected notes before writing. A target that disappears after selection or whose contents change produces exit 4. A target missing at selection produces exit 3. A changed list prints its revision ID, and a reciprocal edit that changes two lists puts both in one undo group. Repeating an edit with the same choice has no effect after the requested entries reach their intended state. `link backlinks TARGET` shows any remaining inline links, curated entries and typed note-property references, grouped by source.
+
+For example, set one entry with a URL, title and optional comment:
+
+```sh
+mnemode --library PATH reference set NOTE '[{"url":"https://example.test/guide","title":"Справочник","comment":"Перечитать раздел о типах"}]'
+```
+
+URLs are stored as text. Reference edits validate absolute URLs and reject exact duplicate entries. Each set replaces the selected list, including any comments and formatting within that YAML field. Use `history` to inspect or undo the replacement.

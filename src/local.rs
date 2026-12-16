@@ -379,3 +379,64 @@ impl Drop for DraftSession {
         }
     }
 }
+
+fn preference_scope(library: &Path, id: &str, create: bool) -> Result<Option<Directory>, Error> {
+    let base = match state_home() {
+        Ok(base) => base,
+        Err(_) if !create => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Some((state, key)) = local_scope(&base, library, id, create)? else {
+        return Ok(None);
+    };
+    scoped_child(&state, &key, create)
+}
+
+pub(crate) fn read_choice(library: &Path, id: &str, name: &str) -> Result<Option<bool>, Error> {
+    let Some(dir) = preference_scope(library, id, false)? else {
+        return Ok(None);
+    };
+    match dir.read(name.as_ref()) {
+        Ok(bytes) => match bytes.as_slice() {
+            b"yes\n" => Ok(Some(true)),
+            b"no\n" => Ok(Some(false)),
+            _ => Err(Error::invalid(
+                Some(&dir.path.join(name)),
+                "expected yes or no",
+            )),
+        },
+        Err(error) if error.is_io(io::ErrorKind::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn write_choice(
+    library: &Path,
+    id: &str,
+    name: &str,
+    choice: bool,
+) -> Result<(), Error> {
+    let dir = preference_scope(library, id, true)?.expect("creating a scope returns a directory");
+    let (lock, _) = dir.open_regular("choices.lock".as_ref(), OFlags::CREATE | OFlags::RDWR)?;
+    lock.lock()
+        .map_err(|error| io_error("lock choices", &dir.path, error))?;
+    let previous = match dir.read(name.as_ref()) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.is_io(io::ErrorKind::NotFound) => None,
+        Err(error) => return Err(error),
+    };
+    let bytes = if choice { b"yes\n".as_slice() } else { b"no\n" };
+    if previous.as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    let stage = format!(".{}.choice", random_hex_id()?);
+    dir.write_new(stage.as_ref(), bytes, None)?;
+    if previous.is_some() {
+        dir.swap(stage.as_ref(), name.as_ref())?;
+        dir.sync()?;
+        dir.remove(&stage, false)?;
+    } else {
+        dir.rename_absent(stage.as_ref(), name.as_ref())?;
+    }
+    dir.sync()
+}

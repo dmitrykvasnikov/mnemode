@@ -4,10 +4,10 @@ use mnemode::{Library, PropertyType, TagAction, index};
 use serde::Serialize;
 use std::io::{self, Write};
 
-fn required(name: &'static str) -> Arg {
+pub(super) fn required(name: &'static str) -> Arg {
     Arg::new(name).required(true)
 }
-fn get<'a>(args: &'a ArgMatches, name: &str) -> &'a str {
+pub(super) fn get<'a>(args: &'a ArgMatches, name: &str) -> &'a str {
     args.get_one::<String>(name).expect("required argument")
 }
 
@@ -279,7 +279,7 @@ pub(super) fn run_tag(
     Ok(())
 }
 
-fn write_json(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+pub(super) fn write_json(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut *output, value)?;
     writeln!(output)
 }

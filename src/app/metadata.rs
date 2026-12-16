@@ -108,7 +108,7 @@ impl Library {
         self.edit_metadata(base, MetadataEdit::AddTag(tag))
     }
 
-    fn edit_metadata(&self, base: &Note, edit: MetadataEdit<'_>) -> Result<Note, Error> {
+    pub(super) fn edit_metadata(&self, base: &Note, edit: MetadataEdit<'_>) -> Result<Note, Error> {
         if base.scope != self.scope {
             return Err(Error::conflict(
                 "note snapshot belongs to another local library",

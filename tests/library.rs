@@ -1283,3 +1283,83 @@ fn referring_save_refreshes_only_resolved_automatic_labels() {
     let inbox = library.capture("[[a7f3k9m2:Старое]]").unwrap();
     assert!(inbox.body().contains("[[a7f3k9m2:Контекст \\| монады]]"));
 }
+
+#[test]
+fn related_edit_rejects_a_changed_or_disappeared_target() {
+    use mnemode::RelatedAction;
+
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let source_before = fixture.bytes(STUDY);
+    let history_before = library.revisions().unwrap().len();
+    let preview = library
+        .prepare_related("t2j", "a7f", RelatedAction::Add)
+        .unwrap();
+    assert!(preview.needs_choice());
+
+    let changed = String::from_utf8(fixture.bytes(MONAD))
+        .unwrap()
+        .replace("## Monad laws", "## Законы");
+    fs::write(fixture.0.join(MONAD), &changed).unwrap();
+    for reciprocal in [true, false] {
+        assert!(matches!(
+            library.apply_related(&preview, reciprocal),
+            Err(Error::Conflict { .. })
+        ));
+        assert_eq!(fixture.bytes(STUDY), source_before);
+        assert_eq!(fixture.bytes(MONAD), changed.as_bytes());
+    }
+
+    let preview = library
+        .prepare_related("t2j", "a7f", RelatedAction::Add)
+        .unwrap();
+    fs::rename(fixture.0.join(MONAD), fixture.0.join("displaced.md")).unwrap();
+    let error = library.apply_related(&preview, true).unwrap_err();
+    assert!(matches!(error, Error::Conflict { .. }));
+    assert!(error.to_string().contains("a7f3k9m2"));
+    assert_eq!(fixture.bytes(STUDY), source_before);
+    assert_eq!(library.revisions().unwrap().len(), history_before);
+}
+
+#[test]
+fn external_references_round_trip_without_touching_other_metadata() {
+    use mnemode::ExternalReference;
+
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let base = library.read_note("a7f").unwrap();
+    let mut entries = library.external_references("a7f").unwrap();
+    assert_eq!(entries[0].title, "Hackage");
+    entries[0].comment = Some("Прочитать «законы»\nЕщё раз".into());
+    entries.push(ExternalReference {
+        url: "https://example.test/пример".into(),
+        title: "Справочник".into(),
+        comment: None,
+    });
+    let updated = library.set_external_references(&base, &entries).unwrap();
+    assert_eq!(library.external_references("a7f").unwrap(), entries);
+    assert_eq!(updated.body(), base.body());
+    let tail = |note: &mnemode::Note| {
+        note.source()
+            .split_once("attachments:")
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    assert_eq!(tail(&updated), tail(&base));
+    let repeated = library.set_external_references(&updated, &entries).unwrap();
+    assert_eq!(repeated.source(), updated.source());
+    assert_eq!(library.revisions().unwrap().len(), 1);
+    assert!(matches!(
+        library.set_external_references(&base, &[]),
+        Err(Error::Conflict { .. })
+    ));
+    entries[0].url = "https:///missing-host".into();
+    assert!(matches!(
+        library.set_external_references(&updated, &entries),
+        Err(Error::Invalid { .. })
+    ));
+    assert_eq!(fixture.bytes(MONAD), updated.source().as_bytes());
+    library.set_external_references(&updated, &[]).unwrap();
+    assert!(library.external_references("a7f").unwrap().is_empty());
+}

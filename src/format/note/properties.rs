@@ -147,17 +147,7 @@ fn parse_scalar(node: &YamlNode, kind: ScalarType) -> Option<PropertyValue> {
         }
         ScalarType::Url => {
             let value = scalar_string(node)?;
-            let iri = IriStr::new(&value).ok()?;
-            if ["http", "https", "ftp"]
-                .iter()
-                .any(|scheme| iri.scheme_str().eq_ignore_ascii_case(scheme))
-                && iri
-                    .authority_components()
-                    .is_none_or(|authority| authority.host().is_empty())
-            {
-                return None;
-            }
-            PropertyValue::Url(value)
+            valid_url(&value).then_some(PropertyValue::Url(value))?
         }
         ScalarType::Note => {
             let value = scalar_string(node)?;
@@ -230,4 +220,16 @@ pub(super) fn fields(node: &YamlNode) -> BTreeMap<String, YamlNode> {
         .expect("validated property mapping")
         .into_iter()
         .collect()
+}
+
+pub(super) fn valid_url(value: &str) -> bool {
+    let Ok(iri) = IriStr::new(value) else {
+        return false;
+    };
+    !["http", "https", "ftp"]
+        .iter()
+        .any(|scheme| iri.scheme_str().eq_ignore_ascii_case(scheme))
+        || iri
+            .authority_components()
+            .is_some_and(|authority| !authority.host().is_empty())
 }

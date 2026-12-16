@@ -1587,3 +1587,99 @@ fn broken_references_can_be_corrected_after_identity_and_anchor_conflicts() {
             .contains("[[a7f3k9m2|monadic computation]]")
     );
 }
+
+#[test]
+fn curated_relations_keep_inline_and_property_backlinks() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let target = success(run(&["note", "new", "Цель"]));
+    let target = target.trim();
+    let body = format!("Исследование [[{target}]]");
+    let source = success(run(&["note", "new", "Источник", "--text", &body]));
+    let source = source.trim();
+    let read =
+        |args: &[&str]| -> serde_json::Value { serde_json::from_str(&success(run(args))).unwrap() };
+    let related = |id| read(&["related", "list", id]);
+    let change = |action, choice| success(run(&["related", action, source, target, choice]));
+
+    assert_eq!(related(source), serde_json::json!([]));
+    let needs_choice = run(&["related", "add", source, target]);
+    assert_eq!(needs_choice.status.code(), Some(2));
+    assert!(needs_choice.stdout.is_empty());
+    assert_eq!(related(source), serde_json::json!([]));
+    change("add", "--one-way");
+    assert_eq!(related(source), serde_json::json!([target]));
+    assert_eq!(related(target), serde_json::json!([]));
+    // No answer is needed when there is no reverse entry.
+    success(run(&["related", "remove", source, target]));
+    assert_eq!(related(source), serde_json::json!([]));
+
+    let operation = change("add", "--reciprocal");
+    assert!(!operation.is_empty());
+    assert_eq!(related(target), serde_json::json!([source]));
+    assert!(change("add", "--reciprocal").is_empty());
+    success(run(&["history", "undo", operation.trim()]));
+    assert_eq!(related(source), serde_json::json!([]));
+    assert_eq!(related(target), serde_json::json!([]));
+
+    change("add", "--reciprocal");
+    change("remove", "--one-way");
+    assert_eq!(related(source), serde_json::json!([]));
+    assert_eq!(related(target), serde_json::json!([source]));
+    change("add", "--one-way");
+    success(run(&[
+        "related",
+        "remove",
+        source,
+        target,
+        "--reciprocal",
+        "--remember",
+    ]));
+    assert_eq!(related(target), serde_json::json!([]));
+    change("add", "--reciprocal");
+    success(run(&["related", "remove", source, target]));
+    assert_eq!(related(target), serde_json::json!([]));
+    assert_eq!(success(run(&["show", source])), body);
+
+    success(run(&["property", "define", "источник", "list<note>"]));
+    success(run(&[
+        "property",
+        "set",
+        source,
+        "источник",
+        &format!("[\"{target}\"]"),
+    ]));
+    let backlinks = read(&["link", "backlinks", target]);
+    let group = &backlinks["sources"].as_array().unwrap()[0];
+    assert_eq!(group["related"], false);
+    assert_eq!(group["properties"], serde_json::json!(["источник"]));
+    assert_eq!(group["occurrences"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn external_reference_cli_reads_and_replaces_ordered_entries() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let note = success(run(&["note", "new", "Библиография"]));
+    let id = note.trim();
+    let entries = serde_json::json!([
+        {"url": "https://example.test/статья", "title": "Источник", "comment": "Обзор"},
+        {"url": "https://example.test/книга", "title": "Книга"}
+    ]);
+    success(run(&["reference", "set", id, &entries.to_string()]));
+    let output: serde_json::Value =
+        serde_json::from_str(&success(run(&["reference", "list", id]))).unwrap();
+    assert_eq!(output, entries);
+    success(run(&["reference", "set", id, "[]"]));
+    assert_eq!(success(run(&["reference", "list", id])).trim(), "[]");
+}

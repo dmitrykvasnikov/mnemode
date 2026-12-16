@@ -26,6 +26,7 @@ pub(crate) struct Document {
     pub modified: String,
     pub title_key: String,
     pub source: String,
+    pub references: Result<Vec<ExternalReference>, String>,
     pub metadata: Result<Metadata, &'static str>,
     // Unknown attachment syntax must block a future purge even if the
     // enclosing document can still be read and edited losslessly.
@@ -48,6 +49,56 @@ pub struct Metadata {
     pub description: Option<String>,
     pub related: Vec<String>,
     pub properties_yaml: Option<String>,
+}
+
+/// An authored external citation. The URL is treated as data.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalReference {
+    pub url: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+impl ExternalReference {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        properties::valid_url(&self.url)
+            .then_some(())
+            .ok_or("expected an absolute URL")
+    }
+
+    fn read(node: YamlNode) -> Result<Self, String> {
+        let mapping = node.as_mapping().ok_or("expected an object")?;
+        let fields = mapping_fields(mapping)?;
+        let string = |field| fields.get(field).and_then(scalar_string);
+        let reference = Self {
+            url: string("url").ok_or("url must be a string")?,
+            title: string("title").ok_or("title must be a string")?,
+            comment: if fields.contains_key("comment") {
+                Some(string("comment").ok_or("comment must be a string")?)
+            } else {
+                None
+            },
+        };
+        reference.validate()?;
+        Ok(reference)
+    }
+}
+
+fn read_references(node: Option<&YamlNode>) -> Result<Vec<ExternalReference>, String> {
+    match node {
+        Some(YamlNode::Sequence(values)) => values
+            .values()
+            .enumerate()
+            .map(|(index, item)| {
+                ExternalReference::read(item)
+                    .map_err(|detail| format!("references[{index}]: {detail}"))
+            })
+            .collect(),
+        None => Ok(Vec::new()),
+        _ => unreachable!("validated references sequence"),
+    }
 }
 
 impl Metadata {
@@ -224,6 +275,7 @@ impl Document {
         let (modified, modified_span) = timestamp("modified")?;
         Ok(Self {
             managed: managed_digests(fields.get("attachments")),
+            references: read_references(fields.get("references")),
             metadata: Metadata::read(&fields),
             id,
             title,

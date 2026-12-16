@@ -1,6 +1,7 @@
 """Run Task 06's Inbox smoke test on Linux with Python 3.11+ and a built binary."""
 
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
@@ -112,7 +113,7 @@ class Terminal:
 
 
 @contextmanager
-def editor(args):
+def editor(args, *command):
     def claim_terminal():
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -122,7 +123,7 @@ def editor(args):
         termios.tcsetwinsize(slave, (24, 80))
         modes = termios.tcgetattr(slave)
         with subprocess.Popen(
-            args, stdin=slave, stdout=slave, stderr=slave,
+            [*args, *command], stdin=slave, stdout=slave, stderr=slave,
             preexec_fn=claim_terminal,
             env={"TERM": "xterm-256color", "LANG": "C.UTF-8", **local_paths(args)},
         ) as process:
@@ -315,6 +316,39 @@ def switch_libraries(args):
     assert "черновик".encode() not in cli(other, "show")
 
 
+def related_choices(args):
+    cli(args, "library", "create")
+    source = cli(args, "note", "new", "Источник").decode().strip()
+    target = cli(args, "note", "new", "Цель").decode().strip()
+
+    def related(note):
+        return json.loads(cli(args, "related", "list", note))
+
+    with editor(args, "related", "add", source, target) as term:
+        term.expect('Also add "Источник" to "Цель"'.encode())
+        term.send(b"n\n")
+        term.expect(b"Remember this answer")
+        term.send(b"y\n")
+        term.finish(entered=False)
+    assert related(source) == [target] and related(target) == []
+
+    with editor(args, "related", "remove", source, target) as term:
+        term.finish(entered=False)
+        assert b"[y/n]" not in term.output
+    assert related(source) == [] and related(target) == []
+    cli(args, "related", "add", source, target)
+    assert related(source) == [target] and related(target) == []
+    cli(args, "related", "add", source, target, "--reciprocal")
+
+    with editor(args, "related", "remove", source, target) as term:
+        term.expect('Also remove "Источник" from "Цель"'.encode())
+        term.send(b"y\n")
+        term.expect(b"Remember this answer")
+        term.send(b"n\n")
+        term.finish(entered=False)
+    assert related(source) == [] and related(target) == []
+
+
 def main(binary):
     with tempfile.TemporaryDirectory(prefix="mnemode-06-smoke-") as root:
         base = [str(Path(binary).resolve()), "--library"]
@@ -323,6 +357,7 @@ def main(binary):
         reject_stale_save(args)
         check_crlf([*base, str(Path(root) / "crlf")])
         refresh_link_labels([*base, str(Path(root) / "links")])
+        related_choices([*base, str(Path(root) / "related")])
         switch_libraries([*base, str(Path(root) / "Первая")])
         with editor([*base, str(Path(root) / "missing")]) as term:
             term.finish(code=3, entered=False)
@@ -330,6 +365,8 @@ def main(binary):
     print("W1 passed. Verified 80x24, resize, exact CLI bytes, CRLF, terminal restoration and index reconciliation on reopen.")
     print("Library switching passed with copied IDs, isolated find and index results, dirty saves and a retained conflict draft.")
     print("Link fallback refresh passed with Cyrillic labels, a fixed label and continued editing at the same cursor.")
+
+    print("Related notes passed with both terminal answers, a remembered choice, an explicit override and prompt-free one-way removal.")
 
 
 if __name__ == "__main__":
