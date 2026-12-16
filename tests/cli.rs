@@ -604,17 +604,18 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
     assert_eq!(search("записать выводы"), results);
     assert_eq!(projection(study_path), study);
 
-    let old = rusqlite::Connection::open(&database).unwrap();
-    old.pragma_update(None, "user_version", 1).unwrap();
-    drop(old);
-    assert_eq!(search("записать выводы"), results);
-    let upgraded = rusqlite::Connection::open(&database).unwrap();
-    let version: u32 = upgraded
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, 2);
-    drop(upgraded);
-    assert_eq!(projection(study_path), study);
+    for version in [1, 2] {
+        let old = rusqlite::Connection::open(&database).unwrap();
+        old.pragma_update(None, "user_version", version).unwrap();
+        drop(old);
+        assert_eq!(search("записать выводы"), results);
+        let upgraded = rusqlite::Connection::open(&database).unwrap();
+        let current: u32 = upgraded
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(current, 3);
+        assert_eq!(projection(study_path), study);
+    }
     assert_eq!(
         library_bytes(&root)
             .into_iter()
@@ -1136,5 +1137,453 @@ fn tags_and_aliases_follow_virtual_paths_and_reviewed_edits() {
     assert_eq!(
         success(run(&["tag", "complete", "чт", "--folder", branch])),
         "\"Чтение\"\t2\n"
+    );
+}
+
+#[test]
+fn research_views_follow_stable_links_without_binding_topics() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "library");
+    let study = root.join("notes/study-log--t2j7v4p6.md");
+    let before = fs::read(&study).unwrap();
+    let links = |command: &[&str]| {
+        let mut args = vec!["--library", "library", "link"];
+        args.extend_from_slice(command);
+        let output = success(sandbox.invoke(&args, None));
+        serde_json::from_str::<serde_json::Value>(&output).unwrap()
+    };
+
+    let rows = links(&["backlinks", "a7f"]);
+    assert_eq!(rows["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        rows["sources"][0]["occurrences"].as_array().unwrap().len(),
+        3
+    );
+    success(sandbox.invoke(
+        &["--library", "library", "note", "rename", "a7f", "Монады"],
+        None,
+    ));
+    assert_eq!(fs::read(&study).unwrap(), before);
+    let links_after = links(&["outgoing", "t2j"]);
+    assert_eq!(links_after[0]["label"], "Монады");
+    assert_eq!(links_after[1]["label"], "monadic computation");
+    assert_eq!(links_after[2]["label"], "Monad laws");
+    assert_eq!(links_after[3]["status"], "topic");
+    assert_eq!(links(&["missing"])[0]["topic"], "Category theory");
+    assert_eq!(links(&["broken"]), serde_json::json!([]));
+}
+
+fn link_json(sandbox: &Sandbox, command: &[&str]) -> serde_json::Value {
+    let mut args = vec!["--library", "library", "link"];
+    args.extend_from_slice(command);
+    serde_json::from_str(&success(sandbox.invoke(&args, None))).unwrap()
+}
+
+fn link_bytes(row: &serde_json::Value) -> (String, String, &str) {
+    (
+        row["span"]["start"].to_string(),
+        row["span"]["end"].to_string(),
+        row["source"]["digest"].as_str().unwrap(),
+    )
+}
+
+#[test]
+fn reference_counts_survive_external_heading_rename_trash_restore_and_rebuild() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "library");
+    let target = root.join("notes/monad--a7f3k9m2.md");
+    let study = root.join("notes/study-log--t2j7v4p6.md");
+    let study_before = fs::read(&study).unwrap();
+    let initial = library_bytes(&root.join("notes"));
+    let baseline = link_json(&sandbox, &["backlinks", "a7f"]);
+    assert_eq!(
+        baseline["sources"][0]["occurrences"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    success(sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "note",
+            "rename",
+            "a7f",
+            "Монады: контекст",
+        ],
+        None,
+    ));
+    let changed: Vec<_> = initial
+        .into_iter()
+        .filter(|(path, original)| fs::read(path).unwrap() != *original)
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(changed.as_slice(), std::slice::from_ref(&target));
+    fs::write(
+        &target,
+        fs::read_to_string(&target)
+            .unwrap()
+            .replace("## Monad laws {#b2d8}", "## **Законы** монад {#b2d8}"),
+    )
+    .unwrap();
+    let renamed = link_json(&sandbox, &["outgoing", "t2j"]);
+    assert_eq!(renamed[0]["label"], "Монады: контекст");
+    assert_eq!(renamed[1]["label"], "monadic computation");
+    assert_eq!(renamed[2]["label"], "Законы монад");
+    let heading_byte = renamed[2]["heading"]["start"].as_u64().unwrap() as usize;
+    assert!(fs::read_to_string(&target).unwrap()[heading_byte..].starts_with("## **Законы**"));
+    assert_eq!(fs::read(&study).unwrap(), study_before);
+
+    let companion = root.join("library.json");
+    let original = fs::read_to_string(&companion).unwrap();
+    fs::write(
+        &companion,
+        original.replace("\"overview\": \"a7f3k9m2\", ", ""),
+    )
+    .unwrap();
+    let trash = root.join("trash/notes/a7f3k9m2.md");
+    fs::rename(&target, &trash).unwrap();
+    let trashed = link_json(&sandbox, &["trashed"]);
+    assert_eq!(trashed.as_array().unwrap().len(), 3);
+    assert_eq!(trashed[0]["label"], "Monad");
+    assert_eq!(trashed[1]["label"], "monadic computation");
+    assert_eq!(trashed[2]["label"], "Monad laws");
+    assert_eq!(link_json(&sandbox, &["broken"]), serde_json::json!([]));
+    fs::rename(&trash, &target).unwrap();
+    fs::write(&companion, &original).unwrap();
+    assert_eq!(link_json(&sandbox, &["outgoing", "t2j"]), renamed);
+
+    fs::remove_file(&target).unwrap();
+    fs::write(
+        &companion,
+        original
+            .replace("\"overview\": \"a7f3k9m2\", ", "")
+            .replace("\"r1e2t3d4\"", "\"r1e2t3d4\", \"a7f3k9m2\""),
+    )
+    .unwrap();
+    success(sandbox.invoke(&["--library", "library", "note", "new", "Monad"], None));
+    let broken = link_json(&sandbox, &["broken"]);
+    assert_eq!(broken.as_array().unwrap().len(), 3);
+    assert!(
+        broken
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["status"] == "broken")
+    );
+    let missing = link_json(&sandbox, &["missing"]);
+    assert_eq!(missing.as_array().unwrap().len(), 1);
+    assert_eq!(missing[0]["topic"], "Category theory");
+    let backlinks = link_json(&sandbox, &["backlinks", "a7f3k9m2"]);
+    assert_eq!(backlinks["sources"].as_array().unwrap().len(), 1);
+    let authored = library_bytes(&root.join("notes"));
+    fs::remove_file(cache_database(&sandbox)).unwrap();
+    rebuild(&sandbox, "library");
+    assert_eq!(link_json(&sandbox, &["broken"]), broken);
+    assert_eq!(link_json(&sandbox, &["backlinks", "a7f3k9m2"]), backlinks);
+    assert_eq!(link_json(&sandbox, &["missing"]), missing);
+    assert_eq!(library_bytes(&root.join("notes")), authored);
+    assert_eq!(fs::read(&study).unwrap(), study_before);
+}
+
+#[test]
+fn research_edits_use_selected_occurrences_and_refresh_reviewed_fallbacks() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "library");
+    let study = root.join("notes/study-log--t2j7v4p6.md");
+    let initial = fs::read_to_string(&study).unwrap();
+    let body = concat!(
+        "\n[[category THEORY]] [[?a7f3k9m2]]\n\n",
+        "Я изучаю Monads и моНаДы. Маи\u{306}.\n\n",
+        "`Monads` [Monads](https://example.org)\n\n",
+        "```text\nМонады Monads\n```\n"
+    );
+    fs::write(&study, format!("{initial}{body}")).unwrap();
+    let first = success(sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "note",
+            "new",
+            "Category theory",
+            "--folder",
+            "/Programming/Empty",
+        ],
+        None,
+    ));
+    let second = success(sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "note",
+            "new",
+            "Category theory",
+            "--folder",
+            "/Programming",
+        ],
+        None,
+    ));
+    success(sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "metadata",
+            "aliases",
+            "a7f3k9m2",
+            "Monads",
+            "Монады",
+            "Май",
+            "МАЙ",
+        ],
+        None,
+    ));
+
+    let topics = link_json(&sandbox, &["missing"]);
+    assert_eq!(topics[0]["topic"], "Category theory");
+    assert_eq!(topics[0]["source_count"], 1);
+    assert_eq!(topics[0]["occurrences"].as_array().unwrap().len(), 2);
+    assert_ne!(
+        topics[0]["candidates"][0]["folder_path"],
+        topics[0]["candidates"][1]["folder_path"]
+    );
+    assert_eq!(topics[1]["topic"], "a7f3k9m2");
+    let row = &topics[0]["occurrences"][1];
+    let (start, end, digest) = link_bytes(row);
+    let choice = &[
+        "--library",
+        "library",
+        "link",
+        "bind",
+        "t2j",
+        &start,
+        &end,
+        first.trim(),
+        "--expect",
+        digest,
+    ];
+    success(sandbox.invoke(choice, None));
+    let stale = sandbox.invoke(choice, None);
+    assert_eq!(stale.status.code(), Some(4));
+    let current = fs::read_to_string(&study).unwrap();
+    assert!(current.contains("[[Category theory]]"));
+    assert!(current.contains(&format!("[[{}:Category theory]]", first.trim())));
+    assert!(!current.contains(second.trim()));
+
+    let mentions = link_json(&sandbox, &["mentions", "t2j"]);
+    let mentions = mentions.as_array().unwrap();
+    assert_eq!(
+        mentions
+            .iter()
+            .map(|row| row["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Monads", "моНаДы", "Маи\u{306}"]
+    );
+    let (start, end, digest) = link_bytes(&mentions[1]);
+    success(sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "link",
+            "bind",
+            "t2j",
+            &start,
+            &end,
+            "a7f3k9m2",
+            "--expect",
+            digest,
+        ],
+        None,
+    ));
+    assert!(
+        fs::read_to_string(&study)
+            .unwrap()
+            .contains("[[a7f3k9m2|моНаДы]]")
+    );
+
+    success(sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "note",
+            "rename",
+            "a7f",
+            "Теория | монады",
+        ],
+        None,
+    ));
+    let before_refresh = fs::read_to_string(&study).unwrap();
+    let preview = link_json(&sandbox, &["refresh"]);
+    assert_eq!(preview["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["changes"][0]["before"], "Monad");
+    assert_eq!(preview["changes"][0]["after"], "Теория \\| монады");
+    assert_eq!(fs::read_to_string(&study).unwrap(), before_refresh);
+    success(sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "note",
+            "rename",
+            "a7f",
+            "Новое название",
+        ],
+        None,
+    ));
+    let stale = sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "link",
+            "refresh",
+            "--expect",
+            preview["expected"].as_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(stale.status.code(), Some(4));
+    assert_eq!(fs::read_to_string(&study).unwrap(), before_refresh);
+    let preview = link_json(&sandbox, &["refresh"]);
+    let applied = link_json(
+        &sandbox,
+        &["refresh", "--expect", preview["expected"].as_str().unwrap()],
+    );
+    let refreshed = fs::read_to_string(&study).unwrap();
+    assert!(refreshed.contains("[[a7f3k9m2:Новое название]]"));
+    assert!(refreshed.contains("[[a7f3k9m2|monadic computation]]"));
+    assert!(refreshed.contains("[[a7f3k9m2|моНаДы]]"));
+    assert_eq!(
+        link_json(&sandbox, &["refresh"])["changes"],
+        serde_json::json!([])
+    );
+    success(sandbox.invoke(
+        &[
+            "--library",
+            "library",
+            "history",
+            "undo",
+            applied["operation"].as_str().unwrap(),
+        ],
+        None,
+    ));
+    assert_eq!(
+        fs::read_to_string(&study)
+            .unwrap()
+            .split_once("\n---\n")
+            .unwrap()
+            .1,
+        before_refresh.split_once("\n---\n").unwrap().1
+    );
+}
+
+#[test]
+fn broken_references_can_be_corrected_after_identity_and_anchor_conflicts() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "library");
+    let target = root.join("notes/monad--a7f3k9m2.md");
+    let study = root.join("notes/study-log--t2j7v4p6.md");
+    let original = fs::read_to_string(&target).unwrap();
+    let study_before = fs::read_to_string(&study).unwrap();
+    let copied = root.join("notes/copy--a7f3k9m2.md");
+    fs::copy(&target, &copied).unwrap();
+    let query = sandbox.invoke(&["--library", "library", "link", "broken"], None);
+    assert!(query.status.success());
+    assert!(String::from_utf8_lossy(&query.stderr).contains("incomplete"));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&query.stdout).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["status"] == "conflicted"));
+    let doctor = sandbox.invoke(&["--library", "library", "doctor"], None);
+    let diagnostics = String::from_utf8_lossy(&doctor.stderr);
+    assert!(diagnostics.contains("copy--a7f3k9m2.md"));
+    assert!(diagnostics.contains("monad--a7f3k9m2.md"));
+    assert_eq!(
+        sandbox
+            .invoke(&["--library", "library", "show", "a7f"], None)
+            .status
+            .code(),
+        Some(4)
+    );
+    fs::remove_file(copied).unwrap();
+
+    fs::write(&target, "повреждённая заметка").unwrap();
+    let unreadable = sandbox.invoke(&["--library", "library", "link", "broken"], None);
+    assert!(unreadable.status.success());
+    assert_eq!(unreadable.stdout, query.stdout);
+    fs::write(&target, format!("{original}\n## Дубликат {{#b2d8}}\n")).unwrap();
+    let duplicate_anchor = link_json(&sandbox, &["broken"]);
+    assert_eq!(duplicate_anchor.as_array().unwrap().len(), 1);
+    assert_eq!(duplicate_anchor[0]["status"], "conflicted");
+    let heading = link_json(&sandbox, &["source", "a7f"]);
+    let byte = heading["headings"][0]["byte"].to_string();
+    let (start, end, digest) = link_bytes(&duplicate_anchor[0]);
+    let attempt = |target_digest: &str| {
+        sandbox.invoke(
+            &[
+                "--library",
+                "library",
+                "link",
+                "retarget",
+                "t2j",
+                &start,
+                &end,
+                "a7f3k9m2",
+                "--expect",
+                digest,
+                "--heading",
+                &byte,
+                "--heading-expect",
+                target_digest,
+            ],
+            None,
+        )
+    };
+    assert_eq!(
+        attempt(heading["digest"].as_str().unwrap()).status.code(),
+        Some(4)
+    );
+    assert_eq!(fs::read_to_string(&study).unwrap(), study_before);
+
+    fs::write(&target, original.replace("{#b2d8}", "{#b3d9}")).unwrap();
+    assert_eq!(link_json(&sandbox, &["broken"])[0]["status"], "broken");
+    assert_eq!(
+        attempt(heading["digest"].as_str().unwrap()).status.code(),
+        Some(4)
+    );
+    let heading = link_json(&sandbox, &["source", "a7f"]);
+    success(attempt(heading["digest"].as_str().unwrap()));
+    assert_eq!(link_json(&sandbox, &["broken"]), serde_json::json!([]));
+    let rows = link_json(&sandbox, &["outgoing", "t2j"]);
+    assert_eq!(rows[2]["status"], "resolved");
+    assert_eq!(rows[2]["target"]["Note"]["anchor"], "b3d9");
+
+    let (start, end, digest) = link_bytes(&rows[2]);
+    link_json(
+        &sandbox,
+        &[
+            "to-topic",
+            "t2j",
+            &start,
+            &end,
+            "Законы | материалы",
+            "--expect",
+            digest,
+        ],
+    );
+    let rows = link_json(&sandbox, &["outgoing", "t2j"]);
+    assert_eq!(rows[2]["status"], "topic");
+    assert_eq!(rows[2]["label"], "Законы | материалы");
+    let (start, end, digest) = link_bytes(&rows[2]);
+    link_json(
+        &sandbox,
+        &["remove", "t2j", &start, &end, "--expect", digest],
+    );
+    assert_eq!(
+        link_json(&sandbox, &["missing"]).as_array().unwrap().len(),
+        1
+    );
+    assert!(
+        fs::read_to_string(study)
+            .unwrap()
+            .contains("[[a7f3k9m2|monadic computation]]")
     );
 }

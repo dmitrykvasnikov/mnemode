@@ -17,7 +17,7 @@ use std::{
 
 const FILE: &str = "index.sqlite";
 const CURRENT: &str = "current";
-const SCHEMA: u32 = 2;
+const SCHEMA: u32 = 3;
 
 pub(super) fn lease(
     dir: &Directory,
@@ -91,7 +91,7 @@ impl Db {
             db.conn
                 .query_row("PRAGMA user_version", [], |row| row.get(0)),
         )?;
-        if !matches!(version, 1 | SCHEMA) {
+        if !(1..=SCHEMA).contains(&version) {
             return Err(Error::invalid(
                 Some(&db.path),
                 "incompatible index schema; run index rebuild",

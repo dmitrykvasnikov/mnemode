@@ -224,7 +224,8 @@ impl Library {
                 },
             ));
         }
-        let change = self.apply_edits(&root, &companion, inventory, &edits, false)?;
+        let change =
+            self.apply_edits(&root, &companion, inventory, &edits, super::EditMode::Exact)?;
         change
             .operation
             .ok_or_else(|| Error::conflict("the selected content is already current"))

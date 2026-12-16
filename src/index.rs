@@ -1,11 +1,19 @@
 //! Disposable, library-scoped projections over committed sources.
 mod db;
 mod projection;
+mod references;
 mod source;
 #[cfg(test)]
 mod tests;
 
-pub use projection::{DEFAULT_PREVIEW_LENGTH, Link, LinkTarget, Metadata, NoteData, Section, Task};
+pub use projection::{
+    DEFAULT_PREVIEW_LENGTH, Link, LinkTarget, Metadata, NoteData, Section, SourceContext, Task,
+};
+pub use references::{
+    BacklinkSource, Backlinks, LinkOccurrence, LinkStatus, Mention, MissingTopic, ReferenceQueries,
+    ReferenceSource,
+};
+pub(crate) use references::{matches_name, word_boundaries};
 
 use crate::{
     Error,
@@ -58,6 +66,8 @@ pub struct IndexedNote {
     /// SHA-256 of the entire source. All ranges refer to these exact bytes.
     pub digest: String,
     pub kind: NoteKind,
+    /// The note's current virtual path, if its original folder still exists.
+    pub folder_path: Option<String>,
     pub data: NoteData,
 }
 
@@ -508,6 +518,11 @@ fn summarize(companion: &Companion, records: Inventory, state: State, pending: b
         let data = match record.projection {
             Projection::Note(data) => data,
             Projection::Invalid(detail) => {
+                if let Some(id) = filename_id(&path)
+                    && !companion.retired.contains(id)
+                {
+                    report.conflicted_ids.insert(id.to_owned());
+                }
                 report.incomplete(path, detail);
                 continue;
             }
@@ -530,6 +545,10 @@ fn summarize(companion: &Companion, records: Inventory, state: State, pending: b
                 path,
                 digest: record.fingerprint,
                 kind,
+                folder_path: companion
+                    .folders
+                    .contains_key(&data.folder)
+                    .then(|| companion.folder_path(&data.folder)),
                 data: *data,
             });
     }
@@ -550,6 +569,7 @@ fn summarize(companion: &Companion, records: Inventory, state: State, pending: b
         }
         if note.kind != NoteKind::Trash && !companion.folders.contains_key(&note.data.folder) {
             report.incomplete(note.path, "note belongs to a missing folder");
+            report.conflicted_ids.insert(id);
             continue;
         }
         if let Some((_, hint)) = note
@@ -632,6 +652,12 @@ fn summarize(companion: &Companion, records: Inventory, state: State, pending: b
     }
 }
 
+fn filename_id(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?;
+    let id = stem.rsplit_once("--").map_or(stem, |(_, id)| id);
+    valid_short_id(id).then_some(id)
+}
+
 fn tag_key(tag: &str) -> String {
     name_key(tag).expect("index contains validated tags")
 }
@@ -702,11 +728,7 @@ impl Report {
 }
 
 fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
-    let target: BTreeMap<_, _> = snapshot
-        .notes
-        .iter()
-        .map(|note| (note.data.id.as_str(), note))
-        .collect();
+    let targets = references::Targets::new(&snapshot.notes, &snapshot.report.conflicted_ids);
     let mut assets = HashSet::new();
     for note in &snapshot.notes {
         let inline = note
@@ -727,32 +749,26 @@ fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
             let unresolved: BTreeSet<_> = inline
                 .chain(related)
                 .chain(note.data.property_references().map(|(_, id)| (id, None)))
-                .filter(|(id, anchor)| match target.get(id) {
-                    None => true,
-                    Some(target) => anchor.is_some_and(|anchor| {
-                        target
-                            .data
-                            .sections
-                            .iter()
-                            .filter(|section| section.anchor.as_deref() == Some(anchor))
-                            .count()
-                            != 1
-                    }),
+                .filter_map(|(id, anchor)| {
+                    let (status, _, _) = targets.resolve(id, anchor);
+                    matches!(status, LinkStatus::Broken | LinkStatus::Conflicted)
+                        .then_some((id, anchor, status))
                 })
                 .collect();
-            for (id, anchor) in unresolved {
+            for (id, anchor, status) in unresolved {
                 let target = match anchor {
                     Some(anchor) => format!("{id}#{anchor}"),
                     None => id.into(),
                 };
-                let kind = if snapshot.report.conflicted_ids.contains(id) {
+                let kind = if status == LinkStatus::Conflicted {
                     "conflicted"
                 } else {
                     "unresolved"
                 };
-                snapshot
-                    .report
-                    .issue(&note.path, format!("{kind} note reference {target}"));
+                snapshot.report.issues.push(Issue {
+                    path: note.path.clone(),
+                    detail: format!("{kind} note reference {target}"),
+                });
             }
         }
 
@@ -785,10 +801,10 @@ fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
                     })
             };
             if !matches!(bytes, Ok(bytes) if checksum(&bytes) == *digest) {
-                snapshot.report.issue(
-                    &note.path,
-                    format!("missing or damaged managed attachment {digest}"),
-                );
+                snapshot.report.issues.push(Issue {
+                    path: note.path.clone(),
+                    detail: format!("missing or damaged managed attachment {digest}"),
+                });
             }
         }
     }

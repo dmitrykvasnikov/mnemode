@@ -227,6 +227,32 @@ def check_crlf(args):
     assert actual == expected, actual
 
 
+def refresh_link_labels(args):
+    cli(args, "library", "create")
+    target = cli(args, "note", "new", "Старое", "--text", "").strip().decode()
+    cli(args, "capture", f"[[{target}:Старое]] [[{target}|Моя подпись]]")
+    cli(args, "note", "rename", target, "Новый заголовок")
+    before = cli(args, "show")
+    with editor(args) as term:
+        term.expect(b"Quit")
+        term.send(FIND)
+        term.expect(b"Find:")
+        term.paste("подпись")
+        term.send(b"\r")
+        term.expect(b"Match")
+        term.send(b"\x1b[F")
+        term.paste("!")
+        term.send(SAVE)
+        term.expect(b"Saved")
+        term.expect_screen("Новый заголовок")
+        term.paste("?")
+        term.send(SAVE)
+        term.expect_screen("!?")
+        term.send(QUIT)
+        term.finish()
+    assert cli(args, "show") == before.replace("Старое".encode(), "Новый заголовок".encode()) + b"!?"
+
+
 def switch_libraries(args):
     root = Path(args[-1]).parent
     other = [*args[:-1], str(root / "Вторая")]
@@ -296,12 +322,14 @@ def main(binary):
         capture_edit_reopen(args)
         reject_stale_save(args)
         check_crlf([*base, str(Path(root) / "crlf")])
+        refresh_link_labels([*base, str(Path(root) / "links")])
         switch_libraries([*base, str(Path(root) / "Первая")])
         with editor([*base, str(Path(root) / "missing")]) as term:
             term.finish(code=3, entered=False)
             assert b"mnemode:" in term.output and b"missing" in term.output
     print("W1 passed. Verified 80x24, resize, exact CLI bytes, CRLF, terminal restoration and index reconciliation on reopen.")
     print("Library switching passed with copied IDs, isolated find and index results, dirty saves and a retained conflict draft.")
+    print("Link fallback refresh passed with Cyrillic labels, a fixed label and continued editing at the same cursor.")
 
 
 if __name__ == "__main__":

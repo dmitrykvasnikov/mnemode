@@ -1,8 +1,12 @@
 mod metadata;
 mod navigation;
+mod references;
 mod revisions;
 pub use metadata::{NoteCandidate, TagAction, TagPreview};
 pub use navigation::{BranchEdit, BranchPreview, FolderView, NavigationImpact};
+pub use references::{
+    FallbackChange, FallbackPreview, HeadingSelection, LinkChoice, LinkEdit, LinkSelection,
+};
 pub use revisions::{Revision, RevisionCompanion, RevisionEntry, RevisionPreview};
 
 use crate::{
@@ -68,10 +72,17 @@ pub struct ChangeSet {
 }
 
 /// Edit only the supplied fields. Use an empty body to clear the body.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct NoteEdit<'a> {
     pub title: Option<&'a str>,
     pub body: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum EditMode {
+    Save,
+    Autosave,
+    Exact,
 }
 
 impl Note {
@@ -227,6 +238,11 @@ impl Library {
         let timestamp = now()?;
         body.push_str(&format!("## {timestamp}\n\n"));
         body.push_str(text);
+        let targets = references::SaveTargets::new(
+            &inventory,
+            [(&current, current.doc.title.as_str(), body.as_str())],
+        );
+        let body = targets.refresh(&body).unwrap_or(body);
         let revised = current.doc.edit(
             &root.path.join(&current.path),
             &current.doc.title,
@@ -338,7 +354,13 @@ impl Library {
             title: None,
             body: Some(body),
         };
-        let mut change = self.apply_edits(&root, &companion, inventory, &[(base, edit)], true)?;
+        let mut change = self.apply_edits(
+            &root,
+            &companion,
+            inventory,
+            &[(base, edit)],
+            EditMode::Autosave,
+        )?;
         Ok(change.notes.remove(0))
     }
 
@@ -346,7 +368,7 @@ impl Library {
     /// participants are checked but don't acquire new timestamps or history.
     pub fn edit_notes(&self, edits: &[(&Note, NoteEdit<'_>)]) -> Result<ChangeSet, Error> {
         let (root, _guard, companion, inventory) = self.scan(true)?;
-        self.apply_edits(&root, &companion, inventory, edits, false)
+        self.apply_edits(&root, &companion, inventory, edits, EditMode::Save)
     }
 
     fn apply_edits(
@@ -355,12 +377,12 @@ impl Library {
         companion: &Companion,
         mut inventory: Inventory,
         edits: &[(&Note, NoteEdit<'_>)],
-        autosave: bool,
+        mode: EditMode,
     ) -> Result<ChangeSet, Error> {
         // Remove all participants before validating their final titles. This
         // allows swaps while still rejecting duplicate IDs and collisions.
         let mut current = Vec::new();
-        for (base, _) in edits {
+        for (base, edit) in edits {
             if base.scope != self.scope {
                 return Err(Error::conflict(
                     "note snapshot belongs to another local library",
@@ -381,17 +403,49 @@ impl Library {
                     entry.path.display()
                 )));
             }
-            current.push(entry);
+            current.push((entry, *edit));
         }
+        self.publish_edits(root, &inventory, current, mode)
+    }
+
+    fn publish_edits(
+        &self,
+        root: &Directory,
+        remaining: &Inventory,
+        current: Vec<(Entry, NoteEdit<'_>)>,
+        mode: EditMode,
+    ) -> Result<ChangeSet, Error> {
+        let targets = (mode != EditMode::Exact).then(|| {
+            references::SaveTargets::new(
+                remaining,
+                current.iter().map(|(entry, edit)| {
+                    (
+                        entry,
+                        edit.title.unwrap_or(&entry.doc.title),
+                        edit.body.unwrap_or_else(|| entry.doc.body()),
+                    )
+                }),
+            )
+        });
+        let bodies: Vec<_> = current
+            .iter()
+            .map(|(entry, edit)| {
+                let body = edit.body.filter(|&body| body != entry.doc.body())?;
+                targets.as_ref()?.refresh(body)
+            })
+            .collect();
         let timestamp = now()?;
         let mut names = std::collections::HashSet::new();
         let mut versions = Vec::new();
         let mut result = Vec::new();
-        for (entry, (_, edit)) in current.into_iter().zip(edits) {
+        for ((entry, edit), refreshed) in current.into_iter().zip(bodies) {
             let title = edit.title.unwrap_or(&entry.doc.title);
-            let body = edit.body.unwrap_or_else(|| entry.doc.body());
+            let body = refreshed
+                .as_deref()
+                .or(edit.body)
+                .unwrap_or_else(|| entry.doc.body());
             let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
-            inventory.check_title(&entry.doc.folder, &key)?;
+            remaining.check_title(&entry.doc.folder, &key)?;
             if !names.insert((entry.doc.folder.clone(), key)) {
                 return Err(Error::conflict("duplicate folder-local title in edit"));
             }
@@ -415,7 +469,12 @@ impl Library {
         let operation = if versions.is_empty() {
             None
         } else {
-            Some(root.publish(self.id(), versions, autosave, self.revision_limit)?)
+            Some(root.publish(
+                self.id(),
+                versions,
+                mode == EditMode::Autosave,
+                self.revision_limit,
+            )?)
         };
         Ok(ChangeSet {
             notes: result,

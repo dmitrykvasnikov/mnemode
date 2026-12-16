@@ -48,6 +48,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
 | [`tree`, `folder`, `note`](#navigate-and-edit-virtual-folders) | Browse the hierarchy, manage branches and move or rename notes. |
 | [`metadata`, `property`, `tag`](#edit-and-filter-note-metadata) | Inspect and edit note metadata, resolve aliases, and manage library fields and tags. |
+| [`link`](#follow-and-edit-stable-links) | Follow links, inspect research views, and edit selected occurrences. |
 | [`index status`, `index list`, `index rebuild`](#inspect-and-rebuild-the-index) | Check cache freshness, discover indexed notes and rebuild the disposable database. |
 | [`doctor`](#inspect-and-rebuild-the-index) | Inspect source and cache health without writing. |
 
@@ -248,7 +249,7 @@ The local registry under `$XDG_STATE_HOME/mnemode/registry` shares the library k
 
 Indexed reads reconcile external additions, edits, renames and removals. The terminal checks an initialized cache when entering the editor. Regular indexing opens finish pending library writes under the store's recovery rules before scanning. Reconciliation scans source digests and updates changed projections in one transaction. Rebuild verifies the inventory and digests before publishing the replacement. Read-only diagnostics check freshness without initializing the cache or replaying recovery. While checking pending recovery, source counts are provisional.
 
-The shared `mnemode::index` API exposes `refresh`, `search`, `filter`, `complete_tags`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests, raw property YAML and typed values. The first indexed read upgrades a schema-1 cache through the normal staged rebuild. Library files retain format v1. Use the original snapshots and checked store operations for writes.
+The shared `mnemode::index` API exposes `refresh`, `search`, `filter`, `complete_tags`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests, raw property YAML and typed values. The first indexed read upgrades a schema-1 or schema-2 cache through the normal staged rebuild. Library files retain format v1. Use the original snapshots and checked store operations for writes.
 
 ## Edit and filter note metadata
 
@@ -285,3 +286,31 @@ Use the following type names and JSON argument forms. Keep the shell quotes arou
 Field names are exact. Alias and tag matching trims whitespace, normalizes Unicode and folds case. Folder filters resolve full IDs, unique prefixes or absolute virtual paths. `/` includes all ordinary folders. Each facet counts matching notes once per tag, so adding a filter can narrow both the note set and the facet choices. Body hashtags, code and restorable Trash stay outside tag edits. Use `history undo` to reverse a tag group while its saved sources are still current. Topic binding, query syntax and editor metadata controls have separate delivery tasks.
 
 Undeclared property values remain in the Markdown source. `doctor` and `metadata show` report them without typed interpretation. Generated previews stay in memory or the disposable database. URL values are validated as absolute internationalized identifiers and remain inert. The shared `Library` API exposes metadata inspection, checked metadata edits, alias candidates and tag plans. `NoteData::property_references` and `Snapshot::property_backlinks` expose indexed references from declared note fields, including list items. An ordinary source contributes one backlink per field for a given target even if a list repeats the ID.
+
+## Follow and edit stable links
+
+Run these commands with `mnemode --library PATH`. Results are JSON. Reads accept full IDs and unique ID prefixes. Choose a full destination ID for a write. Each occurrence gives its source ID, virtual and physical paths, source digest, byte span, line, Unicode scalar column and excerpt. Coordinates address the entire note file, start at zero and use an exclusive end byte.
+
+| Command | Result |
+|---|---|
+| `link outgoing SOURCE` | Read each native link in source order. The result gives its display label, status and available destination. A section destination includes its heading range. |
+| `link backlinks ID` | Group inline occurrences, related entries and typed property fields by distinct ordinary source. A full ID also finds incoming references to a deleted target. |
+| `link missing` | Group title-only topics by normalized spelling and rank by occurrence count. Each group gives its source count and candidates with IDs and virtual paths. |
+| `link broken` | List native references to absent IDs or anchors and mark ambiguous identities or anchors as conflicted. |
+| `link trashed` | List references to notes in Trash. Restoration with the same ID makes those links usable again. |
+| `link mentions [SOURCE]` | Suggest literal prose matching a title or alias. The result gives the range and each matching destination. Code, links and metadata are excluded from this scan. |
+| `link source SOURCE` | Read the digest, body range and start byte of each heading in an active note. |
+| `link insert SOURCE BYTE ID --expect DIGEST` | Insert a stable link at a body position. |
+| `link bind SOURCE START END ID --expect DIGEST` | Bind the selected topic or prose mention. A prose mention keeps its original wording as a fixed label. |
+| `link retarget SOURCE START END ID --expect DIGEST` | Change the target of an existing stable link and preserve any fixed label. |
+| `link remove SOURCE START END --expect DIGEST` | Remove the selected native link. |
+| `link to-topic SOURCE START END TEXT --expect DIGEST` | Convert the selected link to an explicitly unresolved topic. |
+| `link refresh [--expect TOKEN]` | Preview stale automatic labels in live notes and templates. Repeat with the returned token to write the group. |
+
+Use the span and digest shown for the selected occurrence. For a section destination, add `--heading BYTE --heading-expect TARGET_DIGEST` to insert, bind or retarget. Get both values from `link source ID`. The placement identifies one heading even if its title repeats. The first incoming section link adds its anchor in the same revision. A stale selection or preview requires fresh coordinates and a digest.
+
+Following a topic displays the candidate paths. To start a new topic, use `note new` with the desired title and folder, then bind the selected occurrence to its returned ID. Each bind applies to the occurrence reviewed, so use fresh query output after editing another occurrence in the same note. Topic and mention queries are read-only over authored data. The views omit mention dates because source timestamps describe whole notes.
+
+Automatic labels display the live note or heading title. A title or heading rename changes only the target note. A subsequent body save or capture refreshes representable colon fallbacks in the saved note. Bulk refresh previews the exact replacements and can be undone through its revision. Fixed labels and unresolved or unavailable targets retain their authored text. If a replacement would change Markdown interpretation, an existing fallback is retained. A new automatic link can use the bare ID form in that context.
+
+Use `Snapshot::references` on an unfiltered `index::refresh` snapshot for reads. Use `Library::edit_link`, `preview_fallback_refresh` and `apply_fallback_refresh` for checked writes. The mention view searches contiguous source prose. A phrase split by Markdown markup or a line break is outside that view.

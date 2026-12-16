@@ -1,8 +1,8 @@
 # Session ledger
 
-Tasks **00–12** are complete. Task 12 is verified on `task/12` and awaits owner approval to commit and merge into local `master`. Its [handoff](sessions/12.md) records property validation, alias resolution, tag facets and recovery checks. Continue with **13** after the merge using the [restart prompt](sessions/12.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
+Tasks **00–13** are complete. Task 13 is verified on `task/13` and awaits owner approval to commit and merge into local `master`. Its [handoff](sessions/13.md) records stable links, research queries, checked edits and W2 reference counts. Continue with **14** after the merge using the [restart prompt](sessions/13.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
 
-The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 11 at `3602922`.
+The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 12 at `beb59bf`.
 
 Suggested states include **ready**, **queued**, **in progress**, **awaiting owner**, **partial**, **blocked**, **done** and **deferred**. When finishing a session, update its status and link the evidence in the last column. For a verified, completed task, append `[done]` to its file heading. Check the actual files if the ledger is stale.
 
@@ -21,7 +21,7 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [10 · Rebuildable index and external changes](tasks/10.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/10.md) · [Index commands](docs/BUILD.md#inspect-and-rebuild-the-index) |
 | [11 · Libraries, virtual folders and overviews](tasks/11.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/11.md) · [Navigation commands](docs/BUILD.md#navigate-and-edit-virtual-folders) |
 | [12 · Properties, tag filters and aliases](tasks/12.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/12.md) · [Metadata commands](docs/BUILD.md#edit-and-filter-note-metadata) |
-| [13 · Stable linking and research views](tasks/13.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [13 · Stable linking and research views](tasks/13.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/13.md) · [Link commands](docs/BUILD.md#follow-and-edit-stable-links) |
 | [14 · Related notes and external references](tasks/14.md) | Preview | GPT-6.2 Sol | Medium | queued | — |
 | [15 · Trash, restore and permanent removal](tasks/15.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
 | [16 · Full text and structured queries](tasks/16.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |

@@ -1,7 +1,7 @@
 use crate::{
     PropertyType, PropertyValue,
     format::note::Document,
-    markdown::{DiagnosticKind, Markdown, NativeTarget, NodeKind, Span, TaskKind},
+    markdown::{DiagnosticKind, Markdown, NativeTarget, NodeKind, SourceMap, Span, TaskKind},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,9 +22,24 @@ pub struct Section {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Link {
     pub span: Span,
+    pub context: SourceContext,
     pub target: LinkTarget,
     pub label: Option<String>,
     pub fixed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceContext {
+    pub line: usize,
+    pub column: usize,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct Prose {
+    pub start: usize,
+    pub context: SourceContext,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -55,6 +70,7 @@ pub struct NoteData {
     pub links: Vec<Link>,
     pub tasks: Vec<Task>,
     pub managed: Vec<String>,
+    pub(super) prose: Vec<Prose>,
     pub(crate) problems: Vec<String>,
     pub(crate) metadata_complete: bool,
 }
@@ -109,7 +125,7 @@ impl NoteData {
                 };
                 Section {
                     level,
-                    title: doc.source[heading.title.clone()].to_owned(),
+                    title: markdown.heading_text(heading, &doc.source),
                     heading: node.span.clone(),
                     section: heading.section.clone(),
                     anchor: heading.anchor.as_ref().map(|anchor| anchor.id.clone()),
@@ -117,11 +133,13 @@ impl NoteData {
             })
             .collect();
 
+        let map = SourceMap::new(&doc.source);
         let links = markdown
             .native_links
             .iter()
             .map(|link| Link {
                 span: link.span.clone(),
+                context: context(&doc.source, &map, link.span.clone()),
                 target: match &link.target {
                     NativeTarget::Note { id, anchor } => LinkTarget::Note {
                         id: id.clone(),
@@ -131,6 +149,16 @@ impl NoteData {
                 },
                 label: link.label.as_ref().map(|label| label.text.clone()),
                 fixed: link.label.as_ref().is_some_and(|label| label.fixed),
+            })
+            .collect();
+
+        let prose_regions = markdown
+            .prose_ranges(&doc.source)
+            .into_iter()
+            .map(|span| Prose {
+                start: span.start,
+                context: context(&doc.source, &map, span.clone()),
+                text: doc.source[span].to_owned(),
             })
             .collect();
 
@@ -183,6 +211,7 @@ impl NoteData {
                 links,
                 tasks,
                 managed,
+                prose: prose_regions,
                 problems,
                 metadata_complete,
             },
@@ -199,6 +228,28 @@ impl NoteData {
 
     pub fn diagnostics(&self) -> &[String] {
         &self.problems
+    }
+}
+
+fn context(source: &str, map: &SourceMap<'_>, span: Span) -> SourceContext {
+    let position = map.position(span.start).expect("parsed source position");
+    let left = |ch| ch != '\r' && ch != '\n';
+    let prefix = source[..span.start]
+        .chars()
+        .rev()
+        .take_while(|&ch| left(ch))
+        .take(60)
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let excerpt = source[span.start - prefix..]
+        .chars()
+        .take_while(|&ch| left(ch))
+        .take(180)
+        .collect();
+    SourceContext {
+        line: position.line,
+        column: position.column,
+        excerpt,
     }
 }
 

@@ -3,7 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mnemode::{DraftSession, Error, Library, Note, NoteEdit};
+use mnemode::{
+    DraftSession, Error, Library, Note, NoteEdit,
+    markdown::{Markdown, SourceMap},
+};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
@@ -266,6 +269,9 @@ impl Editor {
         };
         match saved {
             Ok(note) => {
+                if body != note.body() {
+                    self.sync_saved_labels(&body, note.body());
+                }
                 self.base = note;
                 self.message = "Saved".into();
                 self.clear_draft()
@@ -278,6 +284,87 @@ impl Editor {
                 false
             }
         }
+    }
+
+    fn sync_saved_labels(&mut self, before: &str, after: &str) {
+        let old = Markdown::parse(before);
+        let new = Markdown::parse(after);
+        let map = SourceMap::new(before);
+        let DataCursor(row, original_column) = self.text.cursor();
+        let selection = self.text.selection_range();
+        let mut edits = Vec::new();
+        for (old, new) in old.native_links.iter().zip(&new.native_links) {
+            let (Some(old), Some(new)) = (&old.label, &new.label) else {
+                continue;
+            };
+            let replacement = &after[new.span.clone()];
+            if &before[old.span.clone()] != replacement
+                && let (Some(start), Some(end)) =
+                    (map.position(old.span.start), map.position(old.span.end))
+            {
+                edits.push((start, end, replacement));
+            }
+        }
+        let relocate = |row: usize, mut column: usize| {
+            for (start, end, replacement) in edits.iter().rev() {
+                if row == start.line && column > start.column {
+                    let width = replacement.chars().count();
+                    column = if column >= end.column {
+                        column - (end.column - start.column) + width
+                    } else {
+                        start.column + (column - start.column).min(width)
+                    };
+                }
+            }
+            column
+        };
+        let column = relocate(row, original_column);
+        let jump = |row: usize, column: usize| {
+            CursorMove::Jump(
+                u16::try_from(row).unwrap_or(u16::MAX),
+                u16::try_from(column).unwrap_or(u16::MAX),
+            )
+        };
+        if edits.iter().all(|(start, end, _)| {
+            end.line <= usize::from(u16::MAX)
+                && end.column <= usize::from(u16::MAX)
+                && start.line == end.line
+        }) {
+            self.text.cancel_selection();
+            for (start, end, replacement) in edits.iter().rev() {
+                self.text.move_cursor(jump(start.line, start.column));
+                self.text.start_selection();
+                self.text.move_cursor(jump(end.line, end.column));
+                self.text.insert_str(replacement);
+            }
+        }
+        if !self
+            .text
+            .lines()
+            .iter()
+            .map(String::as_str)
+            .eq(after.split('\n'))
+        {
+            let search = self
+                .text
+                .search_pattern()
+                .map(|pattern| pattern.as_str().to_owned());
+            self.text = textarea(after);
+            if let Some(search) = search {
+                let _ = self.text.set_search_pattern(search);
+            }
+        }
+        if let Some((start, end)) = selection {
+            let (other_row, other_column) = if (row, original_column) == start {
+                end
+            } else {
+                start
+            };
+            self.text
+                .move_cursor(jump(other_row, relocate(other_row, other_column)));
+            self.text.start_selection();
+        }
+        self.text.move_cursor(jump(row, column));
     }
 
     fn request_switch(&mut self, path: String) {

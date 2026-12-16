@@ -1125,3 +1125,161 @@ fn previews_and_snapshots_cannot_cross_copied_libraries() {
         branch
     );
 }
+
+fn link_digest(note: &mnemode::Note) -> String {
+    note.digest()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn first_section_link_keeps_heading_syntax_and_is_undone_as_one_group() {
+    use mnemode::{HeadingSelection, LinkChoice, LinkEdit, LinkSelection};
+
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let target = library
+        .create_note(
+            "Разделы",
+            None,
+            concat!(
+                "## Повтор {#b2d8}\r\n\r\n",
+                "## Повтор ###\r\n\r\n",
+                "**Исследование**\r\n==============\r\n",
+            ),
+        )
+        .unwrap();
+    let source = library
+        .create_note(
+            "Ссылки",
+            None,
+            &format!("Связь.\n\n[[{}#d4n6]]\n", target.id()),
+        )
+        .unwrap();
+    let source_byte = source.body_range().start + "Связь.".len();
+    let source_digest = link_digest(&source);
+    let target_digest = link_digest(&target);
+    assert_eq!(
+        target
+            .markdown()
+            .headings
+            .iter()
+            .filter(|h| h.anchor.is_some())
+            .count(),
+        1
+    );
+    let second = &target.markdown().headings[1];
+    let choice = || LinkChoice {
+        id: target.id(),
+        heading: Some(HeadingSelection {
+            byte: target.markdown().nodes[second.node].span.start,
+            digest: &target_digest,
+        }),
+    };
+    let selection = || LinkSelection {
+        source: source.id(),
+        digest: &source_digest,
+        span: source_byte..source_byte,
+    };
+    let applied = library
+        .edit_link(selection(), LinkEdit::Insert(choice()))
+        .unwrap();
+    let updated = library.read_note(target.id()).unwrap();
+    let anchor = &updated.markdown().headings[1].anchor.as_ref().unwrap().id;
+    assert_ne!(anchor, "b2d8");
+    assert_ne!(anchor, "d4n6");
+    assert_eq!(
+        updated.body(),
+        target
+            .body()
+            .replace("Повтор ###", &format!("Повтор {{#{anchor}}} ###"))
+    );
+    assert!(
+        library
+            .read_note(source.id())
+            .unwrap()
+            .body()
+            .contains(&format!("[[{}#{anchor}:Повтор]]", target.id()))
+    );
+    assert!(matches!(
+        library.edit_link(selection(), LinkEdit::Insert(choice())),
+        Err(Error::Conflict { .. })
+    ));
+    let operation = applied.operation.unwrap();
+    assert_eq!(
+        library.preview_revision(&operation).unwrap().entries.len(),
+        2
+    );
+    library.undo_revision(&operation).unwrap();
+    assert_eq!(
+        library.read_note(target.id()).unwrap().body(),
+        target.body()
+    );
+    assert_eq!(
+        library.read_note(source.id()).unwrap().body(),
+        source.body()
+    );
+
+    let current = library.read_note(target.id()).unwrap();
+    let digest = link_digest(&current);
+    let position = current.body_range().end;
+    let third = &current.markdown().headings[2];
+    let applied = library
+        .edit_link(
+            LinkSelection {
+                source: current.id(),
+                digest: &digest,
+                span: position..position,
+            },
+            LinkEdit::Insert(LinkChoice {
+                id: current.id(),
+                heading: Some(HeadingSelection {
+                    byte: current.markdown().nodes[third.node].span.start,
+                    digest: &digest,
+                }),
+            }),
+        )
+        .unwrap();
+    let updated = &applied.notes[0];
+    let anchor = &updated.markdown().headings[2].anchor.as_ref().unwrap().id;
+    assert!(updated.body().contains(&format!(
+        "**Исследование** {{#{anchor}}}\r\n==============\r\n"
+    )));
+    assert!(
+        updated
+            .body()
+            .ends_with(&format!("[[{}#{anchor}:Исследование]]", current.id()))
+    );
+}
+
+#[test]
+fn referring_save_refreshes_only_resolved_automatic_labels() {
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let monad = library.read_note("a7f").unwrap();
+    let study = library.read_note("t2j").unwrap();
+    let revised = monad.body().replace("## Monad laws", "## Законы");
+    library
+        .edit_note(
+            &monad,
+            NoteEdit {
+                title: Some("Контекст | монады"),
+                body: Some(&revised),
+            },
+        )
+        .unwrap();
+    assert_eq!(fixture.bytes(STUDY), study.source().as_bytes());
+    let body = format!(
+        "{}\n[[r1e2t3d4:Утраченное]] [[z1o2l3d4:В корзине]] [[a7f3k9m2]]\n",
+        study.body()
+    );
+    let saved = library.autosave(&study, &body).unwrap();
+    assert_eq!(
+        saved.body(),
+        body.replace("a7f3k9m2:Monad", "a7f3k9m2:Контекст \\| монады")
+            .replace("#b2d8:Monad laws", "#b2d8:Законы")
+    );
+    let inbox = library.capture("[[a7f3k9m2:Старое]]").unwrap();
+    assert!(inbox.body().contains("[[a7f3k9m2:Контекст \\| монады]]"));
+}

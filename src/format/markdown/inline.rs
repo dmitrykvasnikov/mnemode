@@ -7,6 +7,17 @@ fn reserved(byte: u8) -> bool {
     matches!(byte, b'\\' | b'[' | b']' | b'#' | b':' | b'|' | b'?')
 }
 
+pub(crate) fn escape_link_text(text: &str) -> String {
+    let mut escaped = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii() && reserved(ch as u8) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
 pub(super) fn valid_anchor(id: &str) -> bool {
     id.len() == 4
         && id.as_bytes()[0].is_ascii_lowercase()

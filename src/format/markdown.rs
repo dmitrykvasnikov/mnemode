@@ -2,6 +2,7 @@
 mod inline;
 mod source;
 
+pub(crate) use inline::escape_link_text;
 pub use source::{PatchError, Position, SourceEdit, SourceMap, Span};
 
 use caseless::Caseless;
@@ -166,6 +167,111 @@ impl Markdown {
     /// Parse standalone Markdown, such as an unsaved body. Spans start at byte zero.
     pub fn parse(body: &str) -> Self {
         Self::parse_body(body, 0)
+    }
+
+    pub(crate) fn heading_text(&self, heading: &Heading, source: &str) -> String {
+        let mut text = String::new();
+        let mut links = self
+            .native_links
+            .iter()
+            .skip_while(|link| link.span.end <= heading.title.start)
+            .peekable();
+        let mut through = heading.title.start;
+        for node in self.nodes[heading.node + 1..]
+            .iter()
+            .take_while(|node| node.span.start < heading.title.end)
+        {
+            if node.span.end <= through {
+                continue;
+            }
+            match &node.kind {
+                NodeKind::Text(value) | NodeKind::InlineCode(value) => {
+                    if let Some(link) = links.next_if(|link| link.span.start == node.span.start) {
+                        let label = match (&link.label, &link.target) {
+                            (Some(label), _) => label.text.as_str(),
+                            (None, NativeTarget::Topic(topic)) => topic,
+                            _ => &source[link.target_span.clone()],
+                        };
+                        text.push_str(label);
+                        through = link.span.end;
+                    } else if node.span.start >= through && node.span.end <= heading.title.end {
+                        text.push_str(value);
+                    } else {
+                        text.push_str(
+                            &source[node.span.start.max(through)
+                                ..node.span.end.min(heading.title.end)],
+                        );
+                    }
+                }
+                NodeKind::SoftBreak | NodeKind::HardBreak => text.push(' '),
+                _ => (),
+            }
+        }
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Contiguous literal prose suitable for a checked source replacement.
+    pub(crate) fn prose_ranges(&self, source: &str) -> Vec<Span> {
+        let mut excluded =
+            self.native_links
+                .iter()
+                .map(|link| link.span.clone())
+                .chain(self.headings.iter().filter_map(|heading| {
+                    heading.anchor.as_ref().map(|anchor| anchor.span.clone())
+                }))
+                .chain(
+                    self.diagnostics
+                        .iter()
+                        .filter(|diagnostic| {
+                            matches!(
+                                diagnostic.kind,
+                                DiagnosticKind::MalformedNativeLink | DiagnosticKind::InvalidAnchor
+                            )
+                        })
+                        .map(|diagnostic| diagnostic.span.clone()),
+                )
+                .collect::<Vec<_>>();
+        excluded.sort_unstable_by_key(|span| span.start);
+        let mut ranges: Vec<Span> = Vec::new();
+        let mut literal = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let skip = matches!(
+                node.kind,
+                NodeKind::CodeBlock { .. }
+                    | NodeKind::HtmlBlock
+                    | NodeKind::Link { .. }
+                    | NodeKind::Image { .. }
+            ) || node.parent.is_some_and(|parent| literal[parent]);
+            literal.push(skip);
+            if skip
+                || !matches!(&node.kind, NodeKind::Text(text) if text == &source[node.span.clone()])
+            {
+                continue;
+            }
+            if let Some(last) = ranges.last_mut().filter(|last| last.end == node.span.start) {
+                last.end = node.span.end;
+            } else {
+                ranges.push(node.span.clone());
+            }
+        }
+        let mut blocked = excluded.iter().peekable();
+        let mut result = Vec::new();
+        for mut span in ranges {
+            while let Some(other) = blocked.peek().filter(|other| other.start < span.end) {
+                if other.start > span.start {
+                    result.push(span.start..other.start);
+                }
+                span.start = span.start.max(other.end);
+                if other.end > span.end {
+                    break;
+                }
+                blocked.next();
+            }
+            if span.start < span.end {
+                result.push(span);
+            }
+        }
+        result
     }
 
     pub(crate) fn parse_body(body: &str, base: usize) -> Self {

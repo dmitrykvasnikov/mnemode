@@ -8,7 +8,8 @@ mod local;
 mod store;
 
 pub use app::{
-    BranchEdit, BranchPreview, ChangeSet, FolderView, Library, NavigationImpact, Note,
+    BranchEdit, BranchPreview, ChangeSet, FallbackChange, FallbackPreview, FolderView,
+    HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, NavigationImpact, Note,
     NoteCandidate, NoteEdit, Revision, RevisionCompanion, RevisionEntry, RevisionPreview,
     TagAction, TagPreview,
 };

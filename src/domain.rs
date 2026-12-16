@@ -32,9 +32,17 @@ pub(crate) fn random_hex_id() -> Result<String, Error> {
 }
 
 pub(crate) fn allocate_short_id(mut taken: impl FnMut(&str) -> bool) -> Result<String, Error> {
+    allocate_id::<8>(|id| !valid_short_id(id) || taken(id))
+}
+
+pub(crate) fn allocate_anchor(taken: impl FnMut(&str) -> bool) -> Result<String, Error> {
+    allocate_id::<4>(taken)
+}
+
+fn allocate_id<const N: usize>(mut taken: impl FnMut(&str) -> bool) -> Result<String, Error> {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     for _ in 0..128 {
-        let mut bytes = [0; 8];
+        let mut bytes = [0; N];
         random(&mut bytes)?;
         // 234 and 252 are multiples of the respective alphabet lengths.
         if bytes[0] >= 234 || bytes[1..].iter().any(|b| *b >= 252) {
@@ -45,7 +53,7 @@ pub(crate) fn allocate_short_id(mut taken: impl FnMut(&str) -> bool) -> Result<S
             .enumerate()
             .map(|(i, b)| ALPHABET[usize::from(*b) % if i == 0 { 26 } else { 36 }] as char)
             .collect();
-        if valid_short_id(&id) && !taken(&id) {
+        if !taken(&id) {
             return Ok(id);
         }
     }

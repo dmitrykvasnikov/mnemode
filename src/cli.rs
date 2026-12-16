@@ -35,6 +35,7 @@ pub(crate) fn run() -> ExitCode {
         .subcommand(metadata::metadata_command())
         .subcommand(metadata::property_command())
         .subcommand(metadata::tag_command())
+        .subcommand(references::command())
         .subcommand(index_command())
         .subcommand(Command::new("doctor").about("Check library health and index freshness without writing"))
         .subcommand(
@@ -114,6 +115,7 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "metadata" => metadata::run_metadata(&open()?, args, &mut output)?,
         "property" => metadata::run_property(&open()?, args, &mut output)?,
         "tag" => metadata::run_tag(&open()?, args, &mut output)?,
+        "link" => references::run(path, open, args, &mut output)?,
         "doctor" => index_report(&index::doctor(path)?, &mut output)?,
         "index" => run_index(path, args, &mut output)?,
         "capture" => {
@@ -485,3 +487,4 @@ impl From<io::Error> for Failure {
 }
 mod metadata;
 mod navigation;
+mod references;
