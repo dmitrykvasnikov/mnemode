@@ -423,6 +423,10 @@ impl NoteEditor {
             .map_or(self.next_check, |at| at.min(self.next_check))
     }
 
+    pub(super) fn read_only(&self) -> bool {
+        self.view == View::Read
+    }
+
     pub(super) fn reviewing(&self) -> bool {
         self.review.is_some()
     }

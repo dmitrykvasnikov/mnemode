@@ -4,9 +4,9 @@ mod properties;
 mod syntax;
 
 use super::{
-    Db, IndexedNote, NoteKind, Report, Snapshot, Sources,
+    Db, IndexedNote, NoteKind, Report, Snapshot, Sources, TagFacet, count_tags,
     projection::{SearchBody, context, excerpt},
-    update_with,
+    tag_key, update_with,
 };
 use crate::{
     Error,
@@ -18,9 +18,10 @@ use jiff::{Timestamp, tz::TimeZone};
 use predicates::{Predicate, Scope};
 use serde::{Serialize, Serializer};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
+pub use syntax::with_tag_filter;
 use syntax::{Kind, diagnostic};
 use unicode_normalization::char::is_combining_mark;
 
@@ -45,6 +46,7 @@ impl Default for FindOptions<'_> {
 pub struct FindResult {
     pub report: Report,
     pub hits: Vec<SearchHit>,
+    pub facets: Vec<TagFacet>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -107,10 +109,27 @@ pub(super) fn find_checked<T>(
     update_with(path, false, &mut |_| true, |sources, db, snapshot| {
         let scope = verify(sources)?;
         let hits = evaluate(sources, db, &snapshot, &groups, query, now, &zone)?;
+        let ids: HashSet<_> = hits.iter().map(|hit| hit.id.as_str()).collect();
+        let mut counts = BTreeMap::new();
+        for note in snapshot
+            .notes
+            .iter()
+            .filter(|note| ids.contains(note.data.id.as_str()))
+        {
+            let tags: BTreeMap<_, _> = note
+                .data
+                .metadata
+                .tags
+                .iter()
+                .map(|tag| (tag_key(tag), tag))
+                .collect();
+            count_tags(&mut counts, tags);
+        }
         Ok((
             FindResult {
                 report: snapshot.report,
                 hits,
+                facets: counts.into_values().collect(),
             },
             scope,
         ))

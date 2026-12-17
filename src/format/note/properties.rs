@@ -81,6 +81,21 @@ pub enum PropertyValue {
 }
 
 impl PropertyValue {
+    /// Return the untagged JSON value accepted by the property edit operation.
+    pub fn edit_value(&self) -> serde_json::Value {
+        use serde_json::Value;
+        match self {
+            Self::Text(value)
+            | Self::Date(value)
+            | Self::DateTime(value)
+            | Self::Url(value)
+            | Self::Note(value) => Value::String(value.clone()),
+            Self::Number(value) => Value::Number(value.clone()),
+            Self::Boolean(value) => Value::Bool(*value),
+            Self::List(values) => Value::Array(values.iter().map(Self::edit_value).collect()),
+        }
+    }
+
     pub(crate) fn note_ids(&self) -> impl Iterator<Item = &str> {
         let elements = match self {
             Self::List(values) => values.as_slice(),

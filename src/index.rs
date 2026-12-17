@@ -10,7 +10,7 @@ mod tests;
 pub use projection::{
     DEFAULT_PREVIEW_LENGTH, Link, LinkTarget, Metadata, NoteData, Section, SourceContext, Task,
 };
-pub use query::{FindOptions, FindResult, SearchHit, SearchPassage, find};
+pub use query::{FindOptions, FindResult, SearchHit, SearchPassage, find, with_tag_filter};
 pub use references::{
     BacklinkSource, Backlinks, LinkOccurrence, LinkStatus, Mention, MissingTopic, ReferenceQueries,
     ReferenceSource,
@@ -713,6 +713,21 @@ fn tag_key(tag: &str) -> String {
     name_key(tag).expect("index contains validated tags")
 }
 
+fn count_tags<'a>(
+    counts: &mut BTreeMap<String, TagFacet>,
+    tags: impl IntoIterator<Item = (String, &'a String)>,
+) {
+    for (key, tag) in tags {
+        counts
+            .entry(key)
+            .or_insert_with(|| TagFacet {
+                tag: tag.clone(),
+                count: 0,
+            })
+            .count += 1;
+    }
+}
+
 fn apply_filter(
     companion: &Companion,
     snapshot: &mut Snapshot,
@@ -749,15 +764,7 @@ fn apply_filter(
         if !selected.iter().all(|tag| tags.contains_key(tag)) {
             return false;
         }
-        for (key, tag) in tags {
-            counts
-                .entry(key)
-                .or_insert_with(|| TagFacet {
-                    tag: tag.clone(),
-                    count: 0,
-                })
-                .count += 1;
-        }
+        count_tags(&mut counts, tags);
         true
     });
     snapshot.facets = counts.into_values().collect();

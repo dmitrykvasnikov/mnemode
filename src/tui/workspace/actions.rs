@@ -1,5 +1,5 @@
 use super::*;
-use mnemode::{Error, index};
+use mnemode::Error;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 impl Workspace {
@@ -22,7 +22,7 @@ impl Workspace {
         });
     }
 
-    fn dispatch(&mut self, command: Command) -> bool {
+    pub(super) fn dispatch(&mut self, command: Command) -> bool {
         if !self.available(command) {
             return false;
         }
@@ -40,7 +40,8 @@ impl Workspace {
                 }
             }
             NewNote => self.prompt(command, "Note title"),
-            Search => self.prompt(command, "Search library"),
+            Search => self.search_dialog(String::new(), None),
+            Knowledge(command) => self.knowledge_command(command),
             Scratch => self.open_scratch(),
             ClearScratch => {
                 if let Content::Scratch(scratch) = &mut self.active_mut().content {
@@ -219,7 +220,7 @@ impl Workspace {
         false
     }
 
-    fn show_view(&mut self, result: Result<View, Error>) {
+    pub(super) fn show_view(&mut self, result: Result<View, Error>) {
         match result {
             Ok(view) => self.open_content(Content::View(view)),
             Err(error) => self.message = format!("Read failed. {error}"),
@@ -237,13 +238,6 @@ impl Workspace {
                 Ok(note) => self.open_note(note),
                 Err(error) => self.message = format!("New note failed. {error}"),
             },
-            Search if self.flush() => {
-                let result = self
-                    .library()
-                    .search(input, Default::default())
-                    .map(|result| views::search(input, result));
-                self.show_view(result);
-            }
             ConvertScratch if self.flush() => {
                 let Content::Scratch(scratch) = &self.active().content else {
                     unreachable!()
@@ -264,45 +258,18 @@ impl Workspace {
         }
     }
 
-    fn follow(&mut self, target: Target) -> bool {
+    pub(super) fn follow(&mut self, target: Target) -> bool {
         match target {
             Target::Command(command) => return self.dispatch(command),
             Target::Note(id) => match self.library().read_note(&id) {
                 Ok(note) => self.open_note(note),
                 Err(error) => self.message = format!("Open failed. {error}"),
             },
-            Target::Saved(id) if self.flush() => {
-                let result = self
-                    .library()
-                    .run_search(&id, Default::default())
-                    .map(|result| views::search("Saved search", result));
-                self.show_view(result);
-            }
-            Target::Tag(tag) if self.flush() => {
-                let result = index::filter(
-                    self.library().path(),
-                    index::MetadataFilter {
-                        tags: &[&tag],
-                        ..Default::default()
-                    },
-                )
-                .map(|result| {
-                    View::new(
-                        format!("Tag · {tag}"),
-                        result
-                            .notes
-                            .into_iter()
-                            .map(|note| {
-                                Row::new(
-                                    format!("{} [{}]", note.data.title, note.data.id),
-                                    Target::Note(note.data.id),
-                                )
-                            })
-                            .collect(),
-                    )
-                });
-                self.show_view(result);
-            }
+            Target::Saved(id) => self.open_saved_search(&id),
+            Target::Tag(tag) => self.run_tag_search(&tag),
+            Target::Folder(id) => self.open_folder(&id),
+            Target::Jump(jump) => self.jump(jump),
+            Target::Knowledge(action) => self.knowledge_action(*action),
             Target::Cursor(cursor) => {
                 if matches!(&self.active().content, Content::Note(note) if !note.reviewing()) {
                     self.remember();
@@ -337,7 +304,11 @@ impl Workspace {
         {
             return false;
         }
+        if let Overlay::Knowledge(dialog) = overlay {
+            return self.handle_knowledge(*dialog, event);
+        }
         match &mut overlay {
+            Overlay::Knowledge(_) => unreachable!(),
             Overlay::Picker {
                 picker,
                 query,
@@ -439,6 +410,9 @@ impl Workspace {
                 (KeyCode::F(5), KeyModifiers::NONE) => Some(Forward),
                 (KeyCode::F(6), KeyModifiers::NONE) => Some(CycleFocus),
                 (KeyCode::Char('l'), KeyModifiers::CONTROL) => Some(OpenLibrary),
+                (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
+                    Some(Knowledge(knowledge::Command::Switch))
+                }
                 (KeyCode::Char('q'), KeyModifiers::CONTROL) => Some(Quit),
                 (KeyCode::Char('s'), KeyModifiers::CONTROL) => Some(Save),
                 _ => None,
@@ -504,8 +478,13 @@ impl Workspace {
     }
 }
 
-fn edit_input(input: &mut String, event: &Event) -> bool {
+pub(super) fn edit_input(input: &mut String, event: &Event) -> bool {
     match event {
+        Event::Key(KeyEvent {
+            code: KeyCode::Char('u'),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        }) => !std::mem::take(input).is_empty(),
         Event::Key(KeyEvent {
             code: KeyCode::Backspace,
             ..

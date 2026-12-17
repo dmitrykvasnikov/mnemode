@@ -108,6 +108,27 @@ impl Library {
         self.edit_metadata(base, MetadataEdit::AddTag(tag))
     }
 
+    pub fn remove_tag(&self, base: &Note, tag: &str) -> Result<Note, Error> {
+        let expected = key(tag)?;
+        let metadata = base
+            .doc
+            .metadata
+            .as_ref()
+            .map_err(|detail| Error::invalid(Some(&base.path), *detail))?;
+        let index = metadata
+            .tags
+            .iter()
+            .position(|tag| name_key(tag).as_ref() == Ok(&expected))
+            .ok_or_else(|| Error::missing(format!("note has no tag {tag:?}")))?;
+        self.edit_metadata(
+            base,
+            MetadataEdit::ChangeTag {
+                index,
+                replacement: None,
+            },
+        )
+    }
+
     pub(super) fn edit_metadata(&self, base: &Note, edit: MetadataEdit<'_>) -> Result<Note, Error> {
         if base.scope != self.scope {
             return Err(Error::conflict(

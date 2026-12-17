@@ -159,6 +159,28 @@ pub(super) fn parse(query: &str) -> Result<Vec<Vec<Atom>>, Error> {
     Ok(groups)
 }
 
+/// Intersect a tag with an entire query, including every arm of a disjunction.
+pub fn with_tag_filter(query: &str, tag: &str) -> Result<String, Error> {
+    parse(query)?;
+    let filter = format!("#\"{}\"", tag.replace('\\', "\\\\").replace('"', "\\\""));
+    let mut arms = Vec::new();
+    let mut begin = 0;
+    let mut end = 0;
+    while let Some((offset, _)) = query[end..]
+        .char_indices()
+        .find(|&(_, ch)| !ch.is_whitespace())
+    {
+        let start = end + offset;
+        end = scan(query, start)?.0;
+        if &query[start..end] == "OR" {
+            arms.push(format!("{} {filter}", query[begin..start].trim()));
+            begin = end;
+        }
+    }
+    arms.push(format!("{} {filter}", query[begin..].trim()));
+    Ok(arms.join(" OR "))
+}
+
 fn scan(query: &str, start: usize) -> Result<(usize, Option<usize>), Error> {
     let mut chars = query[start..].char_indices().peekable();
     let mut quote = None;

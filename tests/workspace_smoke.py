@@ -116,7 +116,7 @@ def workspace(args):
         command(term, "Toggle tabs")
         term.expect_screen("Home  Saved searches")
         # Set the note cursor to the end of the second line.
-        term.send(DOWN + END)
+        term.send(b"\x1b[1;5H" + DOWN + END)  # Ctrl+Home, then the second line.
         command(term, "Open Scratch")
         term.expect_screen("Scratch clean")
         term.send(BACK)

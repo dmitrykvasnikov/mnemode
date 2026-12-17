@@ -1,4 +1,5 @@
 mod actions;
+pub(super) mod knowledge;
 mod render;
 
 use std::{
@@ -7,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use knowledge::Dialog;
 use mnemode::{Library, Note, index};
 use ratatui_textarea::{DataCursor, TextArea};
 
@@ -142,6 +144,7 @@ enum Overlay {
         label: &'static str,
     },
     Confirm(Pending),
+    Knowledge(Box<Dialog>),
 }
 
 enum Pending {
@@ -272,6 +275,10 @@ impl Workspace {
     }
 
     fn activate(&mut self, id: usize) {
+        self.activate_with_query(id, None);
+    }
+
+    fn activate_with_query(&mut self, id: usize, query: Option<&str>) {
         self.active = id;
         self.recent.retain(|entry| *entry != id);
         self.recent.insert(0, id);
@@ -285,7 +292,7 @@ impl Workspace {
                 }
                 note.refresh_labels(library);
                 // Private history is optional for opening and editing a note.
-                let _ = library.open_switch_note(note.base.id(), None);
+                let _ = library.open_switch_note(note.base.id(), query);
             }
             Content::Scratch(scratch) if !scratch.dirty() => match library.read_scratch() {
                 Ok(body) if body != scratch.saved => {
@@ -609,6 +616,7 @@ impl Workspace {
         let mut rows = match picker {
             Picker::Palette => COMMANDS
                 .iter()
+                .chain(knowledge::COMMANDS)
                 .filter(|(cmd, _)| self.available(*cmd))
                 .map(|(cmd, label)| Row::new(*label, Target::Command(*cmd)))
                 .collect::<Vec<_>>(),
@@ -634,10 +642,8 @@ impl Workspace {
         // keeping MRU order among buffer matches of the same kind.
         rows.retain(|row| row.matches(query));
         rows.sort_by_key(|row| row.rank(query));
-        View {
-            title: picker.title().into(),
-            selected: selected.min(rows.len().saturating_sub(1)),
-            rows,
-        }
+        let mut view = View::new(picker.title(), rows);
+        view.selected = selected.min(view.rows.len().saturating_sub(1));
+        view
     }
 }

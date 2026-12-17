@@ -161,6 +161,7 @@ Run `mnemode --library /path/to/library` from a terminal. Home starts with Inbox
 |---|---|
 | F1 | Open the command palette. Type part of a command name, use the arrows to select, and press Enter. Esc returns focus to the pane that opened it. |
 | F2 | Open the fuzzy, most-recent-first buffer list. Note IDs distinguish titles that match. Use **List modified buffers** in the palette to show only unsaved work. |
+| Ctrl+P | Open the [Quick switcher](#keyboard-knowledge-navigation) for notes in the active library. |
 | F3 / Shift+F3 | Move to the next or previous in-note find match, wrapping at either end. |
 | F4 / F5 | Go back or forward through open locations, restoring the cursor or selected row. Closing a buffer removes its locations from navigation history. |
 | F6 | Cycle focus through the editor and visible sidebars. |
@@ -169,9 +170,9 @@ Run `mnemode --library /path/to/library` from a terminal. Home starts with Inbox
 | Ctrl+L | Enter the path of another library. Home opens in the destination after the current buffer is saved or its verified draft is kept. |
 | Ctrl+Q | Flush edits and quit. On a failed note save, Esc returns, `k` keeps a verified draft if available and `d` explicitly discards the edits. A competing edit opens the comparison below. |
 
-Notes open in [Styled edit](#edit-and-read-a-note). Use **Search library** to open a result buffer from a shared [find query](#search-text-and-filter-notes), or open a saved query from Home. Press Enter on a result to open its note. Buffer commands include **Previous buffer**, **Next buffer**, **Last used buffer**, **Toggle buffer pin**, **Close buffer**, **Close other buffers** and **Reopen last closed buffer**. Closing a buffer leaves its note on disk. A blocked close lets you return to the buffer or press `k` if its private checkpoint can be verified. **Close other buffers** keeps pinned buffers and Home.
+Notes open in [Styled edit](#edit-and-read-a-note). Use **Search library** to open a result buffer from a shared [find query](#search-text-and-filter-notes), or open a saved query from Home. Press Enter on a result to open its matching passage. Buffer commands include **Previous buffer**, **Next buffer**, **Last used buffer**, **Toggle buffer pin**, **Close buffer**, **Close other buffers** and **Reopen last closed buffer**. Closing a buffer leaves its note on disk. A blocked close lets you return to the buffer or press `k` if its private checkpoint can be verified. **Close other buffers** keeps pinned buffers and Home.
 
-Use **Toggle navigation sidebar** to browse the virtual tree, bookmarks, tags, Broken links and Trash. The **Toggle inspector** command shows the current note's outline and read-only context. Focus it with F6, switch sections with Left and Right, and press Enter on an outline entry to go to its heading. At 80×24 the editor and status stay visible with the panels open. Narrow terminals show the focused pane at full width. **Toggle focus mode** hides the sidebars and tabs temporarily. **Toggle tabs** stores a private preference for this library. Open buffers, pins, cursor history and sidebar arrangement are session state.
+Use **Toggle navigation sidebar** to browse the virtual tree, bookmarks, tags, Broken links and Trash. The **Toggle inspector** command shows the current note's outline, metadata, related notes, backlinks, References and attachment context. Focus it with F6, switch sections with Left and Right, and press Enter on an outline entry to go to its heading. At 80×24 the editor and status stay visible with the panels open. Narrow terminals show the focused pane at full width. **Toggle focus mode** hides the sidebars and tabs temporarily. **Toggle tabs** stores a private preference for this library. Open buffers, pins, cursor history and sidebar arrangement are session state.
 
 Use **Open Scratch** for private writing. Scratch writes on each edit to `scratch.md` in the same private scope as the draft registry. It has no note ID and stays outside search and task results. **Clear Scratch** is undoable in the open buffer with Ctrl+U. **Convert Scratch to note** asks for a title, saves a regular note, then clears the matching Scratch version. After an interruption, repeat the conversion with its original title and text. If conversion reports a changed target, compare the saved note and Scratch before editing either. If another session changes Scratch first, the terminal keeps your text in the current buffer. Use **Recover Scratch as note** to save that version under a separate title and return to the latest shared Scratch.
 
@@ -185,6 +186,7 @@ python3 tests/terminal_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/recovery_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/workspace_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/editor_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+python3 tests/knowledge_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 ```
 
 ## Edit and read a note
@@ -200,6 +202,39 @@ Edit a resolved fixed label in place. If you type a reserved character, the edit
 Ctrl+C and Ctrl+X copy and cut selected Markdown into the in-app clipboard. Ctrl+V pastes it. Your terminal's usual paste shortcut inserts text from the host clipboard. Launch with `MNEMODE_OSC52=1` to also send clipboard payloads up to 64 KiB to a terminal that supports OSC 52. The in-app copy remains available if the terminal ignores the request. The in-app clipboard lasts until you quit or switch libraries.
 
 Place the cursor in a fenced or indented code block and run **Copy code block** to copy its code and line endings without the enclosing Markdown fences or container indentation. Basic highlighting covers fences marked Rust, Python, JavaScript, TypeScript, C, C++, shell and JSON. **Jump to footnote** goes from a reference to its definition and back to the original reference. Callouts spell out their type and highlights use text emphasis in monochrome. Use `NO_COLOR=1` at launch or **Toggle editor color** in the palette.
+
+
+## Keyboard knowledge navigation
+
+Open commands with F1, type the command name and press Enter. In lists, use Up and Down to select a row, Enter to open it and Esc to dismiss an overlay. In forms, Tab and Shift+Tab select fields, Ctrl+U clears the active field and Enter submits. Validation leaves the form available for correction. F4 and F5 move back and forward through visits, restoring the source cursor or selected result.
+
+| Operation | Keyboard route |
+|---|---|
+| Browse folders and overviews | Run **Browse folders** or open the navigation sidebar and focus it with F6. Enter a folder. Its assigned overview appears first, followed by **Folder actions**, child folders and notes. |
+| Create, move or remove folders | Run **Create folder** or use **Folder actions** for child creation, rename, move and removal. Review the affected paths and choose **Apply reviewed folder change**. A populated folder needs a destination for refiling before removal. |
+| Set or clear an overview | Open **Folder actions** and choose **Choose overview** or **Clear overview**. The first action lists direct notes. **New note here** creates a note in the folder. |
+| Edit metadata | Run **Edit metadata** or use the inspector's **Properties** section. Select the title, move, description, aliases, a tag or a declared property. Enter aliases as a JSON string array and typed properties as JSON values. A blank property or description clears it. **Define property** takes a name and a type from the [property type table](#edit-and-filter-note-metadata). |
+| Find and bookmark a note | Press Ctrl+P or run **Quick switcher**. Type a title, alias, abbreviation, path or full ID. Choose by virtual path when labels match. Use **Toggle bookmark** in a note and **Open bookmarks** to browse the list. An empty switcher lists recent notes. |
+| Insert or follow a stable link | Use **Insert link** at the cursor. Choose a note by path, then **Whole note** or a heading by line. **Follow link at cursor** opens the destination. **Edit link at cursor** offers target selection, removal or conversion to an unresolved topic as applicable. **Edit link label** controls fixed wording. |
+| Review backlinks, related notes and References | Use the named commands or the corresponding inspector sections. Backlinks list each source and its reference kinds. Select an inline occurrence to jump to its passage. **Add related note** and **Remove related** offer reciprocal choices when applicable. **Add external reference** edits title, URL and comment. Select an existing reference to edit it or clear its URL to remove it. URLs remain inert. |
+| Resolve a missing topic or repair a broken link | Use **Missing notes**, open a topic and choose **Resolve in…** on the occurrence to edit. Choose an existing target by path and select the whole note or a heading. **Create target note** makes a regular note, then the chooser can bind the occurrence. In **Broken links**, open a row to reach its source, choose a replacement, remove it or explicitly convert it to a topic. |
+| Filter by tags | Use **Browse tags** to start with a tag. **Folder actions → Filter tags in this branch** scopes the choices to a subtree. From results, **Search options → Add tag filter** lists remaining tags and counts among matching notes. **Browse tags** also offers reviewed rename and merge operations. |
+| Search and save a query | Run **Search library**. Tab opens completions for query fields, folder paths, tags and supported predicate values. Select a completion with Enter, then press Enter again to run the query. Results show paths and snippets. **Search options** can rerun, edit, add a tag or save the query by name. Open **Saved searches** to run it again, or use **Search options** on the selected saved search to edit, rename or delete it. |
+| Trash, restore or purge a note | In the active note, run **Move note to Trash** and review the referring sources. **Open Trash** lists notes by former home and title. Open a row to restore with an optional destination and title, or review permanent removal and type the full ID. The purge form accepts an optional backup path. |
+
+### W2 walkthrough · Reference integrity
+
+Use a disposable copy of [the format-v1 library](../examples/format-v1/README.md). In the quick switcher, open `a7f3k9m2`. Use **Edit metadata → Title** to rename Monad to `Монада`. Use **Replace in note** to change the heading text `Monad laws` to `Законы монады`, then save. From Study log (`t2j7v4p6`), find each dynamic, fixed and section label and run **Follow link at cursor**. Use F4 to return to the same source location and F5 to revisit the destination. Read the updated labels, unchanged target IDs and section anchor with `link outgoing t2j7v4p6`.
+
+Move the target to Trash, confirm the preview and review `link trashed`. Restore it from **Open Trash**, then read the same links with `link outgoing t2j7v4p6`. In the disposable copy, move it to Trash again and permanently remove it. Check **Broken links** and `link broken` for the purged ID. Check **Missing notes** and `link missing` for `Category theory`. Select that topic, choose its Study log occurrence and bind it to an existing note such as Inbox. Read the resolved occurrence and the remaining broken links from the CLI.
+
+### W3 walkthrough · Alias paths and passages
+
+Create `/Теория` and `/Практика` in a disposable library. Create a note titled `Monad` in each folder, add the alias `Монада` to both and put `точный проход` in each body. Give only the theory note the tag `типы`. Enter `Монада` in the quick switcher and choose the theory note by path. Try `mnd` and then paste either exact ID to check ranking. Run `"точный проход" folder:"/Теория"` in **Search library** and select a passage. Use F4 and F5 to verify the result row and source location. Use **Search options → Add tag filter**, choose `типы`, and save the result as `Теория и типы`. Run it from **Saved searches**. Compare `metadata show ID` and `search run 'Теория и типы' --json` with the TUI results. Make a change that affects the match and rerun the saved search to see current results.
+
+The [knowledge smoke test](../tests/knowledge_smoke.py) runs these workflows and checks CLI parity. If a passage's source changes after a results or reference view opens, rerun the query or reopen the reference list before jumping again.
+
+Use the CLI for bulk fallback refresh previews, unlinked mention discovery and binding, explicit saved-query rewrites during folder moves, or purging all of Trash. The TUI resolves one reviewed occurrence at a time. Reference entries open for editing inside Mnemode. [Task 24](../tasks/24.md) adds structural editing, [Task 26](../tasks/26.md) handles merging colliding notes, and [Task 38](../tasks/38.md) covers smart-folder placement. See the [Task 20 handoff](../sessions/20.md) for remaining limits.
 
 ## Recover an interrupted edit
 
@@ -344,7 +379,7 @@ Save prints a permanent search ID. Edit, rename, delete and run accept that full
 
 Successful `find` and `search run` executions record their query in private state. `search history` prints up to 100 distinct query strings, newest first. Switcher ranking uses up to 200 recent notes and 100 query selections. That history is private to the canonical library root and library ID, including when a library is copied to another root. It lives in `discovery.json` in the library's user state directory and survives cache loss.
 
-Clients can call `Library::saved_searches`, `save_search`, `edit_search`, `rename_search`, `delete_search`, `run_search` and `search_history`. `Library::search` runs an ad hoc query and records it for the client. The terminal UI will consume these operations in later navigation work. Smart-folder placement is [Task 38](../tasks/38.md).
+Clients can call `Library::saved_searches`, `save_search`, `edit_search`, `rename_search`, `delete_search`, `run_search` and `search_history`. `Library::search` runs an ad hoc query and records it for the client. The [terminal workspace](#keyboard-knowledge-navigation) uses the same operations. Smart-folder placement is [Task 38](../tasks/38.md).
 
 ## Edit and filter note metadata
 
@@ -378,7 +413,7 @@ Use the following type names and JSON argument forms. Keep the shell quotes arou
 | `note` | `'"a7f3k9m2"'` |
 | `list<T>` | `'["типы", "законы"]'` for `list<text>`, or `'[]'` for any scalar list type |
 
-Field names are exact. Alias and tag matching trims whitespace, normalizes Unicode and folds case. Folder filters resolve full IDs, unique prefixes or absolute virtual paths. `/` includes all ordinary folders. Each facet counts matching notes once per tag, so adding a filter can narrow both the note set and the facet choices. Body hashtags, code and restorable Trash stay outside tag edits. Use `history undo` to reverse a tag group while its saved sources are still current. Topic binding, query syntax and editor metadata controls have separate delivery tasks.
+Field names are exact. Alias and tag matching trims whitespace, normalizes Unicode and folds case. Folder filters resolve full IDs, unique prefixes or absolute virtual paths. `/` includes all ordinary folders. Each facet counts matching notes once per tag, so adding a filter can narrow both the note set and the facet choices. Body hashtags, code and restorable Trash stay outside tag edits. Use `history undo` to reverse a tag group while its saved sources are still current. Use the [metadata form](#keyboard-knowledge-navigation) for note edits inside the terminal workspace.
 
 Undeclared property values remain in the Markdown source. `doctor` and `metadata show` report them without typed interpretation. Generated previews stay in memory or the disposable database. URL values are validated as absolute internationalized identifiers and remain inert. The shared `Library` API exposes metadata inspection, checked metadata edits, alias candidates and tag plans. `NoteData::property_references` and `Snapshot::property_backlinks` expose indexed references from declared note fields, including list items. An ordinary source contributes one backlink per field for a given target even if a list repeats the ID.
 

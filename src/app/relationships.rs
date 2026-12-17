@@ -40,6 +40,15 @@ impl RelatedEdit {
     }
 }
 
+impl Note {
+    pub fn external_references(&self) -> Result<&[ExternalReference], Error> {
+        self.doc
+            .references
+            .as_deref()
+            .map_err(|detail| Error::invalid(Some(&self.path), detail.as_str()))
+    }
+}
+
 impl Library {
     pub fn related_preference(&self, action: RelatedAction) -> Result<Option<bool>, Error> {
         crate::local::read_choice(self.path(), self.id(), action.preference_file())
@@ -160,12 +169,7 @@ impl Library {
     }
 
     pub fn external_references(&self, id: &str) -> Result<Vec<ExternalReference>, Error> {
-        let (_, _guard, companion, mut inventory) = self.scan(false)?;
-        let entry = inventory.lookup(id, &companion)?;
-        entry
-            .doc
-            .references
-            .map_err(|detail| Error::invalid(Some(&entry.path), detail))
+        Ok(self.read_note(id)?.external_references()?.to_vec())
     }
 
     pub fn set_external_references(

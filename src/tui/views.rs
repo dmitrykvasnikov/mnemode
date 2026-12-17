@@ -13,7 +13,10 @@ use ratatui::{
 };
 use ratatui_textarea::{DataCursor, TextArea};
 
-use super::note::EditorCommand;
+use super::{
+    note::EditorCommand,
+    workspace::knowledge::{self, Action, Jump},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
@@ -53,6 +56,7 @@ pub(super) enum Command {
     Tasks,
     Save,
     Editor(EditorCommand),
+    Knowledge(knowledge::Command),
     Color,
     Quit,
 }
@@ -64,6 +68,7 @@ impl Command {
             OpenLibrary | CreateLibrary | Quit | Color => true,
             Save => note || scratch,
             Editor(_) => note,
+            Knowledge(command) => library && (!command.needs_note() || note),
             ClearScratch | ConvertScratch | RecoverScratch => scratch,
             _ => library,
         }
@@ -139,6 +144,9 @@ pub(super) enum Target {
     Note(String),
     Saved(String),
     Tag(String),
+    Folder(String),
+    Jump(Jump),
+    Knowledge(Box<Action>),
     Cursor(DataCursor),
     Buffer(usize),
     None,
@@ -157,12 +165,16 @@ impl Row {
         }
     }
 
-    fn note(title: &str, id: &str, path: &str) -> Self {
+    pub fn note(title: &str, id: &str, path: &str) -> Self {
         Self::new(format!("{title} [{id}]  {path}"), Target::Note(id.into()))
     }
 
-    fn text(label: impl Into<String>) -> Self {
+    pub fn text(label: impl Into<String>) -> Self {
         Self::new(label, Target::None)
+    }
+
+    pub fn knowledge(label: impl Into<String>, action: Action) -> Self {
+        Self::new(label, Target::Knowledge(Box::new(action)))
     }
 
     pub fn rank(&self, query: &str) -> u8 {
@@ -189,10 +201,23 @@ impl Row {
     }
 }
 
+pub(super) enum ViewContext {
+    Plain,
+    Library(Command),
+    Folder(String),
+    Management(Command, String),
+    Topic(String),
+    Search {
+        query: String,
+        saved: Option<String>,
+    },
+}
+
 pub(super) struct View {
     pub title: String,
     pub rows: Vec<Row>,
     pub selected: usize,
+    pub context: ViewContext,
 }
 
 impl View {
@@ -201,7 +226,13 @@ impl View {
             title: title.into(),
             rows,
             selected: 0,
+            context: ViewContext::Plain,
         }
+    }
+
+    pub fn with_context(mut self, context: ViewContext) -> Self {
+        self.context = context;
+        self
     }
 
     pub fn target(&self) -> Option<Target> {
@@ -294,7 +325,7 @@ pub(super) fn sidebar(library: &Library) -> Result<View, Error> {
         let indent = " ".repeat(folder.depth);
         rows.push(Row::new(
             format!("{indent}{}", folder.path),
-            folder.overview.map(Target::Note).unwrap_or(Target::None),
+            Target::Folder(folder.id),
         ));
         rows.extend(folder.notes.iter().map(|note| {
             Row::new(
@@ -346,7 +377,7 @@ pub(super) fn library_view(library: &Library, command: Command) -> Result<View, 
             library
                 .trashed_notes()?
                 .into_iter()
-                .map(|note| Row::text(format!("{} [{}]", note.title, note.id)))
+                .map(knowledge::trash_row)
                 .collect(),
         ),
         Tags => (
@@ -360,6 +391,7 @@ pub(super) fn library_view(library: &Library, command: Command) -> Result<View, 
                         Target::Tag(facet.tag),
                     )
                 })
+                .chain(knowledge::tag_actions())
                 .collect(),
         ),
         Tasks => (
@@ -384,58 +416,61 @@ pub(super) fn library_view(library: &Library, command: Command) -> Result<View, 
                 })
                 .collect(),
         ),
-        Missing => (
-            "Missing notes",
-            index::refresh(library.path())?
-                .references()
-                .missing()
-                .iter()
-                .map(|topic| {
-                    Row::new(
-                        format!("{}  ({} sources)", topic.topic, topic.source_count),
-                        Target::Note(topic.occurrences[0].source.id.into()),
-                    )
-                })
-                .collect(),
-        ),
-        Broken => (
-            "Broken links",
-            index::refresh(library.path())?
-                .references()
-                .broken()
-                .iter()
-                .map(|link| {
-                    Row::new(
-                        format!("{}  in {}", link.label, link.source.title),
-                        Target::Note(link.source.id.into()),
-                    )
-                })
-                .collect(),
-        ),
+        Missing => ("Missing notes", knowledge::missing_rows(library)?),
+        Broken => ("Broken links", knowledge::broken_rows(library)?),
         _ => unreachable!("command has no library view"),
     };
-    Ok(View::new(title, rows))
+    Ok(View::new(title, rows).with_context(ViewContext::Library(command)))
 }
 
-pub(super) fn search(title: &str, result: FindResult) -> View {
-    let mut rows: Vec<_> = result
-        .hits
-        .into_iter()
-        .map(|hit| {
-            let passage = hit
-                .passages
-                .first()
-                .map_or_else(|| hit.preview.as_str(), |passage| passage.excerpt.as_str());
-            Row::new(
-                format!("{} [{}]  {}  {passage}", hit.title, hit.id, hit.folder_path),
-                Target::Note(hit.id),
-            )
-        })
-        .collect();
+pub(super) fn search(
+    title: &str,
+    query: String,
+    saved: Option<String>,
+    result: FindResult,
+) -> View {
+    let mut rows = vec![Row::knowledge("Search options", Action::SearchOptions)];
     if !result.report.complete {
-        rows.insert(0, Row::text("Partial coverage. Run doctor for details."));
+        rows.push(Row::text("Partial coverage. Run doctor for details."));
     }
-    View::new(format!("Results · {title}"), rows)
+    if result.hits.is_empty() {
+        rows.push(Row::text("No matching notes"));
+    }
+    for hit in result.hits {
+        let path = format!("{} · {}", hit.folder_path, hit.title);
+        if hit.passages.is_empty() {
+            rows.push(Row::new(
+                format!("{path}  {}", hit.preview),
+                Target::Note(hit.id),
+            ));
+        } else {
+            for passage in hit.passages {
+                rows.push(Row::new(
+                    format!(
+                        "{path}  L{}:{}  {}",
+                        passage.line + 1,
+                        passage.column + 1,
+                        passage.excerpt
+                    ),
+                    Target::Jump(Jump {
+                        id: hit.id.clone(),
+                        digest: hit.digest.clone(),
+                        at: passage.span.start,
+                    }),
+                ));
+            }
+        }
+    }
+    let mut view = View::new(format!("Results · {title}"), rows)
+        .with_context(ViewContext::Search { query, saved });
+    if let Some(first_hit) = view
+        .rows
+        .iter()
+        .position(|row| matches!(row.target, Target::Note(_) | Target::Jump(_)))
+    {
+        view.selected = first_hit;
+    }
+    view
 }
 
 pub(super) const INSPECTOR_TABS: &[&str] = &[
@@ -470,43 +505,10 @@ pub(super) fn inspector(
                 })
                 .collect()
         }
-        1 => library
-            .inspect_metadata(id, 0)?
-            .properties
-            .into_iter()
-            .map(|(name, value)| {
-                Row::text(format!(
-                    "{name} = {}",
-                    serde_json::to_value(value).expect("serializable property")
-                ))
-            })
-            .collect(),
-        2 => library
-            .related_notes(id)?
-            .into_iter()
-            .map(|target| match library.read_note(&target) {
-                Ok(note) => Row::note(note.title(), &target, ""),
-                Err(_) => Row::text(format!("Unavailable [{target}]")),
-            })
-            .collect(),
-        3 => index::refresh(library.path())?
-            .references()
-            .backlinks(id)?
-            .sources
-            .iter()
-            .map(|entry| {
-                Row::note(
-                    entry.source.title,
-                    entry.source.id,
-                    entry.source.folder_path.unwrap_or(""),
-                )
-            })
-            .collect(),
-        4 => library
-            .external_references(id)?
-            .into_iter()
-            .map(|reference| Row::text(format!("{}  {}", reference.title, reference.url)))
-            .collect(),
+        1 => knowledge::metadata_rows(library, id)?,
+        2 => knowledge::related_rows(library, id)?,
+        3 => knowledge::backlink_rows(library, id)?,
+        4 => knowledge::reference_rows(library, id)?,
         5 => library
             .inspect_metadata(id, 0)?
             .managed

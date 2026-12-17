@@ -10,8 +10,12 @@ use ratatui::{
 impl Workspace {
     pub fn render(&self, frame: &mut Frame) {
         let area = frame.area();
+        let message_width = Line::from(self.message.as_str()).width();
         let detailed_status = self.message.contains("failed.")
-            || matches!(&self.active().content, Content::Note(note) if note.status().width() > usize::from(area.width));
+            || message_width > usize::from(area.width)
+            || (self.overlay.is_none()
+                && matches!(&self.active().content, Content::Note(note)
+                    if note.status().width() + message_width > usize::from(area.width)));
         let status_rows = if detailed_status && area.height >= 8 {
             3
         } else {
@@ -118,6 +122,10 @@ impl Workspace {
                 Overlay::Prompt { label, input, .. } => {
                     line = Line::from(format!("{label}: {input}"));
                 }
+                Overlay::Knowledge(dialog) => {
+                    let overlay_area = if body.height >= 6 { body } else { main };
+                    line = dialog.render(frame, overlay_area, &self.message);
+                }
                 Overlay::Confirm(pending) => {
                     let action = match pending {
                         Pending::Close => "Close paused.",
@@ -128,9 +136,10 @@ impl Workspace {
             }
         }
         frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), status);
-        let keys = match self.overlay {
+        let keys = match &self.overlay {
             Some(Overlay::Picker { .. }) => "Type to filter   Up/Down Select",
             Some(Overlay::Prompt { .. }) => "Enter Confirm   Esc Return",
+            Some(Overlay::Knowledge(dialog)) => dialog.help(),
             Some(Overlay::Confirm(_)) => "k Keep verified draft   Esc Cancel",
             None => match &self.active().content {
                 Content::Note(note)
