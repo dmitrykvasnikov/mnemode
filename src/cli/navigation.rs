@@ -5,7 +5,7 @@ use mnemode::{
     external::{EditCopy, Editor},
     settings::EditorCommand,
 };
-use std::io::{self, Read, Write};
+use std::io::Write;
 
 fn required(name: &'static str) -> Arg {
     Arg::new(name).required(true)
@@ -78,13 +78,12 @@ pub(super) fn note_command() -> Command {
     Command::new("note")
         .about("Create notes and change their titles or virtual homes")
         .subcommand_required(true)
-        .subcommand(
+        .subcommand(super::capture::choices(
             Command::new("new")
                 .about("Create a note and print its ID")
                 .arg(required("title"))
-                .arg(option("folder"))
                 .arg(option("text").help("Markdown text, or omit to read a nonterminal stdin")),
-        )
+        ))
         .subcommand(
             Command::new("edit")
                 .about("Edit a private note copy in the trusted external editor")
@@ -143,26 +142,9 @@ pub(super) fn run_note(
     args: &ArgMatches,
     output: &mut impl Write,
 ) -> Result<(), Failure> {
-    use std::io::IsTerminal;
     let (command, args) = args.subcommand().expect("required note command");
     let note = match command {
-        "new" => {
-            let mut input = String::new();
-            if get(args, "text").is_none()
-                && !io::stdin().is_terminal()
-                && let Err(error) = io::stdin().lock().read_to_string(&mut input)
-            {
-                if error.kind() == io::ErrorKind::InvalidData {
-                    return Err(Failure::usage("note input must be UTF-8"));
-                }
-                return Err(error.into());
-            }
-            library.create_note(
-                get(args, "title").unwrap(),
-                get(args, "folder"),
-                get(args, "text").unwrap_or(&input),
-            )?
-        }
+        "new" => return super::capture::run_new(library, args, output),
         "rename" => {
             let base = library.read_note(get(args, "note").unwrap())?;
             library.edit_note(

@@ -7,6 +7,7 @@ use std::{
 #[derive(Debug)]
 pub enum Error {
     Cancelled,
+    ClipboardRequired,
     Query {
         /// Zero-based, half-open Unicode scalar offsets in the query.
         range: std::ops::Range<usize>,
@@ -62,6 +63,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => f.write_str("index rebuild cancelled"),
+            Self::ClipboardRequired => f.write_str("This template requires clipboard text."),
             Self::Query { range, detail } => {
                 write!(
                     f,

@@ -45,6 +45,10 @@ pub(crate) struct Clipboard {
 }
 
 impl Clipboard {
+    pub(in crate::tui) fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+
     fn copy(&mut self, text: String) -> &'static str {
         let sent = std::env::var_os("MNEMODE_OSC52").is_some_and(|value| value == "1")
             && text.len() <= 65_536

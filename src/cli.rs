@@ -1,7 +1,7 @@
 use clap::{Arg, ArgMatches, Command, value_parser};
 use mnemode::{Error, Library, index, settings::Settings};
 use std::{
-    io::{self, IsTerminal, Read, Write},
+    io::{self, IsTerminal, Write},
     num::NonZeroUsize,
     path::PathBuf,
     process::ExitCode,
@@ -29,6 +29,7 @@ pub(crate) fn run() -> ExitCode {
             .value_name("N").value_parser(value_parser!(NonZeroUsize))
             .help("Retain N distinct saves per note after writes (default 20, minimum 1)"))
         .subcommand(history_command())
+        .subcommand(capture::template_command())
         .subcommand(preferences::command())
         .subcommand(trash::command())
         .subcommand(navigation::folder_command())
@@ -51,13 +52,12 @@ pub(crate) fn run() -> ExitCode {
                 .about("Manage libraries")
                 .subcommand_required(true)
                 .subcommand(Command::new("create").about("Create a library at a fresh path"))
-                .subcommand(Command::new("open").about("Open the selected library in the terminal editor")),
+                .subcommand(Command::new("open").about("Open the selected library in the terminal editor"))
+                .subcommand(Command::new("capture-target")
+                    .about("Set the quick capture note, or omit NOTE to reset to Inbox")
+                    .arg(Arg::new("note"))),
         )
-        .subcommand(
-            Command::new("capture")
-                .about("Append a timestamped entry to Inbox")
-                .arg(Arg::new("text").help("Quoted Markdown text (otherwise read UTF-8 stdin)")),
-        )
+        .subcommand(capture::capture_command())
         .subcommand(
             Command::new("show")
                 .about("Write the Markdown body of a note")
@@ -139,7 +139,11 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
     match command {
         "library" => {
-            Library::create(path)?;
+            if let Some(("capture-target", args)) = args.subcommand() {
+                open()?.set_capture_target(capture::get(args, "note"))?;
+            } else {
+                Library::create(path)?;
+            }
         }
         "history" => history(&open()?, args, &mut output)?,
         "trash" => trash::run(&open()?, args, &mut output)?,
@@ -158,11 +162,8 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "switch" => discovery::run_switch(&open()?, args, &mut output)?,
         "bookmark" => discovery::run_bookmark(&open()?, args, &mut output)?,
         "search" => discovery::run_search(&open()?, args, &mut output)?,
-        "capture" => {
-            let text = capture_text(args)?;
-            let inbox = open()?.capture(&text)?;
-            writeln!(output, "{}", inbox.id())?;
-        }
+        "capture" => capture::run_capture(&open()?, args, &mut output)?,
+        "template" => capture::run_template(&open()?, args, &mut output)?,
         "show" => {
             let library = open()?;
             let note = match args.get_one::<String>("id") {
@@ -462,31 +463,6 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
     Ok(())
 }
 
-fn capture_text(args: &ArgMatches) -> Result<String, Failure> {
-    let text = if let Some(text) = args.get_one::<String>("text") {
-        text.clone()
-    } else {
-        let stdin = io::stdin();
-        if stdin.is_terminal() {
-            return Err(Failure::usage(
-                "pass quoted text or pipe UTF-8 input to capture",
-            ));
-        }
-        let mut text = String::new();
-        if let Err(error) = stdin.lock().read_to_string(&mut text) {
-            if error.kind() == io::ErrorKind::InvalidData {
-                return Err(Failure::usage("capture input must be UTF-8"));
-            }
-            return Err(error.into());
-        }
-        text
-    };
-    if text.trim().is_empty() {
-        return Err(Failure::usage("capture text is empty"));
-    }
-    Ok(text)
-}
-
 struct Failure {
     code: u8,
     detail: String,
@@ -526,6 +502,7 @@ impl From<io::Error> for Failure {
         }
     }
 }
+mod capture;
 mod discovery;
 mod find;
 mod metadata;

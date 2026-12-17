@@ -42,7 +42,8 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 |---|---|
 | `library create` | Initializes a fresh directory under an existing parent. |
 | `library open` | Opens the selected library's Inbox in a terminal. |
-| `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox. Prints the full Inbox ID. An omitted argument reads stdin through EOF. |
+| `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox or the configured quick capture note. Prints the full note ID. An omitted argument reads stdin through EOF. |
+| [Capture variants and templates](#capture-and-template-preview) | Capture tasks and notes, append to a chosen note and make new copies from templates. |
 | `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
@@ -87,6 +88,54 @@ Run this example from the repository root with the staged Cargo cache. Each comm
   "$mn_bin" --library "$demo_dir/library" show "$inbox_id"
 )
 ```
+
+## Capture and template preview
+
+All commands below use `mnemode --library PATH`. A successful write prints the destination note ID. Give Markdown as one quoted argument, pipe UTF-8, or explicitly pass `--clipboard` as the input source. Keep the same argument and input bytes when applying a preview.
+
+| CLI action | Destination | TUI shortcut and palette action |
+|---|---|---|
+| `capture [TEXT]` | Timestamped Inbox entry or the configured quick capture note. | Alt+1 · Quick capture |
+| `capture --note [--title TITLE] [--folder FOLDER] [TEXT]` | New note in Inbox or the chosen folder. With no title, use the first meaningful line. | Alt+2 · Capture as note |
+| `capture --task [TEXT]` | Standalone `- [ ] TODO` item in Inbox. | Alt+3 · Capture as task |
+| `capture --append NOTE [TEXT]` | Existing ordinary note by ID, unique prefix, unique title or absolute note path. | Alt+4 · Append to note |
+| `capture --template TEMPLATE [--title TITLE] [--folder FOLDER] [TEXT]` | New note in the template's configured folder or Inbox. An explicit folder overrides the configuration. | Alt+5 · Use a template |
+
+A note path includes its folder and title, for example `/Work/Meeting notes`. Escape slash and backslash inside a component as `\/` and `\\`. If a title is ambiguous, pick a path or ID. If a new title is already used in its folder, enter a different title. `library capture-target NOTE` sets the quick capture destination by ID. Omit NOTE to reset it to Inbox. Task capture always uses Inbox. If the configured note is missing or no longer ordinary, reset or update the destination.
+
+Create Templates subfolders with `folder create NAME --parent /Templates`. Author one with `note new TITLE --folder '/Templates/NAME' --text BODY`, or copy a saved note with `template save NOTE [--title TITLE] [--folder FOLDER]`. The TUI palette offers **Browse templates** and **Save as template**. Copies carry authored note metadata. They receive a new ID and timestamps and keep their own body.
+
+- `template list --json` shows template IDs, titles, folders and configured destinations.
+- `template default FOLDER [TEMPLATE]` sets or clears a folder's default. Ordinary note creation uses the destination folder's own default. Use `note new TITLE --blank`, `capture --note --blank`, or **New blank note** to bypass it. The palette also offers **Folder default template**.
+- `template destination TEMPLATE [FOLDER]` sets or clears the destination used when explicitly selecting that template. The palette offers **Template destination** and **Quick capture destination**.
+- Template bodies support `{{title}}`, UTC `{{date}}`, `{{time}}`, `{{datetime}}`, the destination path `{{folder}}`, `{{clipboard}}` and `{{cursor}}`. Substitution is literal and runs once in the template body. The renderer emits unknown tokens literally. The first cursor token places the TUI caret and all cursor tokens emit no text. Additional capture text is appended as Markdown. Editing the template affects future instances.
+- In a TUI capture form, Tab chooses the next field, terminal paste inserts text and Ctrl+J enters a new line in the Markdown field. Enter opens the preview. Enter again saves, Backspace returns to the form, and Esc cancels. Use Ctrl+V to read the in-app clipboard or, if it has no text, the desktop clipboard. When previewing a template that asks for clipboard text, use Ctrl+B to supply it explicitly. In the CLI, use `--template-clipboard` to authorize that substitution.
+
+For desktop reads on Linux, Mnemode uses `wl-paste` when `WAYLAND_DISPLAY` is set and `xclip` when only `DISPLAY` is set. Empty or unavailable clipboard text cancels that read. Paste directly into the form or pass text on stdin when a desktop clipboard is unavailable. [Wayland options](https://man.archlinux.org/man/wl-paste.1.en) · [X11 options](https://man.archlinux.org/man/xclip.1)
+
+### W4 walkthrough · Capture variants
+
+In a disposable library, run the following after setting `mn_bin` to your binary and `demo_dir` to an empty temporary directory. The preview shows the destination, the Markdown, the cursor byte offset when present, and an `expected` token. Apply with the original arguments and the token from that preview. A changed target, template or rendered result requires a new preview.
+
+```sh
+mn_demo() { "$mn_bin" --library "$demo_dir/library" "$@"; }
+mn_demo library create
+printf '%s\n' 'Мысль' 'Вторая строка' | mn_demo capture
+mn_demo capture --note 'Заметка о чтении'
+mn_demo capture --task 'Проверить источники'
+mn_demo capture --append '/Inbox/Заметка о чтении' 'Уточнение'
+mn_demo folder create Work
+mn_demo note new Reading --folder /Templates --text '# {{title}}
+
+{{date}} — {{cursor}}'
+mn_demo template destination Reading /Work
+mn_demo capture --template Reading --title 'Чтение' --preview
+mn_demo capture --template Reading --title 'Чтение'
+mn_demo capture --template Reading --title 'Продолжение'
+mn_demo show
+```
+
+Check the two new IDs, the timestamped Inbox entry and the literal TODO marker. Use `--expect TOKEN` to apply a reviewed preview. Explicit CLI arguments can also save directly as above. [Task 27](../tasks/27.md) verifies task aggregation. Run `python3 tests/capture_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` for W4 and `python3 tests/terminal_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` for the W1 edit and reopen workflow.
 
 ## Navigate and edit virtual folders
 
@@ -232,7 +281,7 @@ Use **Reset user settings** or **Reset library settings** in the palette and pre
 
 Vim starts a note in Normal mode. Press `i` to insert at the cursor or `a` to advance and insert. Press Esc to return to Normal mode. Use `x` to delete, Ctrl+R to redo and `:q` or `:wq` followed by Enter to save pending changes and quit. Scratch and form fields retain their existing direct input. Standard list keys remain available. Emacs adds Ctrl+N and Ctrl+P in workspace lists, and Vim adds `j` and `k`. F1 opens the command palette, Ctrl+Q requests a safe quit and the conflict review keeps its [fixed keys](#recover-an-interrupted-edit). Emacs uses Alt+P for the quick switcher. The profiles cover the documented subset of each editor.
 
-Put workspace actions in `navigation_keys` and note actions in `editor_keys`. The active bindings view lists action names such as `buffers`, `save`, `undo` and `find`. A string replaces the profile's bindings for that action. Use a function key (F2 through F12), a distinct Ctrl+letter, or Alt with an ASCII letter or symbol. A JSON `null` unbinds the action while its palette command stays available. Movement and editing keys used to type or navigate forms remain available in their own contexts. F1, Ctrl+Q and the fixed recovery keys remain accessible. Mnemode reports collisions between the effective navigation and editor bindings, collisions with an Emacs prefix, and invalid or reserved choices. Any keymap error restores that profile's built-in bindings until the overrides are corrected or reset.
+Put workspace actions in `navigation_keys` and note actions in `editor_keys`. The active bindings view lists action names such as `buffers`, `save`, `undo` and `find`. A string replaces the profile's bindings for that action. Use a function key (F2 through F12), a distinct Ctrl+letter, or Alt with an ASCII letter, digit or symbol. A JSON `null` unbinds the action while its palette command stays available. Movement and editing keys used to type or navigate forms remain available in their own contexts. F1, Ctrl+Q and the fixed recovery keys remain accessible. Mnemode reports collisions between the effective navigation and editor bindings, collisions with an Emacs prefix, and invalid or reserved choices. Any keymap error restores that profile's built-in bindings until the overrides are corrected or reset.
 
 ## Edit in an external editor
 

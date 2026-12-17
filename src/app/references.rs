@@ -164,6 +164,25 @@ impl<'a> SaveTargets<'a> {
         (!edits.is_empty())
             .then(|| patch(body, &edits).expect("parser supplied valid label ranges"))
     }
+
+    pub(super) fn refresh_append(&self, body: &str, start: usize) -> Option<(String, usize)> {
+        let edits = self.changes(body);
+        if edits.is_empty() {
+            return None;
+        }
+        let offset = edits
+            .iter()
+            .take_while(|edit| edit.span.start < start)
+            .fold(start, |offset, edit| {
+                if edit.span.end <= start {
+                    offset - edit.span.len() + edit.text.len()
+                } else {
+                    offset - (start - edit.span.start)
+                }
+            });
+        let body = patch(body, &edits).expect("parser supplied valid label ranges");
+        Some((body, offset))
+    }
 }
 
 fn verifies_refresh(

@@ -38,6 +38,8 @@ Use UTF-8 JSON with unique member names. All fields below are required except wh
 | `format`, `library_id` | Integer `1` and the permanent library ID. |
 | `folders` | Array of objects with unique `id`, `parent` (folder ID or JSON null for root level), `name`, optional `overview` and optional `default_template` (note IDs). Every parent chain terminates at null. |
 | `inbox_folder`, `templates_folder`, `inbox_note` | Two distinct root folder IDs and the capture document ID. Initialize as Inbox, Templates and Inbox in Inbox. Validate these roles by identity. Require a valid replacement before removing a required role. |
+| `capture_note` | Optional ordinary active note ID for quick capture. Defaults to `inbox_note`. |
+| `template_destinations` | Optional object keyed by template note ID, with an ordinary destination folder ID as each value. Used when explicitly selecting that template. |
 | `property_types` | Object keyed by exact property name with the type strings below. |
 | `searches` | Array of objects with permanent `id`, `name` and verbatim `query`. Evaluate on demand with the shared query rules and configured time zone. |
 | `bookmarks` | Ordered unique note IDs. Show unavailable targets explicitly. |
@@ -47,9 +49,9 @@ Each active note has exactly one existing home. An overview must be a regular no
 
 Preview a branch rename or move, check sibling uniqueness and reject cycles. Change the folder record alone for an ordinary rename. Show affected path-based saved filters and offer an explicit previewed query edit. Never silently reinterpret or rewrite the stored text. Recheck template classification and defaults when crossing the Templates boundary. Refile children or cancel before removing a populated folder.
 
-Templates are ordinary notes anywhere below or directly in the Templates folder. A default must point there. Copy when saving a template or instantiating one, allocating fresh ID and dates, validating the chosen home and title. Allow a blank override. Substitute literal `{{title}}`, `{{date}}`, `{{time}}`, `{{datetime}}`, `{{folder}}`, `{{clipboard}}` and `{{cursor}}` once in template body text. The cursor token marks a position and emits no text. Read clipboard only on explicit invocation requesting it. Never evaluate substitutions or content as commands.
+Templates are ordinary notes anywhere below or directly in the Templates folder. A default must point there and applies to creation in that folder. Copy authored metadata when saving or instantiating a template, allocate a fresh ID and dates, and validate the chosen home and title. An explicit destination folder takes precedence over a selected template's configured destination. An ordinary folder default uses its own folder as the destination. Allow a blank override. Substitute literal `{{title}}`, `{{date}}`, `{{time}}`, `{{datetime}}`, `{{folder}}`, `{{clipboard}}` and `{{cursor}}` once in template body text. The first cursor token marks a position and all cursor tokens emit no text. Read clipboard only on explicit invocation requesting it. Never evaluate substitutions or content as commands.
 
-Quick capture appends a blank-line-separated timestamp heading such as `## 2026-12-15T09:00:00Z` and the supplied text to the configured note, defaulting to `inbox_note`. Task capture writes a marked list item.
+Quick capture appends a blank-line-separated timestamp heading such as `## 2026-12-15T09:00:00Z` and the supplied text to the configured note, defaulting to `inbox_note`. Task capture writes a marked list item in Inbox. A configured quick capture note or template destination may become unavailable after an external edit, a move or removal. The capture fails without retargeting by name. The configuration can be updated or cleared, and for a template instance an explicit folder can override a missing destination.
 
 ## Note envelope and editing
 

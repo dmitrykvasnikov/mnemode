@@ -122,6 +122,27 @@ impl CompanionDraft {
         self.0.into_bytes()
     }
 
+    pub(crate) fn capture_note(&mut self, id: Option<&str>) -> Result<(), Error> {
+        replace_member(&mut self.0, "capture_note", id.map(Value::from).as_ref())
+    }
+
+    pub(crate) fn template_destination(
+        &mut self,
+        id: &str,
+        folder: Option<&str>,
+    ) -> Result<(), Error> {
+        let value = folder.map(Value::from);
+        if let Ok(span) = self.collection("template_destinations") {
+            let mut record = self.0[span.clone()].to_owned();
+            replace_member(&mut record, id, value.as_ref())?;
+            self.0.replace_range(span, &record);
+        } else if let Some(value) = value {
+            let first = Value::Object([(id.into(), value)].into_iter().collect());
+            replace_member(&mut self.0, "template_destinations", Some(&first))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn define_property(&mut self, name: &str, kind: &str) -> Result<(), Error> {
         let span = self.collection("property_types")?;
         let mut definitions = self.0[span.clone()].to_owned();

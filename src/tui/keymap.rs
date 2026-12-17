@@ -327,6 +327,31 @@ fn bindings(profile: Profile) -> Vec<Binding> {
             Knowledge(knowledge::Command::Switch),
         ),
         ("search-library", "Alt+F", Search),
+        (
+            "quick-capture",
+            "Alt+1",
+            Command::Capture(super::workspace::capture::Command::Quick),
+        ),
+        (
+            "capture-note",
+            "Alt+2",
+            Command::Capture(super::workspace::capture::Command::Note),
+        ),
+        (
+            "capture-task",
+            "Alt+3",
+            Command::Capture(super::workspace::capture::Command::Task),
+        ),
+        (
+            "capture-append",
+            "Alt+4",
+            Command::Capture(super::workspace::capture::Command::Append),
+        ),
+        (
+            "capture-template",
+            "Alt+5",
+            Command::Capture(super::workspace::capture::Command::Template),
+        ),
         ("next-buffer", "Alt+N", Next),
         ("previous-buffer", "Alt+B", Previous),
     ] {

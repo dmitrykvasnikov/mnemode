@@ -16,6 +16,8 @@ pub(crate) struct Companion {
     pub inbox_folder: String,
     pub inbox_note: String,
     pub templates_folder: String,
+    pub capture_note: Option<String>,
+    pub template_destinations: BTreeMap<String, String>,
     pub template_folders: HashSet<String>,
     pub folders: BTreeMap<String, Folder>,
     pub property_types: BTreeMap<String, PropertyType>,
@@ -96,6 +98,26 @@ impl Companion {
         let inbox_folder = short(&doc, "inbox_folder")?;
         let templates_folder = short(&doc, "templates_folder")?;
         let inbox_note = short(&doc, "inbox_note")?;
+        let capture_note = doc
+            .get("capture_note")
+            .map(|_| short(&doc, "capture_note"))
+            .transpose()?;
+        let mut template_destinations = BTreeMap::new();
+        if let Some(destinations) = doc.get("template_destinations") {
+            for (note, folder) in destinations
+                .as_object()
+                .ok_or_else(|| invalid("template_destinations must be an object"))?
+            {
+                let folder = folder
+                    .as_str()
+                    .filter(|folder| valid_short_id(folder))
+                    .ok_or_else(|| invalid("invalid template destination folder ID"))?;
+                if !valid_short_id(note) {
+                    return Err(invalid("invalid template destination note ID"));
+                }
+                template_destinations.insert(note.clone(), folder.into());
+            }
+        }
         let mut folders = BTreeMap::new();
         let mut names = HashSet::new();
         for folder in doc["folders"]
@@ -226,6 +248,8 @@ impl Companion {
             inbox_folder,
             inbox_note,
             templates_folder,
+            capture_note,
+            template_destinations,
             template_folders,
             folders,
             property_types,

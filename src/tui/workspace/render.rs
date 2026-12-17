@@ -146,6 +146,9 @@ impl Workspace {
                     let overlay_area = if body.height >= 6 { body } else { main };
                     line = dialog.render(frame, overlay_area, &self.message);
                 }
+                Overlay::Capture(dialog) => {
+                    line = dialog.render(frame, body, &self.message);
+                }
                 Overlay::Confirm(pending) => {
                     let action = match pending {
                         Pending::Close => "Close paused.",
@@ -178,6 +181,7 @@ impl Workspace {
             }
             Some(Overlay::Help(_)) => "Up/Down Scroll   Esc Return",
             Some(Overlay::Knowledge(dialog)) => dialog.help(),
+            Some(Overlay::Capture(dialog)) => dialog.help(),
             Some(Overlay::Confirm(_)) => "k Keep verified draft   Esc Cancel",
             None => match &self.active().content {
                 Content::Note(note) if note.modal() || note.reviewing() => note.help(),

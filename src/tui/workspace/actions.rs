@@ -65,6 +65,7 @@ impl Workspace {
                 }
             }
             NewNote => self.prompt(command, "Note title"),
+            Capture(command) => self.capture_command(command),
             Search => self.search_dialog(String::new(), None),
             Knowledge(command) => self.knowledge_command(command),
             Scratch => self.open_scratch(),
@@ -290,10 +291,11 @@ impl Workspace {
         use Command::*;
         match command {
             OpenLibrary | CreateLibrary => self.request_library(command, input),
-            NewNote if self.flush() => match self.library().create_note(input, None, "") {
-                Ok(note) => self.open_note(note),
-                Err(error) => self.message = format!("New note failed. {error}"),
-            },
+            NewNote if self.flush() => {
+                if let Err(error) = self.create_default_note(input, None) {
+                    self.message = format!("New note failed. {error}");
+                }
+            }
             ConvertScratch if self.flush() => {
                 let Content::Scratch(scratch) = &self.active().content else {
                     unreachable!()
@@ -367,11 +369,16 @@ impl Workspace {
         {
             return false;
         }
-        if let Overlay::Knowledge(dialog) = overlay {
-            return self.handle_knowledge(*dialog, event);
+        match overlay {
+            Overlay::Knowledge(dialog) => return self.handle_knowledge(*dialog, event),
+            Overlay::Capture(dialog) => {
+                self.handle_capture(dialog, event);
+                return false;
+            }
+            _ => {}
         }
         match &mut overlay {
-            Overlay::Knowledge(_) => unreachable!(),
+            Overlay::Knowledge(_) | Overlay::Capture(_) => unreachable!(),
             Overlay::Picker {
                 picker,
                 query,

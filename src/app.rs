@@ -1,4 +1,8 @@
+mod capture;
 mod discovery;
+pub use capture::{
+    CaptureDestination, CapturePreview, CaptureRequest, Captured, TemplateChoice, TemplateInfo,
+};
 mod metadata;
 mod navigation;
 mod references;
@@ -230,46 +234,17 @@ impl Library {
         Ok(self.snapshot(inventory.inbox(&companion)?))
     }
 
-    /// Append the supplied Markdown to the current Inbox under the write lock.
+    /// Quick capture to the configured note or Inbox.
     pub fn capture(&self, text: &str) -> Result<Note, Error> {
-        if text.trim().is_empty() {
-            return Err(Error::invalid(None, "capture text is empty"));
-        }
-        let (root, _guard, companion, mut inventory) = self.scan(true)?;
-        let current = inventory.inbox(&companion)?;
-        let mut body = current.doc.body().to_owned();
-        if !body.is_empty() {
-            if !body.ends_with('\n') {
-                body.push('\n');
-            }
-            if !(body.ends_with("\n\n") || body.ends_with("\n\r\n")) {
-                body.push('\n');
-            }
-        }
-        let timestamp = now()?;
-        body.push_str(&format!("## {timestamp}\n\n"));
-        body.push_str(text);
-        let targets = references::SaveTargets::new(
-            &inventory,
-            [(&current, current.doc.title.as_str(), body.as_str())],
-        );
-        let body = targets.refresh(&body).unwrap_or(body);
-        let revised = current.doc.edit(
-            &root.path.join(&current.path),
-            &current.doc.title,
-            &body,
-            &timestamp,
-        )?;
-        let version = Version {
-            path: note_path(&current.path)?,
-            before: Some(current.doc),
-            after: revised.clone(),
-        };
-        root.publish(self.id(), vec![version], false, self.revision_limit)?;
-        Ok(self.snapshot(Entry {
-            path: current.path,
-            doc: revised,
-        }))
+        self.capture_to(
+            CaptureRequest {
+                destination: CaptureDestination::Quick,
+                text,
+                clipboard: None,
+            },
+            None,
+        )
+        .map(|captured| captured.note)
     }
 
     /// Read by full note ID or by an unambiguous leading substring.
@@ -310,22 +285,54 @@ impl Library {
         reserved: Option<&str>,
         prepare: impl FnOnce(&str) -> Result<(), Error>,
     ) -> Result<Note, Error> {
-        let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
-        let (root, _guard, companion, mut inventory) = self.scan(true)?;
+        let (root, _guard, companion, inventory) = self.scan(true)?;
         let folder = match folder {
             Some(target) => companion.resolve_folder(target)?,
             None => &companion.inbox_folder,
         };
+        self.publish_new_note(
+            &root,
+            &companion,
+            inventory,
+            NewDocument {
+                title,
+                folder,
+                body,
+                timestamp: &now()?,
+                source: None,
+            },
+            reserved,
+            prepare,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_new_note(
+        &self,
+        root: &Directory,
+        companion: &Companion,
+        mut inventory: Inventory,
+        new: NewDocument<'_>,
+        reserved: Option<&str>,
+        prepare: impl FnOnce(&str) -> Result<(), Error>,
+    ) -> Result<Note, Error> {
+        let NewDocument {
+            title,
+            folder,
+            body,
+            timestamp,
+            source,
+        } = new;
+        let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
         inventory.check_title(folder, &key)?;
-        inventory.reserve_retained(&root)?;
+        inventory.reserve_retained(root)?;
         let id = match reserved {
-            Some(id) if inventory.reserves(id, &companion) => {
+            Some(id) if inventory.reserves(id, companion) => {
                 return Err(Error::conflict("pending note ID is already reserved"));
             }
             Some(id) => id.to_owned(),
-            None => allocate_short_id(|id| inventory.reserves(id, &companion))?,
+            None => allocate_short_id(|id| inventory.reserves(id, companion))?,
         };
-        let bytes = Document::new_source(&id, title, folder, &now()?, body);
         let notes = root.child("notes")?;
         let slug = slug(title);
         for sequence in 1..=128 {
@@ -339,7 +346,16 @@ impl Library {
                 continue;
             }
             let path = Path::new("notes").join(&name);
-            let doc = Document::parse(&root.path.join(&path), bytes.clone())?;
+            let absolute = root.path.join(&path);
+            let doc = match source {
+                Some(source) => {
+                    source.copy_source(&absolute, &id, title, body, folder, timestamp)?
+                }
+                None => Document::parse(
+                    &absolute,
+                    Document::new_source(&id, title, folder, timestamp, body),
+                )?,
+            };
             if doc.id != id || doc.folder != folder || doc.title != title || doc.body() != body {
                 return Err(Error::invalid(
                     Some(&path),
@@ -570,6 +586,14 @@ fn now() -> Result<String, Error> {
         .map_err(|error| Error::invalid(None, format!("cannot encode current time: {error}")))
 }
 
+struct NewDocument<'a> {
+    title: &'a str,
+    folder: &'a str,
+    body: &'a str,
+    timestamp: &'a str,
+    source: Option<&'a Document>,
+}
+
 struct Entry {
     path: PathBuf,
     doc: Document,
@@ -661,14 +685,20 @@ impl Inventory {
     }
 
     fn inbox(&mut self, companion: &Companion) -> Result<Entry, Error> {
-        let entry = self.lookup(&companion.inbox_note, companion)?;
+        let index = self.inbox_index(companion)?;
+        Ok(self.active.swap_remove(index))
+    }
+
+    fn inbox_index(&self, companion: &Companion) -> Result<usize, Error> {
+        let index = self.lookup_index(&companion.inbox_note, companion)?;
+        let entry = &self.active[index];
         if entry.doc.folder != companion.inbox_folder {
             return Err(Error::invalid(
                 Some(&entry.path),
                 "Inbox note must be in the Inbox folder",
             ));
         }
-        Ok(entry)
+        Ok(index)
     }
 
     fn lookup(&mut self, id: &str, companion: &Companion) -> Result<Entry, Error> {

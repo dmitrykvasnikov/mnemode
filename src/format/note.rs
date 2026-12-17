@@ -33,6 +33,8 @@ pub(crate) struct Document {
     pub managed: Result<Vec<String>, String>,
     body_start: usize,
     header: Range<usize>,
+    id_span: Option<Range<usize>>,
+    created_span: Option<Range<usize>>,
     title_span: Option<Range<usize>>,
     folder_span: Option<Range<usize>>,
     modified_span: Option<Range<usize>>,
@@ -252,7 +254,7 @@ impl Document {
                 .then_some(start..start + literal.len());
             Ok((value, span))
         };
-        let (id, _) = scalar("id")?;
+        let (id, id_span) = scalar("id")?;
         let (folder, folder_span) = scalar("folder")?;
         if !valid_short_id(&id) || !valid_short_id(&folder) {
             return Err(invalid("invalid id or folder field"));
@@ -271,7 +273,7 @@ impl Document {
             }
             Ok((value, span))
         };
-        let (created, _) = timestamp("created")?;
+        let (created, created_span) = timestamp("created")?;
         let (modified, modified_span) = timestamp("modified")?;
         Ok(Self {
             managed: managed_digests(fields.get("attachments")),
@@ -284,6 +286,8 @@ impl Document {
             modified,
             title_key,
             header: header_start..header_end,
+            id_span,
+            created_span,
             body_start: header_end + closing,
             title_span,
             folder_span,
@@ -405,6 +409,32 @@ impl Document {
         folder: &str,
         modified: &str,
     ) -> Result<Self, Error> {
+        self.rewrite(path, &self.id, title, body, folder, &self.created, modified)
+    }
+
+    pub fn copy_source(
+        &self,
+        path: &Path,
+        id: &str,
+        title: &str,
+        body: &str,
+        folder: &str,
+        timestamp: &str,
+    ) -> Result<Self, Error> {
+        self.rewrite(path, id, title, body, folder, timestamp, timestamp)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite(
+        &self,
+        path: &Path,
+        id: &str,
+        title: &str,
+        body: &str,
+        folder: &str,
+        created: &str,
+        modified: &str,
+    ) -> Result<Self, Error> {
         let needs_span = |field: &str| {
             Error::invalid(
                 Some(path),
@@ -417,6 +447,18 @@ impl Document {
                 .ok_or_else(|| needs_span("modified"))?,
             quoted(modified),
         )];
+        if id != self.id {
+            patches.push((
+                self.id_span.clone().ok_or_else(|| needs_span("id"))?,
+                id.into(),
+            ));
+            patches.push((
+                self.created_span
+                    .clone()
+                    .ok_or_else(|| needs_span("created"))?,
+                quoted(created),
+            ));
+        }
         if title != self.title {
             patches.push((
                 self.title_span.clone().ok_or_else(|| needs_span("title"))?,
@@ -446,9 +488,9 @@ impl Document {
         edited.push_str(body);
 
         let parsed = Self::parse(path, edited.into_bytes())?;
-        if parsed.id != self.id
+        if parsed.id != id
             || parsed.folder != folder
-            || parsed.created != self.created
+            || parsed.created != created
             || parsed.title != title
             || parsed.modified != modified
             || parsed.body() != body

@@ -83,19 +83,7 @@ struct Plan {
 impl Companion {
     pub(crate) fn resolve_folder(&self, target: &str) -> Result<&str, Error> {
         if let Some(path) = target.strip_prefix('/') {
-            let mut parent = None;
-            for name in path_components(path)? {
-                let key = name_key(&name).map_err(|detail| Error::invalid(None, detail))?;
-                parent = self
-                    .folders
-                    .iter()
-                    .find(|(_, f)| f.parent.as_deref() == parent && f.key == key)
-                    .map(|(id, _)| id.as_str());
-                if parent.is_none() {
-                    break;
-                }
-            }
-            return parent.ok_or_else(|| Error::missing(format!("no folder at {target:?}")));
+            return self.resolve_components(&path_components(path)?);
         }
         if target.is_empty()
             || target.len() > 8
@@ -127,6 +115,21 @@ impl Companion {
                     .join(", ")
             ))),
         }
+    }
+
+    pub(super) fn resolve_components(&self, names: &[String]) -> Result<&str, Error> {
+        let mut parent = None;
+        for name in names {
+            let key = name_key(name).map_err(|detail| Error::invalid(None, detail))?;
+            parent = Some(
+                self.folders
+                    .iter()
+                    .find(|(_, f)| f.parent.as_deref() == parent && f.key == key)
+                    .map(|(id, _)| id.as_str())
+                    .ok_or_else(|| Error::missing(format!("no folder at /{}", names.join("/"))))?,
+            );
+        }
+        parent.ok_or_else(|| Error::missing("a note path must include a folder"))
     }
 
     fn parent_target(&self, target: &str) -> Result<Option<&str>, Error> {
@@ -170,7 +173,7 @@ impl Companion {
     }
 }
 
-fn path_components(path: &str) -> Result<Vec<String>, Error> {
+pub(super) fn path_components(path: &str) -> Result<Vec<String>, Error> {
     let mut names = vec![String::new()];
     let mut chars = path.chars();
     while let Some(ch) = chars.next() {

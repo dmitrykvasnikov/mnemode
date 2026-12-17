@@ -1,4 +1,5 @@
 mod actions;
+pub(super) mod capture;
 pub(super) mod knowledge;
 mod preferences;
 mod render;
@@ -159,6 +160,7 @@ enum Overlay {
     },
     Confirm(Pending),
     Knowledge(Box<Dialog>),
+    Capture(Box<capture::Dialog>),
     Help(View),
     ResetSettings {
         local: bool,

@@ -371,8 +371,7 @@ impl Workspace {
                 self.management_saved("Created folder");
             }
             Submit::NewNote(folder) => {
-                let note = self.library().create_note(values[0], Some(folder), "")?;
-                self.open_note(note);
+                self.create_default_note(values[0], Some(folder))?;
             }
             Submit::Branch(id, op) => {
                 let branch = Branch {

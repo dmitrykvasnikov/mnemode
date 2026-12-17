@@ -15,7 +15,10 @@ use ratatui_textarea::{DataCursor, TextArea};
 
 use super::{
     note::EditorCommand,
-    workspace::knowledge::{self, Action, Jump},
+    workspace::{
+        capture,
+        knowledge::{self, Action, Jump},
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,6 +27,7 @@ pub(super) enum Command {
     Inbox,
     Recent,
     NewNote,
+    Capture(capture::Command),
     Search,
     Saved,
     Scratch,
@@ -74,7 +78,7 @@ impl Command {
         match self {
             OpenLibrary | CreateLibrary | Quit | Color | Settings | KeyHelp | ReloadSettings
             | ResetUserSettings => true,
-            ExternalEdit | VimPrompt => note,
+            ExternalEdit | VimPrompt | Capture(capture::Command::Save) => note,
             Save => note || scratch,
             Editor(_) => note,
             Knowledge(command) => library && (!command.needs_note() || note),
@@ -91,6 +95,26 @@ pub(super) const COMMANDS: &[(Command, &str)] = {
         (Inbox, "Open Inbox"),
         (Recent, "Open Recent"),
         (NewNote, "New note"),
+        (Capture(capture::Command::Quick), "Quick capture"),
+        (Capture(capture::Command::Note), "Capture as note"),
+        (Capture(capture::Command::Task), "Capture as task"),
+        (Capture(capture::Command::Append), "Append to note"),
+        (Capture(capture::Command::Template), "Use a template"),
+        (Capture(capture::Command::Blank), "New blank note"),
+        (Capture(capture::Command::Browse), "Browse templates"),
+        (Capture(capture::Command::Save), "Save as template"),
+        (
+            Capture(capture::Command::Default),
+            "Folder default template",
+        ),
+        (
+            Capture(capture::Command::Destination),
+            "Template destination",
+        ),
+        (
+            Capture(capture::Command::QuickTarget),
+            "Quick capture destination",
+        ),
         (Search, "Search library"),
         (Saved, "Saved searches"),
         (Scratch, "Open Scratch"),

@@ -8,11 +8,12 @@ mod local;
 mod store;
 
 pub use app::{
-    Bookmark, BranchEdit, BranchPreview, ChangeSet, FallbackChange, FallbackPreview, FolderView,
-    HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, ManagedUsage, NavigationImpact,
-    Note, NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion,
-    RevisionEntry, RevisionPreview, SwitchMatch, TagAction, TagPreview, TrashAction, TrashImpact,
-    TrashNote, TrashPreview, TrashRestore, TrashSource,
+    Bookmark, BranchEdit, BranchPreview, CaptureDestination, CapturePreview, CaptureRequest,
+    Captured, ChangeSet, FallbackChange, FallbackPreview, FolderView, HeadingSelection, Library,
+    LinkChoice, LinkEdit, LinkSelection, ManagedUsage, NavigationImpact, Note, NoteCandidate,
+    NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion, RevisionEntry,
+    RevisionPreview, SwitchMatch, TagAction, TagPreview, TemplateChoice, TemplateInfo, TrashAction,
+    TrashImpact, TrashNote, TrashPreview, TrashRestore, TrashSource,
 };
 pub use error::Error;
 pub use format::companion::SavedSearch;
