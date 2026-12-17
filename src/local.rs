@@ -7,7 +7,9 @@ use crate::{
     store::{Directory, io_error},
 };
 mod discovery;
+pub mod external;
 pub(crate) mod scratch;
+pub mod settings;
 pub(crate) use discovery::{read_history, update_history};
 
 use rustix::fs::OFlags;
@@ -45,9 +47,13 @@ fn drafts_dir(note: &Note) -> Result<Directory, Error> {
     state.private_child(&scope)?.private_child("drafts")
 }
 
-fn private_root(base: &Path, library: &Path, create: bool) -> Result<Option<Directory>, Error> {
+fn private_root(
+    base: &Path,
+    library: Option<&Path>,
+    create: bool,
+) -> Result<Option<Directory>, Error> {
     let path = base.join("mnemode");
-    if path.starts_with(library) || library.starts_with(&path) {
+    if library.is_some_and(|library| path.starts_with(library) || library.starts_with(&path)) {
         return Err(Error::invalid(
             Some(&path),
             "choose a private directory outside the library",
@@ -92,7 +98,7 @@ fn local_scope(
     id: &str,
     create: bool,
 ) -> Result<Option<(Directory, String)>, Error> {
-    let Some(state) = private_root(base, library, create)? else {
+    let Some(state) = private_root(base, Some(library), create)? else {
         return Ok(None);
     };
     let Some(registry) = scoped_child(&state, "registry", create)? else {
@@ -155,7 +161,7 @@ pub(crate) fn index_cache(
     let Some((_, scope)) = local_scope(&state, library, id, create)? else {
         return Ok(None);
     };
-    match private_root(&base, library, create)? {
+    match private_root(&base, Some(library), create)? {
         Some(cache) => match scoped_child(&cache, "indexes", create)? {
             Some(indexes) => scoped_child(&indexes, &scope, create),
             None => Ok(None),

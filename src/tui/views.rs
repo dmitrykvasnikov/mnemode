@@ -58,6 +58,13 @@ pub(super) enum Command {
     Editor(EditorCommand),
     Knowledge(knowledge::Command),
     Color,
+    Settings,
+    KeyHelp,
+    ReloadSettings,
+    ResetUserSettings,
+    ResetLibrarySettings,
+    ExternalEdit,
+    VimPrompt,
     Quit,
 }
 
@@ -65,7 +72,9 @@ impl Command {
     pub fn available(self, library: bool, note: bool, scratch: bool) -> bool {
         use Command::*;
         match self {
-            OpenLibrary | CreateLibrary | Quit | Color => true,
+            OpenLibrary | CreateLibrary | Quit | Color | Settings | KeyHelp | ReloadSettings
+            | ResetUserSettings => true,
+            ExternalEdit | VimPrompt => note,
             Save => note || scratch,
             Editor(_) => note,
             Knowledge(command) => library && (!command.needs_note() || note),
@@ -134,6 +143,12 @@ pub(super) const COMMANDS: &[(Command, &str)] = {
             "Refresh displayed link titles",
         ),
         (Color, "Toggle editor color"),
+        (Settings, "Show effective settings"),
+        (KeyHelp, "Show active key bindings"),
+        (ReloadSettings, "Reload settings"),
+        (ResetUserSettings, "Reset user settings"),
+        (ResetLibrarySettings, "Reset library settings"),
+        (ExternalEdit, "Edit in external editor"),
         (Quit, "Quit"),
     ]
 };

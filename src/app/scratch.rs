@@ -3,9 +3,8 @@ use crate::{
     Error,
     domain::checksum,
     local::{
-        read_choice,
         scratch::{self, Conversion, LockedScratch},
-        write_choice,
+        settings::{self, Settings},
     },
 };
 
@@ -84,10 +83,10 @@ impl Library {
     }
 
     pub fn terminal_tabs(&self) -> Result<bool, Error> {
-        Ok(read_choice(self.path(), self.id(), "terminal-tabs")?.unwrap_or(false))
+        Ok(Settings::load(Some(self), Default::default()).tabs.value)
     }
 
     pub fn set_terminal_tabs(&self, visible: bool) -> Result<(), Error> {
-        write_choice(self.path(), self.id(), "terminal-tabs", visible)
+        settings::set_tabs(self, visible)
     }
 }

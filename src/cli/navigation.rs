@@ -1,6 +1,10 @@
 use super::Failure;
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use mnemode::{BranchEdit, Library, NavigationImpact, NoteEdit};
+use mnemode::{
+    BranchEdit, Library, NavigationImpact, NoteEdit,
+    external::{EditCopy, Editor},
+    settings::EditorCommand,
+};
 use std::io::{self, Read, Write};
 
 fn required(name: &'static str) -> Arg {
@@ -82,6 +86,11 @@ pub(super) fn note_command() -> Command {
                 .arg(option("text").help("Markdown text, or omit to read a nonterminal stdin")),
         )
         .subcommand(
+            Command::new("edit")
+                .about("Edit a private note copy in the trusted external editor")
+                .arg(required("note")),
+        )
+        .subcommand(
             Command::new("rename")
                 .about("Rename a note by ID or unique prefix")
                 .arg(required("note"))
@@ -94,6 +103,35 @@ pub(super) fn note_command() -> Command {
                 .arg(required("folder"))
                 .arg(option("title").help("Choose a different destination title")),
         )
+}
+
+pub(super) fn external_edit(
+    library: &Library,
+    target: &str,
+    command: Option<&EditorCommand>,
+) -> Result<(), Failure> {
+    let editor = Editor::resolve(command, library)?;
+    let note = library.read_note(target)?;
+    let copy = EditCopy::prepare(&note, note.body())?;
+    let retained = |mut failure: Failure| {
+        failure
+            .detail
+            .push_str(&format!(". Editor copy kept at {}", copy.path().display()));
+        failure
+    };
+    let body =
+        crate::tui::run_external_editor(&copy, &editor).map_err(|error| retained(error.into()))?;
+    library
+        .edit_note(
+            &note,
+            NoteEdit {
+                title: None,
+                body: Some(&body),
+            },
+        )
+        .map_err(|error| retained(error.into()))?;
+    copy.retire()?;
+    Ok(())
 }
 
 fn get<'a>(args: &'a ArgMatches, name: &str) -> Option<&'a str> {

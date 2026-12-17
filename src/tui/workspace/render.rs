@@ -1,4 +1,5 @@
-use super::{Content, Focus, Overlay, Pending, Workspace};
+use super::{Content, Focus, Overlay, Pending, VimMode, Workspace};
+use mnemode::settings::Profile;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -96,6 +97,21 @@ impl Workspace {
         if !self.message.is_empty() {
             line.push_span(format!("  |  {}", self.message));
         }
+        if self.prefix.is_some() {
+            line.push_span("  |  Ctrl+X …");
+        }
+        if self.overlay.is_none()
+            && self.focus == Focus::Main
+            && self.settings.profile.value == Profile::Vim
+            && matches!(&self.active().content, Content::Note(note) if !note.modal() && !note.reviewing())
+        {
+            let mode = match self.vim_mode {
+                VimMode::Normal => "Normal",
+                VimMode::Insert => "Insert",
+                VimMode::Visual => "Visual",
+            };
+            line = Line::from(format!("Vim {mode}  |  {line}"));
+        }
         if self.overlay.is_none()
             && (self.focus != Focus::Main || !matches!(self.active().content, Content::Note(_)))
         {
@@ -120,7 +136,11 @@ impl Workspace {
                     line = Line::from("Enter Select   Esc Return");
                 }
                 Overlay::Prompt { label, input, .. } => {
-                    line = Line::from(format!("{label}: {input}"));
+                    line = if *label == ":" {
+                        Line::from(format!(":{input}"))
+                    } else {
+                        Line::from(format!("{label}: {input}"))
+                    };
                 }
                 Overlay::Knowledge(dialog) => {
                     let overlay_area = if body.height >= 6 { body } else { main };
@@ -133,19 +153,49 @@ impl Workspace {
                     };
                     line = Line::from(format!("{action} {line}"));
                 }
+                Overlay::Help(view) => {
+                    let [heading, rows] =
+                        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body);
+                    frame.render_widget(Clear, body);
+                    frame.render_widget(Line::from(view.title.as_str()).bold(), heading);
+                    view.render(frame, rows, true);
+                    line = Line::from(
+                        "F1 offers Reload settings and Reset settings after closing this view",
+                    );
+                }
+                Overlay::ResetSettings { local } => {
+                    let scope = if *local { "library" } else { "user" };
+                    line = Line::from(format!("Reset {scope} settings and keep a backup?"));
+                }
             }
         }
         frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), status);
+        let hints;
         let keys = match &self.overlay {
             Some(Overlay::Picker { .. }) => "Type to filter   Up/Down Select",
-            Some(Overlay::Prompt { .. }) => "Enter Confirm   Esc Return",
+            Some(Overlay::Prompt { .. } | Overlay::ResetSettings { .. }) => {
+                "Enter Confirm   Esc Return"
+            }
+            Some(Overlay::Help(_)) => "Up/Down Scroll   Esc Return",
             Some(Overlay::Knowledge(dialog)) => dialog.help(),
             Some(Overlay::Confirm(_)) => "k Keep verified draft   Esc Cancel",
             None => match &self.active().content {
-                Content::Note(note)
-                    if note.modal() || note.reviewing() || self.focus == Focus::Main =>
-                {
-                    note.help()
+                Content::Note(note) if note.modal() || note.reviewing() => note.help(),
+                Content::Note(_) if self.focus == Focus::Main => {
+                    let mut text = String::from("F1 Commands");
+                    for (action, label) in [
+                        ("buffers", "Buffers"),
+                        ("focus", "Focus"),
+                        ("save", "Save"),
+                        ("find", "Find"),
+                    ] {
+                        if let Some(key) = self.keys.primary(action) {
+                            text.push_str(&format!("  {key} {label}"));
+                        }
+                    }
+                    text.push_str("  Ctrl+Q Quit");
+                    hints = text;
+                    hints.as_str()
                 }
                 _ if self.focus == Focus::Inspector => {
                     "Left/Right Inspector sections  F1 Commands  F6 Focus  Ctrl+Q Quit"
@@ -156,7 +206,7 @@ impl Workspace {
                 _ => "Enter Open  F1 Commands  F2 Buffers  F6 Focus  Ctrl+Q Quit",
             },
         };
-        let key_line = if area.width < 53
+        let key_line = if (area.width < 53 || keys.len() > usize::from(area.width))
             && self.overlay.is_none()
             && !matches!(&self.active().content, Content::Note(note) if note.modal() || note.reviewing())
         {

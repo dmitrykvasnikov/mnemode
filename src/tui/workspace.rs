@@ -1,21 +1,35 @@
 mod actions;
 pub(super) mod knowledge;
+mod preferences;
 mod render;
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    num::NonZeroUsize,
     time::{Duration, Instant},
 };
 
 use knowledge::Dialog;
-use mnemode::{Library, Note, index};
+use mnemode::{
+    Library, Note,
+    external::{EditCopy, Editor},
+    index,
+    settings::{Overrides, Settings},
+};
 use ratatui_textarea::{DataCursor, TextArea};
 
 use super::{
+    keymap::{Keymap, Stroke},
     note::{Clipboard, NoteEditor, textarea},
     views::{self, COMMANDS, Command, INSPECTOR_TABS, Row, Target, View},
 };
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum VimMode {
+    #[default]
+    Normal,
+    Insert,
+    Visual,
+}
 
 const HOME: usize = 0;
 const HISTORY_LIMIT: usize = 200;
@@ -145,6 +159,10 @@ enum Overlay {
     },
     Confirm(Pending),
     Knowledge(Box<Dialog>),
+    Help(View),
+    ResetSettings {
+        local: bool,
+    },
 }
 
 enum Pending {
@@ -154,7 +172,12 @@ enum Pending {
 
 pub(super) struct Workspace {
     library: Option<Library>,
-    revision_limit: Option<NonZeroUsize>,
+    overrides: Overrides,
+    settings: Settings,
+    keys: Keymap,
+    prefix: Option<Stroke>,
+    vim_mode: VimMode,
+    external_edit: Option<(Editor, EditCopy)>,
     buffers: BTreeMap<usize, Buffer>,
     next_id: usize,
     active: usize,
@@ -169,25 +192,31 @@ pub(super) struct Workspace {
     focus_mode: bool,
     focus: Focus,
     color: bool,
+    color_override: Option<bool>,
     clipboard: Clipboard,
     overlay: Option<Overlay>,
     message: String,
 }
 
 impl Workspace {
-    pub fn new(library: Option<Library>, revision_limit: Option<NonZeroUsize>) -> Self {
+    pub fn new(library: Option<Library>, overrides: Overrides) -> Self {
         let home = Buffer {
             content: Content::View(views::home(library.is_some())),
             pinned: false,
         };
-        let tabs = library.as_ref().map(Library::terminal_tabs).transpose();
-        let (tabs, message) = match tabs {
-            Ok(tabs) => (tabs.unwrap_or(false), String::new()),
-            Err(error) => (false, format!("Tab setting unavailable. {error}")),
-        };
-        Self {
-            library,
-            revision_limit,
+        let settings = Settings::load(library.as_ref(), overrides);
+        let mut workspace = Self {
+            library: library
+                .map(|library| library.with_revision_limit(settings.revision_limit.value)),
+            overrides,
+            keys: Keymap::build(&settings),
+            tabs: settings.tabs.value,
+            color: settings.color.value,
+            color_override: None,
+            settings,
+            prefix: None,
+            vim_mode: VimMode::Normal,
+            external_edit: None,
             buffers: BTreeMap::from([(HOME, home)]),
             next_id: 1,
             active: HOME,
@@ -198,15 +227,14 @@ impl Workspace {
             navigation: None,
             inspector: None,
             inspector_tab: 0,
-            tabs,
             focus_mode: false,
             focus: Focus::Main,
-            color: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
-                && std::env::var_os("TERM").is_none_or(|value| value != "dumb"),
             clipboard: Clipboard::default(),
             overlay: None,
-            message,
-        }
+            message: String::new(),
+        };
+        workspace.report_invalid_settings();
+        workspace
     }
 
     fn library(&self) -> &Library {
@@ -283,6 +311,7 @@ impl Workspace {
         self.recent.retain(|entry| *entry != id);
         self.recent.insert(0, id);
         self.focus = Focus::Main;
+        self.vim_mode = VimMode::Normal;
         self.message.clear();
         let library = self.library.as_ref().expect("activating a library buffer");
         match &mut self.buffers.get_mut(&id).expect("open buffer").content {
@@ -454,9 +483,7 @@ impl Workspace {
 
     fn switch_to(&mut self, library: Library) {
         let refresh = index::refresh_if_present(library.path());
-        let color = self.color;
-        *self = Self::new(Some(library), self.revision_limit);
-        self.color = color;
+        *self = Self::new(Some(library), self.overrides);
         match refresh {
             Err(error) => self.message = format!("Index refresh failed. {error}"),
             Ok(()) if self.message.is_empty() => self.message = "Switched library".into(),
@@ -471,11 +498,7 @@ impl Workspace {
         let library = match command {
             Command::CreateLibrary => Library::create(path),
             _ => Library::open(path),
-        }
-        .map(|library| match self.revision_limit {
-            Some(limit) => library.with_revision_limit(limit),
-            None => library,
-        });
+        };
         match library {
             Ok(library)
                 if self

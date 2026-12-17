@@ -59,12 +59,7 @@ impl Clipboard {
 }
 
 impl NoteEditor {
-    pub(in crate::tui) fn handle(
-        &mut self,
-        library: &Library,
-        clipboard: &mut Clipboard,
-        event: Event,
-    ) -> bool {
+    pub(in crate::tui) fn handle(&mut self, library: &Library, event: Event) -> bool {
         if matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             return false;
         }
@@ -162,7 +157,7 @@ impl NoteEditor {
                 }
             }
             Mode::Edit => match event {
-                Event::Key(key) => return self.edit_key(library, clipboard, key),
+                Event::Key(key) => self.edit_key(library, key),
                 Event::Paste(text) => {
                     self.insert(library, &text);
                 }
@@ -223,71 +218,33 @@ impl NoteEditor {
         false
     }
 
-    fn edit_key(&mut self, library: &Library, clipboard: &mut Clipboard, key: KeyEvent) -> bool {
-        use EditorCommand::*;
+    fn edit_key(&mut self, library: &Library, key: KeyEvent) {
         use KeyCode::*;
-        let command = match (key.code, key.modifiers) {
-            (Char('s'), KeyModifiers::CONTROL) => {
-                self.save(library, false);
-                None
-            }
-            (Char('q'), KeyModifiers::CONTROL) => {
-                if self.save(library, false) {
-                    return true;
-                }
-                if self.review.is_none() {
-                    self.mode = Mode::ConfirmDiscard;
-                }
-                None
-            }
-            (Char('f'), KeyModifiers::CONTROL) => Some(Find),
-            (F(3), KeyModifiers::NONE) => Some(NextMatch),
-            (F(3), KeyModifiers::SHIFT) => Some(PreviousMatch),
-            (Char('z' | 'u'), KeyModifiers::CONTROL) => Some(Undo),
-            (Char('r'), KeyModifiers::CONTROL) => Some(Redo),
-            (Char('c'), KeyModifiers::CONTROL) => Some(Copy),
-            (Char('x'), KeyModifiers::CONTROL) => Some(Cut),
-            (Char('v' | 'y'), KeyModifiers::CONTROL) => Some(Paste),
-            (Char('a' | 'b' | 'e' | 'n' | 'p'), modifiers)
-                if (modifiers - KeyModifiers::SHIFT) == KeyModifiers::CONTROL =>
-            {
-                let code = match key.code {
-                    Char('a') => Home,
-                    Char('b') => Left,
-                    Char('e') => End,
-                    Char('n') => Down,
-                    _ => Up,
-                };
-                self.move_cursor(KeyEvent::new(code, modifiers & KeyModifiers::SHIFT));
-                None
-            }
+        match (key.code, key.modifiers) {
             (Esc, _) => {
                 self.text.cursor.anchor = None;
                 self.query.clear();
                 self.update_matches();
                 self.message.clear();
-                None
             }
             (code, modifiers)
                 if movement(code)
                     && (modifiers - (KeyModifiers::SHIFT | KeyModifiers::CONTROL)).is_empty() =>
             {
                 self.move_cursor(key);
-                None
             }
-            (Backspace | Delete, KeyModifiers::NONE) | (Char('h' | 'd'), KeyModifiers::CONTROL) => {
+            (Backspace | Delete, KeyModifiers::NONE) | (Char('h'), KeyModifiers::CONTROL) => {
                 if self.view == View::Read {
                     self.message = "Read only. Choose Styled edit or Raw edit".into();
                 } else {
                     let at = self.text.cursor.at;
                     let range = self.text.cursor.selection().unwrap_or_else(|| {
-                        let forward = matches!(key.code, Delete | Char('d'));
+                        let forward = matches!(key.code, Delete);
                         let other = self.with_layout(|layout| layout.step(at, forward));
                         at.min(other)..at.max(other)
                     });
                     self.edit(library, &[(range, "")], true, "");
                 }
-                None
             }
             (Enter, KeyModifiers::NONE) => {
                 let source = &self.text.source;
@@ -306,22 +263,15 @@ impl NoteEditor {
                     })
                     .unwrap_or("\n");
                 self.insert(library, newline);
-                None
             }
             (Tab, KeyModifiers::NONE) => {
                 self.insert(library, "\t");
-                None
             }
             (Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT) if !ch.is_control() => {
                 self.insert(library, ch.encode_utf8(&mut [0; 4]));
-                None
             }
-            _ => None,
-        };
-        if let Some(command) = command {
-            self.command(library, clipboard, command);
+            _ => {}
         }
-        false
     }
 
     pub(in crate::tui) fn command(

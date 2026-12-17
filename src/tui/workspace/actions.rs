@@ -1,9 +1,34 @@
 use super::*;
-use mnemode::Error;
+use crate::tui::keymap::{Action, Resolution};
+use mnemode::{
+    Error,
+    settings::{self, Profile},
+};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 impl Workspace {
     pub(super) fn available(&self, command: Command) -> bool {
+        if matches!(&self.active().content, Content::Note(note) if note.modal())
+            && !matches!(
+                command,
+                Command::Settings
+                    | Command::KeyHelp
+                    | Command::ReloadSettings
+                    | Command::ResetUserSettings
+                    | Command::ResetLibrarySettings
+                    | Command::Quit
+            )
+        {
+            return false;
+        }
+        if matches!(&self.active().content, Content::Note(note) if note.reviewing())
+            && matches!(
+                command,
+                Command::Save | Command::Editor(_) | Command::VimPrompt
+            )
+        {
+            return false;
+        }
         if command == Command::RecoverScratch && !self.active().dirty() {
             return false;
         }
@@ -138,8 +163,15 @@ impl Workspace {
                     self.focus_mode = false;
                 }
             }
+            Tabs if self.overrides.tabs.is_some() => {
+                self.message = "Tabs set by --tabs for this run".into()
+            }
             Tabs => match self.library().set_terminal_tabs(!self.tabs) {
-                Ok(()) => self.tabs = !self.tabs,
+                Ok(()) => {
+                    self.tabs = !self.tabs;
+                    self.settings.tabs.value = self.tabs;
+                    self.settings.tabs.origin = settings::Origin::Library;
+                }
                 Err(error) => self.message = format!("Tab setting failed. {error}"),
             },
             FocusMode => {
@@ -180,6 +212,7 @@ impl Workspace {
             CreateLibrary => self.prompt(command, "Create library"),
             Color => {
                 self.color = !self.color;
+                self.color_override = Some(self.color);
                 self.message = if self.color {
                     "Editor color on"
                 } else {
@@ -187,6 +220,15 @@ impl Workspace {
                 }
                 .into();
             }
+            Settings | KeyHelp => self.preferences_view(command == KeyHelp),
+            ReloadSettings => self.reload_settings(),
+            ResetUserSettings | ResetLibrarySettings => {
+                self.overlay = Some(Overlay::ResetSettings {
+                    local: command == ResetLibrarySettings,
+                });
+            }
+            ExternalEdit => self.request_external_edit(),
+            VimPrompt => self.prompt(command, ":"),
             Editor(command) => {
                 let library = self.library.as_ref().expect("note belongs to library");
                 if let Content::Note(note) = &mut self
@@ -201,13 +243,27 @@ impl Workspace {
                 }
             }
             Save | Quit => {
-                let key = match command {
-                    Save => KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
-                    _ => KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL),
-                };
-                if matches!(self.active().content, Content::Note(_)) {
+                let library = self.library.as_ref();
+                if let Content::Note(note) = &mut self
+                    .buffers
+                    .get_mut(&self.active)
+                    .expect("active buffer")
+                    .content
+                {
                     self.focus = Focus::Main;
-                    return self.note_event(Event::Key(key));
+                    if command == Quit && (note.modal() || note.reviewing()) {
+                        return self.note_event(Event::Key(KeyEvent::new(
+                            KeyCode::Char('q'),
+                            KeyModifiers::CONTROL,
+                        )));
+                    }
+                    self.message.clear();
+                    let library = library.expect("note belongs to library");
+                    if command == Quit {
+                        return note.request_quit(library);
+                    }
+                    note.save(library, false);
+                    return false;
                 }
                 if command == Quit {
                     return self.flush();
@@ -227,9 +283,9 @@ impl Workspace {
         }
     }
 
-    fn run_prompt(&mut self, command: Command, input: &str) {
+    fn run_prompt(&mut self, command: Command, input: &str) -> bool {
         if input.trim().is_empty() {
-            return;
+            return false;
         }
         use Command::*;
         match command {
@@ -254,8 +310,15 @@ impl Workspace {
                 }
             }
             RecoverScratch => self.recover_scratch(input),
+            VimPrompt => match input.trim() {
+                "w" => return self.dispatch(Save),
+                "q" | "wq" => return self.dispatch(Quit),
+                "b" | "buffers" => return self.dispatch(Buffers),
+                _ => self.message = "Vim commands available: w, q, wq, b".into(),
+            },
             _ => {}
         }
+        false
     }
 
     pub(super) fn follow(&mut self, target: Target) -> bool {
@@ -292,7 +355,7 @@ impl Workspace {
             .content
         {
             self.message.clear();
-            note.handle(library, &mut self.clipboard, event)
+            note.handle(library, event)
         } else {
             false
         }
@@ -349,8 +412,7 @@ impl Workspace {
                         ..
                     })
                 ) {
-                    self.run_prompt(*command, input);
-                    return false;
+                    return self.run_prompt(*command, input);
                 }
                 edit_input(input, &event);
             }
@@ -377,6 +439,17 @@ impl Workspace {
                     return false;
                 }
             }
+            Overlay::Help(view) => {
+                if let Event::Key(key) = event {
+                    view.move_selection(key.code);
+                }
+            }
+            Overlay::ResetSettings { local } => {
+                if matches!(event, Event::Key(key) if key.code == KeyCode::Enter) {
+                    self.reset_settings(*local);
+                    return false;
+                }
+            }
         }
         self.overlay = Some(overlay);
         false
@@ -395,45 +468,85 @@ impl Workspace {
         if let Some(overlay) = self.overlay.take() {
             return self.handle_overlay(overlay, event);
         }
+        if matches!(&event, Event::Key(key) if key.code == KeyCode::F(1) && key.modifiers.is_empty())
+        {
+            self.prefix = None;
+            self.picker(Picker::Palette);
+            return false;
+        }
         if matches!(&self.active().content, Content::Note(note) if note.modal()) {
             return self.note_event(event);
         }
+        let reviewing = matches!(&self.active().content, Content::Note(note) if note.reviewing());
+        if reviewing
+            && matches!(&event, Event::Key(key) if matches!((key.code, key.modifiers),
+            (KeyCode::Char('d' | 'n' | 'q'), KeyModifiers::CONTROL)
+                | (KeyCode::Char('r'), KeyModifiers::NONE)
+                | (KeyCode::Tab, _)))
+        {
+            return self.note_event(event);
+        }
+        let note = self.focus == Focus::Main
+            && matches!(&self.active().content, Content::Note(note) if !note.reviewing());
+        let vim = note && self.settings.profile.value == Profile::Vim;
+        let normal = vim && self.vim_mode != VimMode::Insert;
         if let Event::Key(key) = &event {
             use Command::*;
-            let command = match (key.code, key.modifiers) {
-                (KeyCode::F(1), KeyModifiers::NONE) => {
-                    self.picker(Picker::Palette);
+            let prefix = self.prefix.take();
+            match (key.code, key.modifiers) {
+                (KeyCode::Char('q'), KeyModifiers::CONTROL) => return self.dispatch(Quit),
+                (KeyCode::Esc, _) if vim => {
+                    self.vim_mode = VimMode::Normal;
+                    return self.note_event(event);
+                }
+                _ => {}
+            }
+            match self.keys.resolve(*key, prefix, note, normal) {
+                Resolution::Command(action) => return self.key_action(action),
+                Resolution::Prefix => {
+                    self.prefix = Some(Stroke::of(*key));
                     return false;
                 }
-                (KeyCode::F(2), KeyModifiers::NONE) => Some(Buffers),
-                (KeyCode::F(4), KeyModifiers::NONE) => Some(Back),
-                (KeyCode::F(5), KeyModifiers::NONE) => Some(Forward),
-                (KeyCode::F(6), KeyModifiers::NONE) => Some(CycleFocus),
-                (KeyCode::Char('l'), KeyModifiers::CONTROL) => Some(OpenLibrary),
-                (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                    Some(Knowledge(knowledge::Command::Switch))
-                }
-                (KeyCode::Char('q'), KeyModifiers::CONTROL) => Some(Quit),
-                (KeyCode::Char('s'), KeyModifiers::CONTROL) => Some(Save),
-                _ => None,
-            };
-            if let Some(command) = command {
-                return self.dispatch(command);
+                Resolution::None if prefix.is_some() => return false,
+                Resolution::None => {}
+            }
+            if !note
+                && matches!(
+                    (key.code, key.modifiers),
+                    (KeyCode::Char('s'), KeyModifiers::CONTROL)
+                )
+            {
+                return self.dispatch(Save);
             }
         }
         if self.focus != Focus::Main || matches!(self.active().content, Content::View(_)) {
-            if let Event::Key(KeyEvent {
-                code,
-                modifiers: KeyModifiers::NONE,
-                ..
-            }) = event
-            {
-                return self.list_key(code);
+            if let Event::Key(key) = event {
+                return match (self.settings.profile.value, key.code, key.modifiers) {
+                    (Profile::Emacs, KeyCode::Char('n'), KeyModifiers::CONTROL)
+                    | (Profile::Vim, KeyCode::Char('j'), KeyModifiers::NONE) => {
+                        self.list_key(KeyCode::Down)
+                    }
+                    (Profile::Emacs, KeyCode::Char('p'), KeyModifiers::CONTROL)
+                    | (Profile::Vim, KeyCode::Char('k'), KeyModifiers::NONE) => {
+                        self.list_key(KeyCode::Up)
+                    }
+                    (_, code, KeyModifiers::NONE) => self.list_key(code),
+                    _ => false,
+                };
             }
             return false;
         }
         match &mut self.active_mut().content {
-            Content::Note(_) => return self.note_event(event),
+            Content::Note(_) => {
+                if normal
+                    && !matches!(event, Event::Key(key) if matches!(key.code,
+                    KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down |
+                    KeyCode::Home | KeyCode::End | KeyCode::PageUp | KeyCode::PageDown))
+                {
+                    return false;
+                }
+                return self.note_event(event);
+            }
             Content::Scratch(scratch) => {
                 let changed = match event {
                     Event::Key(key) => scratch.text.input(key),
@@ -447,6 +560,48 @@ impl Workspace {
             Content::View(_) => unreachable!(),
         }
         false
+    }
+
+    fn key_action(&mut self, action: Action) -> bool {
+        match action {
+            Action::Command(command) => self.dispatch(command),
+            Action::Key(code) => {
+                let selection = if self.vim_mode == VimMode::Visual
+                    && matches!(
+                        code,
+                        KeyCode::Home
+                            | KeyCode::End
+                            | KeyCode::Up
+                            | KeyCode::Down
+                            | KeyCode::Left
+                            | KeyCode::Right
+                    ) {
+                    KeyModifiers::SHIFT
+                } else {
+                    KeyModifiers::NONE
+                };
+                self.note_event(Event::Key(KeyEvent::new(code, selection)))
+            }
+            Action::Insert | Action::Append | Action::Select => {
+                self.note_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+                if matches!(action, Action::Append) {
+                    self.note_event(Event::Key(KeyEvent::new(
+                        KeyCode::Right,
+                        KeyModifiers::NONE,
+                    )));
+                }
+                self.vim_mode = match action {
+                    Action::Select if self.vim_mode == VimMode::Visual => VimMode::Normal,
+                    Action::Select => VimMode::Visual,
+                    _ => VimMode::Insert,
+                };
+                false
+            }
+            Action::VimPrompt => {
+                self.vim_mode = VimMode::Normal;
+                self.dispatch(Command::VimPrompt)
+            }
+        }
     }
 
     fn list_key(&mut self, key: KeyCode) -> bool {

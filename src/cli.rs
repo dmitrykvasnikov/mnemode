@@ -1,5 +1,5 @@
 use clap::{Arg, ArgMatches, Command, value_parser};
-use mnemode::{Error, Library, index};
+use mnemode::{Error, Library, index, settings::Settings};
 use std::{
     io::{self, IsTerminal, Read, Write},
     num::NonZeroUsize,
@@ -13,7 +13,7 @@ use std::{
 
 pub(crate) fn run() -> ExitCode {
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let matches = Command::new("mnemode")
+    let matches = preferences::flags(Command::new("mnemode"))
         .version(env!("CARGO_PKG_VERSION"))
         .about(env!("CARGO_PKG_DESCRIPTION"))
         .subcommand_required(!interactive)
@@ -29,6 +29,7 @@ pub(crate) fn run() -> ExitCode {
             .value_name("N").value_parser(value_parser!(NonZeroUsize))
             .help("Retain N distinct saves per note after writes (default 20, minimum 1)"))
         .subcommand(history_command())
+        .subcommand(preferences::command())
         .subcommand(trash::command())
         .subcommand(navigation::folder_command())
         .subcommand(navigation::note_command())
@@ -76,13 +77,18 @@ pub(crate) fn run() -> ExitCode {
 }
 
 fn execute(matches: &ArgMatches) -> Result<(), Failure> {
-    let revision_limit = matches.get_one::<NonZeroUsize>("revision-limit").copied();
+    let overrides = preferences::overrides(matches);
     let command = matches.subcommand();
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let path = match matches.get_one::<PathBuf>("library") {
+    let selected_path = matches.get_one::<PathBuf>("library");
+    if let Some(("settings", args)) = command {
+        let library = selected_path.map(Library::open).transpose()?;
+        return preferences::run(library.as_ref(), overrides, args, &mut io::stdout().lock());
+    }
+    let path = match selected_path {
         Some(path) => path,
         None if command.is_none() && interactive => {
-            return Ok(crate::tui::run(None, revision_limit)?);
+            return Ok(crate::tui::run(None, overrides)?);
         }
         None => {
             return Err(Failure {
@@ -93,13 +99,9 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
     };
     let open = || -> Result<Library, Error> {
         let library = Library::open(path)?;
-        Ok(
-            if let Some(limit) = matches.get_one::<NonZeroUsize>("revision-limit") {
-                library.with_revision_limit(*limit)
-            } else {
-                library
-            },
-        )
+        let settings = Settings::load(Some(&library), overrides);
+        preferences::warn(&settings.diagnostics);
+        Ok(library.with_revision_limit(settings.revision_limit.value))
     };
     if command.is_none()
         || command
@@ -110,13 +112,30 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
                 "library open requires terminal input and output",
             ));
         }
-        let library = open()?;
+        let library = Library::open(path)?;
         if let Err(error) = index::refresh_if_present(path) {
             eprintln!("mnemode: index refresh failed: {error}");
         }
-        return Ok(crate::tui::run(Some(library), revision_limit)?);
+        return Ok(crate::tui::run(Some(library), overrides)?);
     }
     let (command, args) = command.expect("noninteractive command");
+    if command == "note"
+        && let Some(("edit", args)) = args.subcommand()
+    {
+        if !interactive {
+            return Err(Failure::usage(
+                "note edit requires terminal input and output",
+            ));
+        }
+        let library = Library::open(path)?;
+        let settings = Settings::load(Some(&library), overrides);
+        preferences::warn(&settings.diagnostics);
+        return navigation::external_edit(
+            &library.with_revision_limit(settings.revision_limit.value),
+            args.get_one::<String>("note").expect("required note"),
+            settings.editor.value.as_ref(),
+        );
+    }
     let mut output = io::stdout().lock();
     match command {
         "library" => {
@@ -511,6 +530,7 @@ mod discovery;
 mod find;
 mod metadata;
 mod navigation;
+mod preferences;
 mod references;
 mod relationships;
 mod trash;

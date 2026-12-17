@@ -30,7 +30,11 @@ OPEN_LIBRARY = b"\x0c"
 
 def local_paths(args):
     root = Path(args[-1]).parent
-    return {"XDG_STATE_HOME": str(root / "state"), "XDG_CACHE_HOME": str(root / "cache")}
+    return {
+        "XDG_CONFIG_HOME": str(root / "config"),
+        "XDG_STATE_HOME": str(root / "state"),
+        "XDG_CACHE_HOME": str(root / "cache"),
+    }
 
 
 def cli(args, *command, input_bytes=None):

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "library_id": "d1830216a90d49f4a87616aaa0000001",
+  "profile": "vim",
+  "tabs": true,
+  "revision_limit": 10,
+  "navigation_keys": {
+    "next-buffer": "F9"
+  }
+}

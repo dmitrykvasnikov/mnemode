@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "profile": "emacs",
+  "color": true,
+  "tabs": false,
+  "revision_limit": 20,
+  "navigation_keys": {
+    "buffers": "F7"
+  },
+  "editor_keys": {
+    "find": "F8"
+  },
+  "editor": {
+    "program": "nvim",
+    "args": []
+  }
+}

@@ -42,6 +42,8 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub(crate) const DEFAULT_REVISION_LIMIT: NonZeroUsize = NonZeroUsize::new(20).unwrap();
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Scope {
     path: PathBuf,
@@ -187,7 +189,7 @@ impl Library {
         let root = Directory::open(path.as_ref())?;
         let companion = read_companion(&root)?;
         let library = Self {
-            revision_limit: 20,
+            revision_limit: DEFAULT_REVISION_LIMIT.get(),
             scope: Scope {
                 path: root.path.clone(),
                 directory: root.identity()?,

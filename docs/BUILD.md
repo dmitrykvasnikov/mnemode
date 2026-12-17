@@ -47,6 +47,8 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
 | [`tree`, `folder`, `note`](#navigate-and-edit-virtual-folders) | Browse the hierarchy, manage branches and move or rename notes. |
+| [`note edit ID`](#edit-in-an-external-editor) | Edit a note body with the trusted foreground editor. |
+| [`settings`](#preferences-and-keyboard-profiles) | Show effective preferences or find and reset a private settings file. |
 | [`metadata`, `property`, `tag`](#edit-and-filter-note-metadata) | Inspect and edit note metadata, resolve aliases, and manage library fields and tags. |
 | [`link`](#follow-and-edit-stable-links) | Follow links, inspect research views, and edit selected occurrences. |
 | [`related`, `reference`](#edit-related-notes-and-external-references) | Edit curated note relationships and external citations. |
@@ -155,7 +157,7 @@ Consecutive idle saves to the same note within 30 seconds coalesce when the prev
 
 ## Terminal workspace
 
-Run `mnemode --library /path/to/library` from a terminal. Home starts with Inbox selected. Press Enter to open it. Home also offers Recent, Tasks, Missing notes, Saved searches and New note. Launching with no path offers Open library and Create library.
+Run `mnemode --library /path/to/library` from a terminal. Home starts with Inbox selected. Press Enter to open it. Home also offers Recent, Tasks, Missing notes, Saved searches and New note. Launching with no path offers Open library and Create library. The table shows [default profile keys](#preferences-and-keyboard-profiles).
 
 | Key | Action |
 |---|---|
@@ -187,6 +189,7 @@ python3 tests/recovery_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/workspace_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/editor_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/knowledge_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+python3 tests/preferences_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 ```
 
 ## Edit and read a note
@@ -202,6 +205,42 @@ Edit a resolved fixed label in place. If you type a reserved character, the edit
 Ctrl+C and Ctrl+X copy and cut selected Markdown into the in-app clipboard. Ctrl+V pastes it. Your terminal's usual paste shortcut inserts text from the host clipboard. Launch with `MNEMODE_OSC52=1` to also send clipboard payloads up to 64 KiB to a terminal that supports OSC 52. The in-app copy remains available if the terminal ignores the request. The in-app clipboard lasts until you quit or switch libraries.
 
 Place the cursor in a fenced or indented code block and run **Copy code block** to copy its code and line endings without the enclosing Markdown fences or container indentation. Basic highlighting covers fences marked Rust, Python, JavaScript, TypeScript, C, C++, shell and JSON. **Jump to footnote** goes from a reference to its definition and back to the original reference. Callouts spell out their type and highlights use text emphasis in monochrome. Use `NO_COLOR=1` at launch or **Toggle editor color** in the palette.
+
+## Preferences and keyboard profiles
+
+Use **Show effective settings** and **Show active key bindings** from F1. The CLI command `mnemode settings --json` gives values, origins, active keys and configuration diagnostics. Add `--library PATH` to inspect a library's private overrides. **Reload settings** rereads the files in place. Switching libraries loads the destination's settings. The color toggle affects the current workspace and the settings view reports it as a session value.
+
+Settings apply in this order, from lowest to highest precedence.
+
+| Origin | Location and values |
+|---|---|
+| Default | Default profile, color on, tabs hidden, 20 retained revisions per note and no external editor selected. |
+| Environment | `NO_COLOR` with a nonempty value or `TERM=dumb` disables editor color. See [editor discovery](#edit-in-an-external-editor). |
+| User | `$XDG_CONFIG_HOME/mnemode/settings.json` or `$HOME/.config/mnemode/settings.json`. Run `mnemode settings path` to prepare the private directory and print the filename. |
+| Library | `settings.json` in the library's private state scope. Run `mnemode --library PATH settings path --local` to prepare and locate it. Include the `library_id` from the selected library's `library.json`. A `tabs` value here takes precedence over the [palette's stored tab preference](#terminal-workspace). |
+| Invocation | `--profile default\|emacs\|vim`, `--color true\|false`, `--tabs true\|false` and `--revision-limit N`. Use a positive revision limit. |
+
+Start from the [user sample](../examples/settings/user.json) or the [library sample](../examples/settings/library.json). Set the library sample's `library_id` to your library's ID. Both files use JSON with `"format": 1`. The parent Mnemode directory must be private. A settings file must be a regular file with one name and owner-only write permission. Invalid JSON, duplicate fields, invalid values or a mismatched scope produce diagnostics and leave settings inherited from other sources available.
+
+Use **Reset user settings** or **Reset library settings** in the palette and press Enter to confirm. The CLI equivalents are `mnemode settings reset` and `mnemode --library PATH settings reset --local`. Reset moves the selected file to a uniquely named backup. Resetting library settings also backs up the stored tab preference. The inherited values take effect immediately in the TUI.
+
+| Profile | Movement and selection | Save | Undo | Find in note | Buffers |
+|---|---|---|---|---|---|
+| Default | Arrows and Shift+arrows | Ctrl+S | Ctrl+Z or Ctrl+U | Ctrl+F | F2 |
+| Emacs | Ctrl+B / F / P / N, Ctrl+A / E, Shift+arrows | Ctrl+X then Ctrl+S | Alt+U | Ctrl+S | Ctrl+X then B, Ctrl+X then Ctrl+B, or F2 |
+| Vim | Normal mode with `h j k l`, `0`, `$`; `v` and movement select text | `:w` then Enter, or Ctrl+S | `u` in Normal mode | `/` in Normal mode | `:b` then Enter, or F2 |
+
+Vim starts a note in Normal mode. Press `i` to insert at the cursor or `a` to advance and insert. Press Esc to return to Normal mode. Use `x` to delete, Ctrl+R to redo and `:q` or `:wq` followed by Enter to save pending changes and quit. Scratch and form fields retain their existing direct input. Standard list keys remain available. Emacs adds Ctrl+N and Ctrl+P in workspace lists, and Vim adds `j` and `k`. F1 opens the command palette, Ctrl+Q requests a safe quit and the conflict review keeps its [fixed keys](#recover-an-interrupted-edit). Emacs uses Alt+P for the quick switcher. The profiles cover the documented subset of each editor.
+
+Put workspace actions in `navigation_keys` and note actions in `editor_keys`. The active bindings view lists action names such as `buffers`, `save`, `undo` and `find`. A string replaces the profile's bindings for that action. Use a function key (F2 through F12), a distinct Ctrl+letter, or Alt with an ASCII letter or symbol. A JSON `null` unbinds the action while its palette command stays available. Movement and editing keys used to type or navigate forms remain available in their own contexts. F1, Ctrl+Q and the fixed recovery keys remain accessible. Mnemode reports collisions between the effective navigation and editor bindings, collisions with an Emacs prefix, and invalid or reserved choices. Any keymap error restores that profile's built-in bindings until the overrides are corrected or reset.
+
+## Edit in an external editor
+
+Set `editor.program` and optional `editor.args` in the trusted **user** settings file. Discovery checks that setting, then `VISUAL`, then `EDITOR`. The first configured choice is used. If its executable cannot be found, correct that choice and reload. An environment value is a single executable name or an absolute path. Use the JSON argument array for additional arguments. Mnemode searches absolute entries in `PATH` for a bare name, excludes executable paths in the active library and passes arguments literally. A library's settings, imported files and note contents cannot set the editor.
+
+Use **Edit in external editor** from an editable note, or run `mnemode --library PATH note edit ID` in a terminal. The editor runs in the foreground with the regular terminal modes. Its final argument is the absolute filename of a private UTF-8 Markdown body copy, including any spaces in the path. The copy's directory is the editor's working directory. For an editor that opens a separate window, configure it to wait until editing is complete.
+
+On success Mnemode checks the saved base version before importing the body. A competing write remains on disk. The TUI offers its [draft comparison and Keep both](#recover-an-interrupted-edit) when the submitted body conflicts, and the CLI reports exit 4. A child failure, invalid edited file or unconfirmed save leaves the private copy available and reports its path. Inspect `external-edits/<session>/Note body.md` and the original complete `base.md` in the same private library scope as `drafts/`. Compare those files with the live note before recovering edits manually. A killed Mnemode process also leaves the private copy there. Successful saves retire the handoff files.
 
 
 ## Keyboard knowledge navigation

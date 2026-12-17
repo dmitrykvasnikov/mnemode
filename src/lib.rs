@@ -19,3 +19,4 @@ pub use format::companion::SavedSearch;
 pub use format::markdown;
 pub use format::note::{ExternalReference, PropertyType, PropertyValue, ScalarType};
 pub use local::DraftSession;
+pub use local::{external, settings};

@@ -227,6 +227,16 @@ impl NoteEditor {
         self.base.body() != self.text.source
     }
 
+    pub(super) fn accept_external(&mut self, library: &Library, body: String) -> bool {
+        let cursor = self.cursor();
+        if body != self.text.source {
+            self.text.edit(body, 0);
+            self.restore_cursor(cursor);
+            self.changed(library);
+        }
+        self.commit_body(library, false)
+    }
+
     pub(super) fn refresh_labels(&mut self, library: &Library) {
         self.labels.refresh(library, &self.parsed, true);
         self.decorate();
@@ -333,12 +343,27 @@ impl NoteEditor {
         false
     }
 
+    pub(super) fn request_quit(&mut self, library: &Library) -> bool {
+        if self.save(library, false) {
+            return true;
+        }
+        if self.review.is_none() {
+            self.mode = Mode::ConfirmDiscard;
+        }
+        false
+    }
+
     pub(super) fn save(&mut self, library: &Library, idle: bool) -> bool {
-        self.save_at = None;
         if !self.dirty() {
+            self.save_at = None;
             self.message = "No changes to save".into();
             return true;
         }
+        self.commit_body(library, idle)
+    }
+
+    fn commit_body(&mut self, library: &Library, idle: bool) -> bool {
+        self.save_at = None;
         let body = &self.text.source;
         let saved = if idle {
             library.autosave(&self.base, body)

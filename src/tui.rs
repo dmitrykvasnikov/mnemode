@@ -1,14 +1,22 @@
+pub(crate) mod keymap;
 mod note;
 mod views;
 mod workspace;
 
 use std::{
     io,
-    num::NonZeroUsize,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use mnemode::Library;
+use mnemode::{
+    Error, Library,
+    external::{EditCopy, Editor},
+    settings::Overrides,
+};
 use ratatui::{
     Terminal,
     backend::CrosstermBackend,
@@ -17,18 +25,18 @@ use ratatui::{
         event::{self, DisableBracketedPaste, EnableBracketedPaste},
         execute,
         style::{Attribute, SetAttribute},
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+        terminal::{
+            Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+            enable_raw_mode,
+        },
     },
     layout::Size,
 };
 use workspace::Workspace;
 
-pub(crate) fn run(
-    library: Option<Library>,
-    revision_limit: Option<NonZeroUsize>,
-) -> io::Result<()> {
-    let mut workspace = Workspace::new(library, revision_limit);
-    let modes = TerminalModes::enter()?;
+pub(crate) fn run(library: Option<Library>, overrides: Overrides) -> io::Result<()> {
+    let mut workspace = Workspace::new(library, overrides);
+    let mut modes = TerminalModes::enter()?;
     let result = (|| {
         let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         loop {
@@ -42,6 +50,13 @@ pub(crate) fn run(
                     if workspace.handle(event::read()?) {
                         return Ok(());
                     }
+                    if let Some((editor, copy)) = workspace.take_external_edit() {
+                        modes.leave()?;
+                        let result = run_external_editor(&copy, &editor);
+                        modes = TerminalModes::enter()?;
+                        terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+                        workspace.finish_external_edit(copy, result);
+                    }
                     break;
                 }
                 // Some terminal sessions update their size without waking the
@@ -52,8 +67,33 @@ pub(crate) fn run(
             }
         }
     })();
-    let restored = modes.restore();
+    let restored = modes.leave();
     result.and(restored)
+}
+
+/// During a foreground edit, let the child receive Ctrl+C without killing
+/// Mnemode before it can restore the TUI and report the retained copy.
+pub(crate) fn run_external_editor(copy: &EditCopy, editor: &Editor) -> Result<String, Error> {
+    static DEFAULT_INTERRUPT: OnceLock<Result<Arc<AtomicBool>, String>> = OnceLock::new();
+    let default = DEFAULT_INTERRUPT
+        .get_or_init(|| {
+            let condition = Arc::new(AtomicBool::new(true));
+            signal_hook::flag::register_conditional_default(
+                signal_hook::consts::SIGINT,
+                condition.clone(),
+            )
+            .map(|_| condition)
+            .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(|error| Error::Invalid {
+            path: None,
+            detail: format!("Handle editor interrupt. {error}"),
+        })?;
+    default.store(false, Ordering::Relaxed);
+    let result = copy.run(editor);
+    default.store(true, Ordering::Relaxed);
+    result
 }
 
 struct TerminalModes {
@@ -64,11 +104,19 @@ impl TerminalModes {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         let modes = Self { active: true };
-        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            Clear(ClearType::All),
+            EnableBracketedPaste
+        )?;
         Ok(modes)
     }
 
-    fn restore(mut self) -> io::Result<()> {
+    fn leave(&mut self) -> io::Result<()> {
+        if !self.active {
+            return Ok(());
+        }
         let result = Self::reset();
         self.active = result.is_err();
         result
