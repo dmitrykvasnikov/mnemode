@@ -1,19 +1,58 @@
-use std::time::{Duration, Instant};
+mod buffer;
+mod input;
+mod layout;
+mod markup;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    cell::{Cell, RefCell},
+    time::{Duration, Instant},
+};
 
 use mnemode::{
     DraftSession, Error, Library, Note, NoteEdit,
-    markdown::{Markdown, SourceMap},
+    markdown::{Markdown, Position, SourceMap, Span},
 };
-use ratatui::{
-    crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-    style::{Modifier, Style},
-    text::{Line, Span},
-};
-use ratatui_textarea::{CursorMove, DataCursor, TextArea};
+use ratatui::{Frame, layout::Rect, style::Style, text::Line};
+use ratatui_textarea::{DataCursor, TextArea};
+
+use buffer::{Buffer, Cursor, boundary};
+use layout::{Display, Layout};
+use markup::{Decoration, Labels};
+
+pub(super) use input::{Clipboard, EditorCommand};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Styled,
+    Raw,
+    Read,
+}
+
+impl View {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Styled => "Styled edit",
+            Self::Raw => "Raw edit",
+            Self::Read => "Read only",
+        }
+    }
+}
 
 enum Mode {
     Edit,
-    Find(String),
+    Find {
+        replace: bool,
+        origin: Cursor,
+        top: usize,
+        previous: String,
+    },
+    Replace(String),
+    EditLabel {
+        link: usize,
+        text: String,
+    },
     ConfirmDiscard,
 }
 
@@ -21,15 +60,29 @@ const IDLE: Duration = Duration::from_secs(2);
 const CHECK_INTERVAL: Duration = Duration::from_millis(400);
 
 struct Review {
-    disk: TextArea<'static>,
+    disk: Buffer,
+    disk_top: Cell<usize>,
     show_disk: bool,
     can_resume: bool,
 }
 
 pub(super) struct NoteEditor {
     pub(super) base: Note,
-    pub(super) text: TextArea<'static>,
+    text: Buffer,
+    view: View,
+    top: Cell<usize>,
+    width: Cell<usize>,
+    height: Cell<usize>,
+    goal_column: Option<usize>,
+    layout: RefCell<Option<Layout>>,
+    parsed: Markdown,
+    labels: Labels,
+    decoration: Decoration,
     mode: Mode,
+    query: String,
+    matches: Vec<Span>,
+    match_index: Option<usize>,
+    footnote_origin: Option<usize>,
     message: String,
     drafts: Option<DraftSession>,
     warning: Option<String>,
@@ -39,7 +92,6 @@ pub(super) struct NoteEditor {
 }
 
 pub(super) fn textarea(body: &str) -> TextArea<'static> {
-    // Splitting explicitly keeps the final empty line and existing CRLF bytes.
     let mut text = TextArea::new(body.split('\n').map(str::to_owned).collect());
     text.set_cursor_line_style(Style::default());
     text.set_hard_tab_indent(true);
@@ -52,51 +104,170 @@ impl NoteEditor {
             Ok((session, body)) => (Some(session), body, None),
             Err(error) => (None, None, Some(error.to_string())),
         };
-        let text = textarea(recovered.as_deref().unwrap_or_else(|| base.body()));
-        let review = recovered.map(|_| Review {
-            disk: textarea(base.body()),
+        let review = recovered.as_ref().map(|_| Review {
+            disk: Buffer::new(base.body().to_owned()),
+            disk_top: Cell::new(0),
             show_disk: false,
             can_resume: drafts
                 .as_ref()
                 .is_some_and(|session| session.matches_base(&base)),
         });
+        let source = recovered.unwrap_or_else(|| base.body().to_owned());
+        let parsed = Markdown::parse(&source);
+        let labels = Labels::default();
         Self {
             base,
-            text,
-            drafts,
-            review,
-            warning,
+            text: Buffer::new(source),
+            view: View::Styled,
+            top: Cell::new(0),
+            width: Cell::new(80),
+            height: Cell::new(20),
+            goal_column: None,
+            layout: RefCell::new(None),
+            parsed,
+            labels,
+            decoration: Decoration::default(),
             mode: Mode::Edit,
+            query: String::new(),
+            matches: Vec::new(),
+            match_index: None,
+            footnote_origin: None,
             message: String::new(),
+            drafts,
+            warning,
+            review,
             save_at: None,
             next_check: Instant::now() + CHECK_INTERVAL,
         }
     }
 
-    pub(super) fn dirty(&self) -> bool {
-        self.base
-            .body()
-            .split('\n')
-            .ne(self.text.lines().iter().map(String::as_str))
+    pub(super) fn cursor(&self) -> DataCursor {
+        let position = SourceMap::new(&self.text.source)
+            .position(self.text.cursor.at)
+            .expect("editor cursor is a source boundary");
+        DataCursor(position.line, position.column)
     }
 
-    fn changed(&mut self) {
+    pub(super) fn restore_cursor(&mut self, DataCursor(row, column): DataCursor) {
+        let source = &self.text.source;
+        let map = SourceMap::new(source);
+        let at = map
+            .offset(Position { line: row, column })
+            .unwrap_or_else(|| {
+                map.offset(Position {
+                    line: row,
+                    column: 0,
+                })
+                .map_or(source.len(), |start| {
+                    let line = source[start..].split(['\n', '\r']).next().unwrap_or("");
+                    start + line.len()
+                })
+            });
+        self.text.cursor.move_to(boundary(source, at), false);
+        self.goal_column = None;
+    }
+
+    pub(super) fn visible_body(&self) -> &str {
+        match &self.review {
+            Some(review) if review.show_disk => &review.disk.source,
+            _ => &self.text.source,
+        }
+    }
+
+    pub(super) fn render(&self, frame: &mut Frame, area: Rect, focused: bool, color: bool) {
+        if area.is_empty() {
+            return;
+        }
+        let width = usize::from(area.width);
+        self.width.set(width);
+        self.height.set(usize::from(area.height));
+        let focused = focused && !self.modal();
+        if let Some(review) = &self.review {
+            let (buffer, top) = if review.show_disk {
+                (&review.disk, &review.disk_top)
+            } else {
+                (&self.text, &self.top)
+            };
+            let layout = Layout::new(&buffer.source, &Decoration::default(), width);
+            let mut first_row = top.get();
+            layout.render(
+                frame,
+                area,
+                &mut first_row,
+                Display {
+                    cursor: buffer.cursor,
+                    matches: &[],
+                    focused,
+                    color,
+                },
+            );
+            top.set(first_row);
+            return;
+        }
+        let mut layout = self.layout.borrow_mut();
+        if layout.as_ref().is_none_or(|layout| layout.width != width) {
+            *layout = Some(Layout::new(&self.text.source, &self.decoration, width));
+        }
+        let mut top = self.top.get();
+        layout.as_ref().expect("display layout").render(
+            frame,
+            area,
+            &mut top,
+            Display {
+                cursor: self.text.cursor,
+                matches: &self.matches,
+                focused,
+                color,
+            },
+        );
+        self.top.set(top);
+    }
+
+    pub(super) fn dirty(&self) -> bool {
+        self.base.body() != self.text.source
+    }
+
+    pub(super) fn refresh_labels(&mut self, library: &Library) {
+        self.labels.refresh(library, &self.parsed, true);
+        self.decorate();
+    }
+
+    fn decorate(&mut self) {
+        self.decoration = Decoration::new(&self.text.source, &self.parsed, &self.labels, self.view);
+        *self.layout.get_mut() = None;
+        self.update_matches();
+    }
+
+    fn reparse(&mut self) {
+        self.parsed = Markdown::parse(&self.text.source);
+        self.decorate();
+        self.footnote_origin = None;
+    }
+
+    fn changed(&mut self, library: &Library) {
         self.message.clear();
+        self.parsed = Markdown::parse(&self.text.source);
+        self.labels.refresh(library, &self.parsed, false);
+        self.decorate();
+        self.footnote_origin = None;
+        self.goal_column = None;
         let dirty = self.dirty();
         self.save_at = dirty.then(|| Instant::now() + IDLE);
         if let Some(session) = &mut self.drafts {
             let result = if dirty {
-                session.checkpoint(&self.base, &self.text.lines().join("\n"))
+                session.checkpoint(&self.base, &self.text.source)
             } else {
                 session.clear()
             };
-            self.warning = result.err().map(|e| e.to_string());
+            self.warning = result.err().map(|error| error.to_string());
         }
     }
 
     pub(super) fn tick(&mut self, library: &Library) {
         let now = Instant::now();
-        if self.review.is_some() || matches!(self.mode, Mode::ConfirmDiscard) {
+        if self.review.is_some()
+            || matches!(self.mode, Mode::ConfirmDiscard | Mode::EditLabel { .. })
+        {
             self.next_check = now + CHECK_INTERVAL;
             return;
         }
@@ -115,7 +286,8 @@ impl NoteEditor {
             Ok(note) if self.base.digest() != note.digest() => {
                 if self.dirty() {
                     self.review = Some(Review {
-                        disk: textarea(note.body()),
+                        disk: Buffer::new(note.body().to_owned()),
+                        disk_top: Cell::new(0),
                         show_disk: false,
                         can_resume: false,
                     });
@@ -123,8 +295,15 @@ impl NoteEditor {
                     self.save_at = None;
                     self.message.clear();
                 } else {
-                    self.text = textarea(note.body());
+                    if note.body() != self.text.source {
+                        let cursor = self.cursor();
+                        self.text = Buffer::new(note.body().to_owned());
+                        self.restore_cursor(cursor);
+                        self.reparse();
+                        self.mode = Mode::Edit;
+                    }
                     self.base = note;
+                    self.refresh_labels(library);
                     self.message = "Reloaded disk changes".into();
                 }
             }
@@ -135,7 +314,7 @@ impl NoteEditor {
 
     fn clear_draft(&mut self) -> bool {
         if let Some(session) = &mut self.drafts {
-            self.warning = session.clear().err().map(|e| e.to_string());
+            self.warning = session.clear().err().map(|error| error.to_string());
             return self.warning.is_none();
         }
         true
@@ -160,14 +339,14 @@ impl NoteEditor {
             self.message = "No changes to save".into();
             return true;
         }
-        let body = self.text.lines().join("\n");
+        let body = &self.text.source;
         let saved = if idle {
-            library.autosave(&self.base, &body)
+            library.autosave(&self.base, body)
         } else {
             library.edit_note(
                 &self.base,
                 NoteEdit {
-                    body: Some(&body),
+                    body: Some(body),
                     title: None,
                 },
             )
@@ -175,7 +354,7 @@ impl NoteEditor {
         match saved {
             Ok(note) => {
                 if body != note.body() {
-                    self.sync_saved_labels(&body, note.body());
+                    self.sync_saved_labels(note.body());
                 }
                 self.base = note;
                 self.message = "Saved".into();
@@ -191,273 +370,55 @@ impl NoteEditor {
         }
     }
 
-    fn sync_saved_labels(&mut self, before: &str, after: &str) {
-        let old = Markdown::parse(before);
+    fn sync_saved_labels(&mut self, after: &str) {
+        // The shared save operation refreshes automatic fallback ranges in place.
+        // Fold its result into the current history state and relocate byte cursors.
         let new = Markdown::parse(after);
-        let map = SourceMap::new(before);
-        let DataCursor(row, original_column) = self.text.cursor();
-        let selection = self.text.selection_range();
-        let mut edits = Vec::new();
-        for (old, new) in old.native_links.iter().zip(&new.native_links) {
-            let (Some(old), Some(new)) = (&old.label, &new.label) else {
-                continue;
-            };
-            let replacement = &after[new.span.clone()];
-            if &before[old.span.clone()] != replacement
-                && let (Some(start), Some(end)) =
-                    (map.position(old.span.start), map.position(old.span.end))
-            {
-                edits.push((start, end, replacement));
-            }
-        }
-        let relocate = |row: usize, mut column: usize| {
-            for (start, end, replacement) in edits.iter().rev() {
-                if row == start.line && column > start.column {
-                    let width = replacement.chars().count();
-                    column = if column >= end.column {
-                        column - (end.column - start.column) + width
-                    } else {
-                        start.column + (column - start.column).min(width)
-                    };
-                }
-            }
-            column
-        };
-        let column = relocate(row, original_column);
-        let jump = |row: usize, column: usize| {
-            CursorMove::Jump(
-                u16::try_from(row).unwrap_or(u16::MAX),
-                u16::try_from(column).unwrap_or(u16::MAX),
-            )
-        };
-        if edits.iter().all(|(start, end, _)| {
-            end.line <= usize::from(u16::MAX)
-                && end.column <= usize::from(u16::MAX)
-                && start.line == end.line
-        }) {
-            self.text.cancel_selection();
-            for (start, end, replacement) in edits.iter().rev() {
-                self.text.move_cursor(jump(start.line, start.column));
-                self.text.start_selection();
-                self.text.move_cursor(jump(end.line, end.column));
-                self.text.insert_str(replacement);
-            }
-        }
-        if !self
-            .text
-            .lines()
+        let before = &self.text.source;
+        let edits: Vec<_> = self
+            .parsed
+            .native_links
             .iter()
-            .map(String::as_str)
-            .eq(after.split('\n'))
-        {
-            let search = self
-                .text
-                .search_pattern()
-                .map(|pattern| pattern.as_str().to_owned());
-            self.text = textarea(after);
-            if let Some(search) = search {
-                let _ = self.text.set_search_pattern(search);
-            }
-        }
-        if let Some((start, end)) = selection {
-            let (other_row, other_column) = if (row, original_column) == start {
-                end
-            } else {
-                start
-            };
-            self.text
-                .move_cursor(jump(other_row, relocate(other_row, other_column)));
-            self.text.start_selection();
-        }
-        self.text.move_cursor(jump(row, column));
-    }
-
-    fn review_key(&mut self, library: &Library, key: KeyEvent) -> bool {
-        let review = self.review.as_mut().expect("in review");
-        match (key.code, key.modifiers) {
-            (KeyCode::Tab, _) => review.show_disk = !review.show_disk,
-            (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
-                if self.warning.is_some() {
-                    self.mode = Mode::ConfirmDiscard;
-                } else {
-                    return self.keep_draft();
+            .zip(&new.native_links)
+            .filter_map(|(old, new)| {
+                Some((
+                    old.label.as_ref()?.span.clone(),
+                    new.label.as_ref()?.span.clone(),
+                ))
+            })
+            .filter(|(old, new)| before[old.clone()] != after[new.clone()])
+            .collect();
+        let relocate = |at: usize| {
+            let mut shift = 0;
+            for (old, new) in &edits {
+                if at < old.start {
+                    break;
                 }
-            }
-            (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.mode = Mode::ConfirmDiscard,
-            (KeyCode::Char('r'), KeyModifiers::NONE) if review.can_resume => {
-                self.review = None;
-                self.message = "Resumed. Ctrl+S to save".into();
-                self.refresh(library);
-            }
-            (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
-                let body = self.text.lines().join("\n");
-                match library.copy_draft(&self.base, &body) {
-                    Ok(copy) => {
-                        self.clear_draft();
-                        self.review = None;
-                        self.text = textarea(self.base.body());
-                        self.refresh(library);
-                        self.message = format!("Copied draft to {}", copy.id());
-                    }
-                    Err(error) => self.message = format!("Copy failed. {error}"),
+                if at < old.end {
+                    return boundary(after, new.start + (at - old.start).min(new.len()));
                 }
+                shift = new.end as isize - old.end as isize;
             }
-            (
-                KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Left
-                | KeyCode::Right
-                | KeyCode::PageUp
-                | KeyCode::PageDown
-                | KeyCode::Home
-                | KeyCode::End,
-                KeyModifiers::NONE,
-            ) => {
-                let view = if review.show_disk {
-                    &mut review.disk
-                } else {
-                    &mut self.text
-                };
-                view.input(key);
-            }
-            _ => {}
+            boundary(after, at.saturating_add_signed(shift))
+        };
+        self.text.cursor.at = relocate(self.text.cursor.at);
+        self.text.cursor.anchor = self.text.cursor.anchor.map(relocate);
+        if let Mode::Find { origin, .. } = &mut self.mode {
+            origin.at = relocate(origin.at);
+            origin.anchor = origin.anchor.map(relocate);
         }
-        false
-    }
-
-    pub(super) fn handle(&mut self, library: &Library, event: Event) -> bool {
-        match event {
-            Event::Key(key) if key.kind != KeyEventKind::Release => match &mut self.mode {
-                Mode::Edit if self.review.is_some() => return self.review_key(library, key),
-                Mode::Edit => return self.edit_key(library, key),
-                Mode::Find(query) => match (key.code, key.modifiers) {
-                    (KeyCode::Esc, _) => self.mode = Mode::Edit,
-                    (KeyCode::Enter, _) => {
-                        let query = regex::escape(query);
-                        self.mode = Mode::Edit;
-                        match self.text.set_search_pattern(&query) {
-                            Ok(()) if query.is_empty() => self.message.clear(),
-                            Ok(()) => self.find_next(true),
-                            Err(_) => self.message = "Find query is too large".into(),
-                        }
-                    }
-                    (KeyCode::Backspace, _) => {
-                        query.pop();
-                    }
-                    (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT) => query.push(ch),
-                    _ => {}
-                },
-                Mode::ConfirmDiscard => match key.code {
-                    KeyCode::Char('d') if key.modifiers.is_empty() => {
-                        self.mode = Mode::Edit;
-                        return self.clear_draft();
-                    }
-                    KeyCode::Char('k') if self.warning.is_none() => {
-                        self.mode = Mode::Edit;
-                        return self.keep_draft();
-                    }
-                    KeyCode::Esc => self.mode = Mode::Edit,
-                    _ => {}
-                },
-            },
-            Event::Paste(paste) => match &mut self.mode {
-                Mode::Edit if self.review.is_some() => (),
-                Mode::Edit => {
-                    self.text.insert_str(paste);
-                    self.changed();
-                }
-                Mode::Find(query) => query.extend(paste.chars().filter(|ch| !ch.is_control())),
-                Mode::ConfirmDiscard => {}
-            },
-            // Each draw measures the terminal again, including after resize.
-            _ => {}
-        }
-        false
-    }
-
-    fn edit_key(&mut self, library: &Library, key: KeyEvent) -> bool {
-        match (key.code, key.modifiers) {
-            (KeyCode::Char('s'), KeyModifiers::CONTROL) => {
-                self.save(library, false);
-            }
-            (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
-                if self.save(library, false) {
-                    return true;
-                }
-                if self.review.is_none() {
-                    self.mode = Mode::ConfirmDiscard;
-                }
-            }
-            (KeyCode::Char('f'), KeyModifiers::CONTROL) => self.mode = Mode::Find(String::new()),
-            (KeyCode::F(3), KeyModifiers::NONE) => self.find_next(false),
-            (KeyCode::Esc, _) => {
-                self.text.cancel_selection();
-                let _ = self.text.set_search_pattern("");
-                self.message.clear();
-            }
-            _ => {
-                if self.delete_crlf(key) || self.text.input(key) {
-                    self.changed();
-                }
-                self.skip_crlf_interior();
-            }
-        }
-        false
-    }
-
-    fn find_next(&mut self, include_cursor: bool) {
-        self.text.cancel_selection();
-        self.message = if self.text.search_pattern().is_none() {
-            "Ctrl+F to enter a find query"
-        } else if self.text.search_forward(include_cursor) {
-            "Match"
-        } else {
-            "No match"
-        }
-        .into();
-    }
-
-    fn crlf_column(&self, row: usize) -> Option<usize> {
-        let lines = self.text.lines();
-        if row + 1 < lines.len() {
-            return lines[row]
-                .strip_suffix('\r')
-                .map(|line| line.chars().count());
-        }
-        None
-    }
-
-    fn delete_crlf(&mut self, key: KeyEvent) -> bool {
-        if self.text.is_selecting() || !key.modifiers.is_empty() {
-            return false;
-        }
-        let DataCursor(row, col) = self.text.cursor();
-        match key.code {
-            KeyCode::Delete if self.crlf_column(row) == Some(col) => {}
-            KeyCode::Backspace if col == 0 && row > 0 && self.crlf_column(row - 1).is_some() => {
-                self.text.move_cursor(CursorMove::Back);
-                self.skip_crlf_interior();
-            }
-            _ => return false,
-        }
-        self.text.delete_str(2)
-    }
-
-    fn skip_crlf_interior(&mut self) {
-        let DataCursor(row, col) = self.text.cursor();
-        if let Some(previous) = col.checked_sub(1)
-            && self.crlf_column(row) == Some(previous)
-        {
-            let direction = if previous == 0 {
-                CursorMove::Head
-            } else {
-                CursorMove::Back
-            };
-            self.text.move_cursor(direction);
-        }
+        self.footnote_origin = self.footnote_origin.map(relocate);
+        self.text.source = after.to_owned();
+        self.parsed = new;
+        self.decorate();
     }
 
     pub(super) fn deadline(&self) -> Instant {
+        if self.review.is_some()
+            || matches!(self.mode, Mode::ConfirmDiscard | Mode::EditLabel { .. })
+        {
+            return self.next_check;
+        }
         self.save_at
             .map_or(self.next_check, |at| at.min(self.next_check))
     }
@@ -468,13 +429,6 @@ impl NoteEditor {
 
     pub(super) fn modal(&self) -> bool {
         !matches!(self.mode, Mode::Edit)
-    }
-
-    pub(super) fn visible(&self) -> &TextArea<'static> {
-        match &self.review {
-            Some(review) if review.show_disk => &review.disk,
-            _ => &self.text,
-        }
     }
 
     pub(super) fn status(&self) -> Line<'_> {
@@ -488,10 +442,9 @@ impl NoteEditor {
                     };
                     let view = if review.show_disk { "Disk" } else { "Draft" };
                     format!("{state}  |  {view} (read only)")
-                } else if self.dirty() {
-                    "Modified".into()
                 } else {
-                    "Clean".into()
+                    let state = if self.dirty() { "Modified" } else { "Clean" };
+                    format!("{}  |  {state}", self.view.title())
                 };
                 if !self.message.is_empty() {
                     status.push_str(&format!("  |  {}", self.message));
@@ -501,11 +454,21 @@ impl NoteEditor {
                 }
                 Line::from(status)
             }
-            Mode::Find(query) => Line::from(vec![
-                Span::raw("Find: "),
-                Span::raw(query),
-                Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
-            ]),
+            Mode::Find { .. } => {
+                let tally = self.match_index.map_or_else(
+                    || {
+                        if self.query.is_empty() {
+                            String::new()
+                        } else {
+                            "  |  No match".into()
+                        }
+                    },
+                    |index| format!("  |  {}/{}", index + 1, self.matches.len()),
+                );
+                Line::from(format!("Find: {}{tally}", self.query))
+            }
+            Mode::Replace(text) => Line::from(format!("Replace with: {text}  |  {}", self.message)),
+            Mode::EditLabel { text, .. } => Line::from(format!("Fixed link label: {text}")),
             Mode::ConfirmDiscard => Line::from(format!(
                 "Unsaved changes. d Discard and quit   Esc Cancel  {}",
                 self.message
@@ -515,7 +478,14 @@ impl NoteEditor {
 
     pub(super) fn help(&self) -> &'static str {
         match self.mode {
-            Mode::Find(_) => "Enter Find   Esc Cancel",
+            Mode::Find { replace: false, .. } => {
+                "Enter Find   F3 Next   Shift+F3 Previous   Esc Cancel"
+            }
+            Mode::Find { replace: true, .. } => {
+                "Enter Replacement   F3 Next   Shift+F3 Previous   Esc Cancel"
+            }
+            Mode::Replace(_) => "Enter Replace one   Ctrl+A Replace all   F3 Next   Esc Finish",
+            Mode::EditLabel { .. } => "Enter Apply   Ctrl+U Clear label   Esc Cancel",
             Mode::ConfirmDiscard if self.warning.is_none() => "k Keep draft and quit",
             Mode::ConfirmDiscard => "No safe checkpoint. Esc to return",
             Mode::Edit if self.review.is_some() => match &self.review {

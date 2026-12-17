@@ -177,11 +177,31 @@ impl Workspace {
             }
             OpenLibrary => self.prompt(command, "Open library"),
             CreateLibrary => self.prompt(command, "Create library"),
-            Save | Find | NextMatch | Quit => {
+            Color => {
+                self.color = !self.color;
+                self.message = if self.color {
+                    "Editor color on"
+                } else {
+                    "Editor color off"
+                }
+                .into();
+            }
+            Editor(command) => {
+                let library = self.library.as_ref().expect("note belongs to library");
+                if let Content::Note(note) = &mut self
+                    .buffers
+                    .get_mut(&self.active)
+                    .expect("active buffer")
+                    .content
+                {
+                    self.focus = Focus::Main;
+                    self.message.clear();
+                    note.command(library, &mut self.clipboard, command);
+                }
+            }
+            Save | Quit => {
                 let key = match command {
                     Save => KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
-                    Find => KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
-                    NextMatch => KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE),
                     _ => KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL),
                 };
                 if matches!(self.active().content, Content::Note(_)) {
@@ -305,7 +325,7 @@ impl Workspace {
             .content
         {
             self.message.clear();
-            note.handle(library, event)
+            note.handle(library, &mut self.clipboard, event)
         } else {
             false
         }

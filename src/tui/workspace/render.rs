@@ -160,7 +160,12 @@ impl Workspace {
 
     fn render_main(&self, frame: &mut Frame, area: Rect) {
         match &self.active().content {
-            Content::Note(note) => frame.render_widget(note.visible(), area),
+            Content::Note(note) => note.render(
+                frame,
+                area,
+                self.focus == Focus::Main && self.overlay.is_none(),
+                self.color,
+            ),
             Content::Scratch(scratch) => frame.render_widget(&scratch.text, area),
             Content::View(view) => view.render(
                 frame,

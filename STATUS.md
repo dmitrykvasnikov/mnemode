@@ -1,8 +1,8 @@
 # Session ledger
 
-Tasks **00–18** are complete. Task 18 is verified on `task/18` and awaits owner approval to commit and merge into local `master`. Its [handoff](sessions/18.md) records the keyboard workspace, cursor and focus checks, and Scratch recovery. Continue with **19** after the merge using the [restart prompt](sessions/18.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
+Tasks **00–19** are complete. Task 19 is verified on `task/19` and awaits owner approval to commit and merge into local `master`. Its [handoff](sessions/19.md) records the three editor views, source-byte and link-label checks, clipboard behavior and terminal tests. Continue with **20** after the merge using the [restart prompt](sessions/19.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
 
-The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 17 at `63f88dd`.
+The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 18 at `13f1769`.
 
 Suggested states include **ready**, **queued**, **in progress**, **awaiting owner**, **partial**, **blocked**, **done** and **deferred**. When finishing a session, update its status and link the evidence in the last column. For a verified, completed task, append `[done]` to its file heading. Check the actual files if the ledger is stale.
 
@@ -27,7 +27,7 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [16 · Full text and structured queries](tasks/16.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/16.md) · [Query commands](docs/BUILD.md#search-text-and-filter-notes) |
 | [17 · Quick switcher and named searches](tasks/17.md) | Preview | GPT-6.2 Sol | Medium | done | [Verification and handoff](sessions/17.md) · [Named search commands](docs/BUILD.md#save-and-run-named-searches) |
 | [18 · TUI buffers, navigation and Scratch](tasks/18.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/18.md) · [Terminal workspace](docs/BUILD.md#terminal-workspace) |
-| [19 · Editor controls and rendering](tasks/19.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
+| [19 · Editor controls and rendering](tasks/19.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/19.md) · [Editor controls](docs/BUILD.md#edit-and-read-a-note) |
 | [20 · TUI knowledge navigation](tasks/20.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
 | [21 · Preferences, key profiles and external editing](tasks/21.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |
 | [22 · Templates and all capture paths](tasks/22.md) | Preview | GPT-6.2 Sol | Extra high | queued | — |

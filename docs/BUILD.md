@@ -161,15 +161,15 @@ Run `mnemode --library /path/to/library` from a terminal. Home starts with Inbox
 |---|---|
 | F1 | Open the command palette. Type part of a command name, use the arrows to select, and press Enter. Esc returns focus to the pane that opened it. |
 | F2 | Open the fuzzy, most-recent-first buffer list. Note IDs distinguish titles that match. Use **List modified buffers** in the palette to show only unsaved work. |
-| F3 | Move to the next in-note find match, wrapping at the end. |
+| F3 / Shift+F3 | Move to the next or previous in-note find match, wrapping at either end. |
 | F4 / F5 | Go back or forward through open locations, restoring the cursor or selected row. Closing a buffer removes its locations from navigation history. |
 | F6 | Cycle focus through the editor and visible sidebars. |
-| Ctrl+F | Find a case-sensitive literal in a note. Enter moves to a match. Esc cancels. |
+| Ctrl+F | Find a case-sensitive literal in the current view. Matches update as you type. Enter keeps the current match and Esc restores the starting cursor. |
 | Ctrl+S | Save immediately. Notes also save after two seconds without a text change. |
 | Ctrl+L | Enter the path of another library. Home opens in the destination after the current buffer is saved or its verified draft is kept. |
 | Ctrl+Q | Flush edits and quit. On a failed note save, Esc returns, `k` keeps a verified draft if available and `d` explicitly discards the edits. A competing edit opens the comparison below. |
 
-The editor displays Markdown source. Use arrow keys, Home, End, Page Up and Page Down to move. Type or paste to edit, and use Backspace or Delete to remove text. Use **Search library** to open a result buffer from a shared [find query](#search-text-and-filter-notes), or open a saved query from Home. Press Enter on a result to open its note. Buffer commands include **Previous buffer**, **Next buffer**, **Last used buffer**, **Toggle buffer pin**, **Close buffer**, **Close other buffers** and **Reopen last closed buffer**. Closing a buffer leaves its note on disk. A blocked close lets you return to the buffer or press `k` if its private checkpoint can be verified. **Close other buffers** keeps pinned buffers and Home.
+Notes open in [Styled edit](#edit-and-read-a-note). Use **Search library** to open a result buffer from a shared [find query](#search-text-and-filter-notes), or open a saved query from Home. Press Enter on a result to open its note. Buffer commands include **Previous buffer**, **Next buffer**, **Last used buffer**, **Toggle buffer pin**, **Close buffer**, **Close other buffers** and **Reopen last closed buffer**. Closing a buffer leaves its note on disk. A blocked close lets you return to the buffer or press `k` if its private checkpoint can be verified. **Close other buffers** keeps pinned buffers and Home.
 
 Use **Toggle navigation sidebar** to browse the virtual tree, bookmarks, tags, Broken links and Trash. The **Toggle inspector** command shows the current note's outline and read-only context. Focus it with F6, switch sections with Left and Right, and press Enter on an outline entry to go to its heading. At 80×24 the editor and status stay visible with the panels open. Narrow terminals show the focused pane at full width. **Toggle focus mode** hides the sidebars and tabs temporarily. **Toggle tabs** stores a private preference for this library. Open buffers, pins, cursor history and sidebar arrangement are session state.
 
@@ -184,7 +184,22 @@ cargo build --frozen
 python3 tests/terminal_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/recovery_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/workspace_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+python3 tests/editor_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 ```
+
+## Edit and read a note
+
+Use F1 to choose **Styled edit**, **Raw edit** or **Read only**. All three share the current Markdown body, cursor and selection. Styled edit applies Markdown styles and displays resolved link labels in place of their syntax. Raw edit shows source, including link IDs and escape characters. Read only presents the styled text with heading and emphasis markers hidden. HTML and mathematical expressions remain literal text.
+
+Use the arrows, Home, End, Page Up and Page Down to move, or Ctrl+Home and Ctrl+End to go to the ends of the note. Hold Shift with movement keys to select text or choose **Select all text**. Use **Undo edit** (Ctrl+Z or Ctrl+U) and **Redo edit** (Ctrl+R). A pasted block and a replace-all each take one undo step. Saving keeps the open buffer's local undo history.
+
+Edit a resolved fixed label in place. If you type a reserved character, the editor escapes it in the source. Use **Edit link label** on a native link to set fixed wording while retaining its target. Choose **Raw edit** to work on link syntax. Styled and read-only views label trashed, broken and conflicted targets. Displayed titles update when you enter the buffer or use **Refresh displayed link titles**. The shared save operation refreshes automatic fallback labels on ordinary saves with changes. Switching views or saving an unmodified buffer preserves the file byte for byte.
+
+**Replace in note** opens the same literal find field. Press Enter to enter a replacement, then Enter to replace one match or Ctrl+A to replace all. F3 and Shift+F3 move between matches. Replacement checks the full batch before editing. A generated link title requires a label edit or a search in Raw edit.
+
+Ctrl+C and Ctrl+X copy and cut selected Markdown into the in-app clipboard. Ctrl+V pastes it. Your terminal's usual paste shortcut inserts text from the host clipboard. Launch with `MNEMODE_OSC52=1` to also send clipboard payloads up to 64 KiB to a terminal that supports OSC 52. The in-app copy remains available if the terminal ignores the request. The in-app clipboard lasts until you quit or switch libraries.
+
+Place the cursor in a fenced or indented code block and run **Copy code block** to copy its code and line endings without the enclosing Markdown fences or container indentation. Basic highlighting covers fences marked Rust, Python, JavaScript, TypeScript, C, C++, shell and JSON. **Jump to footnote** goes from a reference to its definition and back to the original reference. Callouts spell out their type and highlights use text emphasis in monochrome. Use `NO_COLOR=1` at launch or **Toggle editor color** in the palette.
 
 ## Recover an interrupted edit
 

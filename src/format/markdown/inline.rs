@@ -7,7 +7,8 @@ fn reserved(byte: u8) -> bool {
     matches!(byte, b'\\' | b'[' | b']' | b'#' | b':' | b'|' | b'?')
 }
 
-pub(crate) fn escape_link_text(text: &str) -> String {
+/// Escape literal text for a native link label.
+pub fn escape_link_text(text: &str) -> String {
     let mut escaped = String::new();
     for ch in text.chars() {
         if ch.is_ascii() && reserved(ch as u8) {

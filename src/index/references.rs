@@ -149,6 +149,12 @@ impl Snapshot {
 }
 
 impl<'a> ReferenceQueries<'a> {
+    /// Resolve a target independently of the referring note's saved source.
+    pub fn target_label(&self, id: &str, anchor: Option<&str>) -> (LinkStatus, Option<&'a str>) {
+        let (status, note, heading) = self.targets.resolve(id, anchor);
+        (status, live_label(status, note, heading))
+    }
+
     pub fn select_id<'b>(&self, id: &'b str) -> Result<&'b str, Error>
     where
         'a: 'b,
@@ -391,13 +397,7 @@ impl<'a> ReferenceQueries<'a> {
             LinkTarget::Topic(topic) => (LinkStatus::Topic, None, None, topic.clone()),
             LinkTarget::Note { id, anchor } => {
                 let (status, note, heading) = self.targets.resolve(id, anchor.as_deref());
-                let live = if status == LinkStatus::Resolved {
-                    heading
-                        .map(|section| section.title.as_str())
-                        .or_else(|| note.map(|note| note.data.title.as_str()))
-                } else {
-                    None
-                };
+                let live = live_label(status, note, heading);
                 let fallback = || {
                     anchor
                         .as_ref()
@@ -423,6 +423,20 @@ impl<'a> ReferenceQueries<'a> {
             destination: destination.map(Into::into),
             heading: heading.map(|section| &section.heading),
         }
+    }
+}
+
+fn live_label<'a>(
+    status: LinkStatus,
+    note: Option<&'a IndexedNote>,
+    heading: Option<&'a super::Section>,
+) -> Option<&'a str> {
+    if status == LinkStatus::Resolved {
+        heading
+            .map(|section| section.title.as_str())
+            .or_else(|| note.map(|note| note.data.title.as_str()))
+    } else {
+        None
     }
 }
 

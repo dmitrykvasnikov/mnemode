@@ -11,7 +11,7 @@ use mnemode::{Library, Note, index};
 use ratatui_textarea::{DataCursor, TextArea};
 
 use super::{
-    note::{NoteEditor, textarea},
+    note::{Clipboard, NoteEditor, textarea},
     views::{self, COMMANDS, Command, INSPECTOR_TABS, Row, Target, View},
 };
 
@@ -88,7 +88,7 @@ impl Buffer {
 
     fn position(&self) -> Position {
         match &self.content {
-            Content::Note(note) => Position::Text(note.text.cursor()),
+            Content::Note(note) => Position::Text(note.cursor()),
             Content::Scratch(scratch) => Position::Text(scratch.text.cursor()),
             Content::View(view) => Position::Row(view.selected),
         }
@@ -96,9 +96,7 @@ impl Buffer {
 
     fn restore(&mut self, position: Position) {
         match (&mut self.content, position) {
-            (Content::Note(note), Position::Text(cursor)) => {
-                views::move_cursor(&mut note.text, cursor)
-            }
+            (Content::Note(note), Position::Text(cursor)) => note.restore_cursor(cursor),
             (Content::Scratch(scratch), Position::Text(cursor)) => {
                 views::move_cursor(&mut scratch.text, cursor)
             }
@@ -167,6 +165,8 @@ pub(super) struct Workspace {
     tabs: bool,
     focus_mode: bool,
     focus: Focus,
+    color: bool,
+    clipboard: Clipboard,
     overlay: Option<Overlay>,
     message: String,
 }
@@ -198,6 +198,9 @@ impl Workspace {
             tabs,
             focus_mode: false,
             focus: Focus::Main,
+            color: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+                && std::env::var_os("TERM").is_none_or(|value| value != "dumb"),
+            clipboard: Clipboard::default(),
             overlay: None,
             message,
         }
@@ -280,6 +283,7 @@ impl Workspace {
                 if !note.reviewing() {
                     note.refresh(library);
                 }
+                note.refresh_labels(library);
                 // Private history is optional for opening and editing a note.
                 let _ = library.open_switch_note(note.base.id(), None);
             }
@@ -443,7 +447,9 @@ impl Workspace {
 
     fn switch_to(&mut self, library: Library) {
         let refresh = index::refresh_if_present(library.path());
+        let color = self.color;
         *self = Self::new(Some(library), self.revision_limit);
+        self.color = color;
         match refresh {
             Err(error) => self.message = format!("Index refresh failed. {error}"),
             Ok(()) if self.message.is_empty() => self.message = "Switched library".into(),

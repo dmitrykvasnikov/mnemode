@@ -2,7 +2,7 @@
 mod inline;
 mod source;
 
-pub(crate) use inline::escape_link_text;
+pub use inline::escape_link_text;
 pub use source::{PatchError, Position, SourceEdit, SourceMap, Span};
 
 use caseless::Caseless;

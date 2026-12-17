@@ -13,6 +13,8 @@ use ratatui::{
 };
 use ratatui_textarea::{DataCursor, TextArea};
 
+use super::note::EditorCommand;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
     Home,
@@ -50,8 +52,8 @@ pub(super) enum Command {
     Trash,
     Tasks,
     Save,
-    Find,
-    NextMatch,
+    Editor(EditorCommand),
+    Color,
     Quit,
 }
 
@@ -59,9 +61,9 @@ impl Command {
     pub fn available(self, library: bool, note: bool, scratch: bool) -> bool {
         use Command::*;
         match self {
-            OpenLibrary | CreateLibrary | Quit => true,
+            OpenLibrary | CreateLibrary | Quit | Color => true,
             Save => note || scratch,
-            Find | NextMatch => note,
+            Editor(_) => note,
             ClearScratch | ConvertScratch | RecoverScratch => scratch,
             _ => library,
         }
@@ -106,8 +108,27 @@ pub(super) const COMMANDS: &[(Command, &str)] = {
         (Trash, "Open Trash"),
         (Tasks, "Open Tasks"),
         (Save, "Save buffer"),
-        (Find, "Find in note"),
-        (NextMatch, "Next find match"),
+        (Editor(EditorCommand::Styled), "Styled edit"),
+        (Editor(EditorCommand::Raw), "Raw edit"),
+        (Editor(EditorCommand::Read), "Read only"),
+        (Editor(EditorCommand::SelectAll), "Select all text"),
+        (Editor(EditorCommand::Undo), "Undo edit"),
+        (Editor(EditorCommand::Redo), "Redo edit"),
+        (Editor(EditorCommand::Find), "Find in note"),
+        (Editor(EditorCommand::NextMatch), "Next find match"),
+        (Editor(EditorCommand::PreviousMatch), "Previous find match"),
+        (Editor(EditorCommand::Replace), "Replace in note"),
+        (Editor(EditorCommand::Copy), "Copy selection"),
+        (Editor(EditorCommand::Cut), "Cut selection"),
+        (Editor(EditorCommand::Paste), "Paste from in-app clipboard"),
+        (Editor(EditorCommand::CopyBlock), "Copy code block"),
+        (Editor(EditorCommand::Footnote), "Jump to footnote"),
+        (Editor(EditorCommand::EditLabel), "Edit link label"),
+        (
+            Editor(EditorCommand::RefreshLabels),
+            "Refresh displayed link titles",
+        ),
+        (Color, "Toggle editor color"),
         (Quit, "Quit"),
     ]
 };
@@ -434,9 +455,9 @@ pub(super) fn inspector(
     let id = note.base.id();
     let rows = match tab {
         0 => {
-            let body = note.visible().lines().join("\n");
-            let markdown = Markdown::parse(&body);
-            let map = SourceMap::new(&body);
+            let body = note.visible_body();
+            let markdown = Markdown::parse(body);
+            let map = SourceMap::new(body);
             markdown
                 .headings
                 .iter()

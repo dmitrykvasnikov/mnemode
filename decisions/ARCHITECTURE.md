@@ -56,6 +56,8 @@ CLI data goes to stdout in plain, structured JSON or requested raw form. Diagnos
 
 The Ratatui/Crossterm TUI keeps one editable source per note per session. Map UTF-8 offsets to graphemes and display cells with unicode-segmentation and unicode-width. Styled, raw and read-only views share the source. Keep selection, cursor, scroll, folds, dirty base and undo per buffer. Map profiles to named actions. Restore focus after overlays and keep the editor and status visible at 80×24. Restore terminal modes on handled exits. Verify ratatui-textarea with the [stack probe](STACK.md#cheapest-decision-changing-test) before relying on hidden-ID layout.
 
+Task 19 uses a Ratatui renderer with source byte positions for note edits and keeps ratatui-textarea for Scratch. Hidden link syntax and generated labels have source ranges of their own, while ordinary cursor steps use grapheme boundaries. A bounded in-memory history carries source and cursor states across saves. This history is independent of durable revision groups. Explicit clipboard actions keep a per-workspace copy and can send an opt-in OSC 52 request. See the [editor checks](../sessions/19.md#verification).
+
 Checkpoint drafts independently of save. Show an unprotected state if checkpointing fails. A crash can lose keystrokes since the last durable checkpoint. Save after two idle seconds by default, on request and before leaving a buffer, library or session. Clear only the checkpoint covered by a confirmed save. A late save result cannot mark later edits clean. Keep work open on failed flush unless the user chooses a safe recovery path.
 
 ## Transaction and restart rules

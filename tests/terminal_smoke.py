@@ -13,6 +13,7 @@ import sys
 import tempfile
 import termios
 import time
+import unicodedata
 from contextlib import contextmanager
 
 
@@ -77,7 +78,9 @@ class Terminal:
         # active frame after a resize clears the terminal.
         grid = [[" "] * self.columns for _ in range(self.rows)]
         row = col = 0
-        parts = re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", self.output.decode("utf-8", "ignore").rsplit("\x1b[2J", 1)[-1])
+        active = self.output.decode("utf-8", "ignore").rsplit("\x1b[2J", 1)[-1]
+        active = re.sub(r"\x1b\].*?(?:\x07|\x1b\\)", "", active)
+        parts = re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", active)
         for part in parts:
             if part.startswith("\x1b["):
                 cursor = re.fullmatch(r"\x1b\[(\d+);(\d+)H", part)
@@ -85,9 +88,18 @@ class Terminal:
                     row, col = (int(value) - 1 for value in cursor.groups())
             else:
                 for ch in part:
+                    if unicodedata.combining(ch) and 0 <= row < self.rows and 0 < col <= self.columns:
+                        previous = col - 1
+                        while previous > 0 and not grid[row][previous]:
+                            previous -= 1
+                        grid[row][previous] += ch
+                        continue
                     if ch.isprintable() and 0 <= row < self.rows and 0 <= col < self.columns:
                         grid[row][col] = ch
                         col += 1
+                        if unicodedata.east_asian_width(ch) in ("W", "F") and col < self.columns:
+                            grid[row][col] = ""
+                            col += 1
         return "\n".join("".join(line) for line in grid)
 
     def expect_screen(self, text):
@@ -116,7 +128,7 @@ class Terminal:
 
 
 @contextmanager
-def editor(args, *command, home=False, without_library=False):
+def editor(args, *command, home=False, without_library=False, env=None):
     def claim_terminal():
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -128,7 +140,7 @@ def editor(args, *command, home=False, without_library=False):
         with subprocess.Popen(
             [*(args[:1] if without_library else args), *command], stdin=slave, stdout=slave, stderr=slave,
             preexec_fn=claim_terminal,
-            env={"TERM": "xterm-256color", "LANG": "C.UTF-8", **local_paths(args)},
+            env={"TERM": "xterm-256color", "LANG": "C.UTF-8", **local_paths(args), **(env or {})},
         ) as process:
             try:
                 term = Terminal(process, master, slave, modes)
@@ -176,7 +188,7 @@ def capture_edit_reopen(args):
         term.expect_screen("Modified")
         assert cli(args, "show", note_id) == before
         term.send(SAVE)
-        term.expect(b"Saved")
+        term.expect_screen("Saved")
         term.send(QUIT)
         term.finish()
 
@@ -229,7 +241,7 @@ def check_crlf(args):
         term.paste("последняя")
         term.send(b"\r\x7f")  # Backspace at line start joins the remaining CRLF.
         term.send(SAVE)
-        term.expect(b"Saved")
+        term.expect_screen("Saved")
         term.send(QUIT)
         term.finish()
     actual = cli(args, "show")
