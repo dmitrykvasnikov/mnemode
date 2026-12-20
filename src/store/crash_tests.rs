@@ -126,8 +126,85 @@ fn writer() {
                 .undo_revision(&library.revisions().unwrap()[0].operation)
                 .unwrap();
         }
+        "merge-notes" => {
+            let choices = crate::MergeChoices {
+                overview: crate::MergeOverview::Set,
+                ..Default::default()
+            };
+            let preview = library.preview_merge("A", "B", &choices).unwrap();
+            library
+                .apply_merge("A", "B", &choices, &preview.expected)
+                .unwrap();
+        }
         "recover" => (),
         _ => unreachable!(),
+    }
+}
+
+#[test]
+fn interrupted_merge_recovers_the_active_and_trash_paths_together() {
+    for (point, committed) in [
+        ("published:3", false),
+        ("published:4", false),
+        ("history", false),
+        ("marked", true),
+    ] {
+        let (fixture, library) = Fixture::three();
+        let root = fixture.0.join("library");
+        let notes = library.list_notes().unwrap();
+        let a = notes.iter().find(|note| note.title() == "A").unwrap();
+        let b = notes.iter().find(|note| note.title() == "B").unwrap();
+        let incoming = format!("[[{}|ссылка]]", a.id());
+        library.capture(&incoming).unwrap();
+        let inbox = library.inbox().unwrap();
+        let companion = fs::read(root.join("library.json")).unwrap();
+        let trash = root.join(format!("trash/notes/{}.md", a.id()));
+        fixture.kill("merge-notes", point);
+        if point == "published:4" {
+            fixture.kill("recover", "selected:3");
+        }
+        for _ in 0..2 {
+            let recovered = Library::open(&root).unwrap();
+            if committed {
+                assert_eq!(fs::read(&trash).unwrap(), a.source().as_bytes());
+                assert!(!root.join(a.relative_path()).exists());
+                assert_eq!(
+                    recovered.read_note(b.id()).unwrap().body(),
+                    "Конец\n\nНачало"
+                );
+                assert!(
+                    recovered
+                        .inbox()
+                        .unwrap()
+                        .body()
+                        .contains(&format!("[[{}|ссылка]]", b.id()))
+                );
+                assert_eq!(
+                    recovered.tree(Some("/Inbox")).unwrap()[0]
+                        .overview
+                        .as_deref(),
+                    Some(b.id())
+                );
+            } else {
+                assert!(!trash.exists());
+                assert_eq!(recovered.read_note(a.id()).unwrap().source(), a.source());
+                assert_eq!(recovered.read_note(b.id()).unwrap().source(), b.source());
+                assert_eq!(recovered.inbox().unwrap().source(), inbox.source());
+                assert_eq!(fs::read(root.join("library.json")).unwrap(), companion);
+            }
+        }
+        if committed {
+            fixture.kill("withdraw", "published:4");
+            let recovered = Library::open(&root).unwrap();
+            assert!(trash.exists());
+            let history = recovered.revisions().unwrap();
+            recovered.undo_revision(&history[0].operation).unwrap();
+            assert!(!trash.exists());
+            assert_eq!(recovered.read_note(a.id()).unwrap().source(), a.source());
+            assert_eq!(recovered.read_note(b.id()).unwrap().source(), b.source());
+            assert_eq!(recovered.inbox().unwrap().source(), inbox.source());
+            assert_eq!(fs::read(root.join("library.json")).unwrap(), companion);
+        }
     }
 }
 

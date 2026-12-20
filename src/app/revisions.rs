@@ -35,9 +35,11 @@ impl From<&Group> for Revision {
 
 #[derive(Debug)]
 pub struct RevisionEntry {
-    /// A withdrawn extraction has only one image, stored in `after`.
+    /// A withdrawn note has only one active image, stored in `after`.
     /// Use original() and saved() for directional history.
     pub withdrawn: bool,
+    /// The note's other location is canonical Trash.
+    pub trash_move: bool,
     pub before: Option<Note>,
     pub after: Note,
     pub current: Option<Note>,
@@ -137,13 +139,16 @@ impl Library {
             }
         });
         for v in group.versions {
+            let trash_move = group.transfer.as_ref().and_then(|g| g.trash.as_deref())
+                == Some(v.after.id.as_str());
             let current = inventory
                 .active
                 .iter()
                 .chain(&inventory.trash)
                 .find(|e| {
                     e.doc.id == v.after.id
-                        && e.path.starts_with("trash") == v.path.starts_with("trash/")
+                        && (trash_move
+                            || e.path.starts_with("trash") == v.path.starts_with("trash/"))
                 })
                 .map(|entry| {
                     self.snapshot(Entry {
@@ -168,6 +173,7 @@ impl Library {
             entries.push(RevisionEntry {
                 withdrawn: v.before.is_none()
                     && group.transfer.as_ref().is_some_and(|g| g.withdraw),
+                trash_move,
                 before: v.before.map(historical),
                 after: historical(v.after),
                 current,

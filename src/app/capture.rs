@@ -444,7 +444,7 @@ fn template<'a>(
     Ok(&inventory.active[index])
 }
 
-fn ordinary_note(
+pub(super) fn ordinary_note(
     inventory: &Inventory,
     companion: &Companion,
     target: &str,

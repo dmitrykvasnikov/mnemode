@@ -99,7 +99,7 @@ impl Version {
     }
 
     pub(super) fn read(changes: &[Change], objects: &Directory) -> Result<Vec<Self>, Error> {
-        let mut ids = HashSet::new();
+        let mut ids = HashMap::<String, &Change>::new();
         changes
             .iter()
             .map(|change| {
@@ -119,15 +119,24 @@ impl Version {
                     Some(key) => (change.before.as_deref().map(read).transpose()?, read(key)?),
                     None => (None, read(change.before.as_deref().ok_or_else(invalid)?)?),
                 };
-                let path = if before.is_some() && change.path == trash_path(&after.id) {
+                let trash = change.path == trash_path(&after.id);
+                let path = if trash {
                     change.path.clone()
                 } else {
                     note_path(Path::new(&change.path))?
                 };
-                if !ids.insert(after.id.clone())
-                    || before
-                        .as_ref()
-                        .is_some_and(|doc| doc.id != after.id || doc.created != after.created)
+                if before
+                    .as_ref()
+                    .is_some_and(|doc| doc.id != after.id || doc.created != after.created)
+                {
+                    return Err(invalid());
+                }
+                if let Some(first) = ids.insert(after.id.clone(), change)
+                    && (!trash
+                        || !first.path.starts_with("notes/")
+                        || first.before != change.after
+                        || first.after != change.before
+                        || (first.before.is_some() && first.after.is_some()))
                 {
                     return Err(invalid());
                 }
@@ -197,6 +206,8 @@ const WINDOW_NS: i128 = 30_000_000_000;
 pub(crate) struct TransferGuard {
     pub unaffected: String,
     pub withdraw: bool,
+    /// One exact active image also travels to or from canonical Trash.
+    pub trash: Option<String>,
 }
 
 pub(crate) struct Group {
@@ -269,6 +280,9 @@ impl Group {
         });
         if let Some(guard) = &self.transfer {
             value["transfer"] = json!({"unaffected":guard.unaffected,"withdraw":guard.withdraw});
+            if let Some(id) = &guard.trash {
+                value["transfer"]["trash"] = json!(id);
+            }
         }
         if self.autosave {
             value["autosave"] = true.into();
@@ -280,17 +294,28 @@ impl Group {
     }
 
     pub(super) fn changes(&self) -> Vec<Change> {
-        self.versions
+        let mut trash = None;
+        let mut changes = self
+            .versions
             .iter()
             .map(|v| {
                 let mut change = v.change();
                 if v.before.is_none() && self.transfer.as_ref().is_some_and(|g| g.withdraw) {
                     std::mem::swap(&mut change.before, &mut change.after);
                 }
+                if self.transfer.as_ref().and_then(|g| g.trash.as_deref()) == Some(&v.after.id) {
+                    trash = Some(Change {
+                        path: trash_path(&v.after.id),
+                        before: change.after.clone(),
+                        after: change.before.clone(),
+                    });
+                }
                 change
             })
-            .chain(self.companion.iter().map(CompanionVersion::change))
-            .collect()
+            .collect::<Vec<_>>();
+        changes.extend(trash);
+        changes.extend(self.companion.iter().map(CompanionVersion::change));
+        changes
     }
 
     pub(super) fn images(&self) -> BTreeMap<String, &[u8]> {
@@ -343,10 +368,30 @@ impl Group {
                 .filter(|s| valid_digest(s))
                 .ok_or_else(invalid)?;
             let withdraw = transfer["withdraw"].as_bool().ok_or_else(invalid)?;
+            let trash = transfer
+                .get("trash")
+                .map(|id| id.as_str().ok_or_else(invalid).map(str::to_owned))
+                .transpose()?;
+            if let Some(id) = &trash {
+                let archived = group.versions.pop().ok_or_else(invalid)?;
+                if archived.path != trash_path(id)
+                    || &archived.after.id != id
+                    || archived.before.is_some()
+                    || !group.versions.iter().any(|v| {
+                        &v.after.id == id && v.before.is_none() && v.path.starts_with("notes/")
+                    })
+                {
+                    return Err(invalid());
+                }
+            }
             let creations = group.versions.iter().filter(|v| v.before.is_none()).count();
             if autosave
                 || creations > 1
                 || (withdraw && creations != 1)
+                || group
+                    .versions
+                    .iter()
+                    .any(|v| v.before.is_none() && v.path.starts_with("trash/"))
                 || !group
                     .versions
                     .iter()
@@ -357,6 +402,7 @@ impl Group {
             group.transfer = Some(TransferGuard {
                 unaffected: unaffected.into(),
                 withdraw,
+                trash,
             });
         } else if changes
             .iter()

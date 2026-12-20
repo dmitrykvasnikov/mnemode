@@ -17,6 +17,7 @@ pub(crate) enum MetadataEdit<'a> {
         id: &'a str,
         add: bool,
     },
+    RelatedList(&'a [String]),
     References(&'a [ExternalReference]),
     AddTag(&'a str),
     ChangeTag {
@@ -31,7 +32,7 @@ impl MetadataEdit<'_> {
             Self::Property { .. } => "properties",
             Self::Aliases(_) => "aliases",
             Self::Description(_) => "description",
-            Self::Related { .. } => "related",
+            Self::Related { .. } | Self::RelatedList(_) => "related",
             Self::References(_) => "references",
             Self::AddTag(_) | Self::ChangeTag { .. } => "tags",
         }
@@ -60,6 +61,15 @@ impl Document {
         let mut expected_property = None;
         let mut expected_references = None;
         match edit {
+            MetadataEdit::RelatedList(ids) => {
+                let mut before = meta()?;
+                if before.related == ids {
+                    return Ok(None);
+                }
+                before.related = ids.to_vec();
+                mapping.set(field, value_node(&json_literal(&serde_json::json!(ids))));
+                expected_metadata = Some(before);
+            }
             MetadataEdit::Property { name, value } => {
                 let mut fields = mapping.get("properties");
                 let existing = fields
@@ -291,6 +301,179 @@ impl Document {
             entries.extend(untouched_entries(&properties, property));
         }
         entries
+    }
+
+    pub(crate) fn extension_fields(&self) -> BTreeMap<String, String> {
+        let (_, fields) = self.metadata_fields();
+        fields
+            .into_iter()
+            .filter(|(name, _)| {
+                !matches!(
+                    name.as_str(),
+                    "id" | "title"
+                        | "folder"
+                        | "created"
+                        | "modified"
+                        | "tags"
+                        | "aliases"
+                        | "description"
+                        | "properties"
+                        | "related"
+                        | "references"
+                        | "attachments"
+                )
+            })
+            .map(|(name, value)| (name, value.to_string().trim_end().to_owned()))
+            .collect()
+    }
+
+    pub(crate) fn opaque_properties(
+        &self,
+        types: &BTreeMap<String, PropertyType>,
+    ) -> BTreeMap<String, String> {
+        let (_, fields) = self.metadata_fields();
+        fields
+            .get("properties")
+            .into_iter()
+            .flat_map(properties::fields)
+            .filter(|(name, _)| !types.contains_key(name))
+            .map(|(name, node)| (name, node.to_string().trim_end().to_owned()))
+            .collect()
+    }
+
+    fn metadata_fields(&self) -> (Mapping, std::collections::HashMap<String, YamlNode>) {
+        let mapping = self
+            .yaml()
+            .documents()
+            .next()
+            .and_then(|d| d.as_mapping())
+            .expect("validated note mapping");
+        let fields = super::mapping_fields(&mapping).expect("validated note fields");
+        (mapping, fields)
+    }
+
+    pub(crate) fn merge_extensions(
+        &self,
+        path: &Path,
+        source: &Self,
+        fields_to_copy: &[String],
+        properties_to_copy: &[String],
+    ) -> Result<Self, Error> {
+        let yaml = self.yaml();
+        let mapping = yaml
+            .documents()
+            .next()
+            .and_then(|d| d.as_mapping())
+            .expect("validated note mapping");
+        let target = super::mapping_fields(&mapping).expect("validated note fields");
+        let (_, source_fields) = source.metadata_fields();
+        let mut changed = fields_to_copy.to_vec();
+        for field in fields_to_copy {
+            mapping.set(field, source_fields[field].clone());
+        }
+        let mut expected_properties = target
+            .get("properties")
+            .map(properties::fields)
+            .unwrap_or_default();
+        if !properties_to_copy.is_empty() {
+            let incoming = properties::fields(&source_fields["properties"]);
+            if mapping.get("properties").is_none() {
+                mapping.set("properties", value_node("{}"));
+            }
+            let node = mapping.get("properties").expect("present properties");
+            let properties = node.as_mapping().expect("validated properties mapping");
+            for name in properties_to_copy {
+                properties.set(name, incoming[name].clone());
+                expected_properties.insert(name.clone(), incoming[name].clone());
+            }
+            changed.push("properties".into());
+        }
+        let mut expected_attachments = attachment_values(target.get("attachments"));
+        if let Some(YamlNode::Sequence(incoming)) = source_fields.get("attachments") {
+            if let Some(YamlNode::Sequence(existing)) = mapping.get("attachments") {
+                for item in incoming.values() {
+                    let value = item.to_string().trim().to_owned();
+                    if !expected_attachments.contains(&value) {
+                        existing.push(item);
+                        expected_attachments.push(value);
+                    }
+                }
+            } else {
+                mapping.set("attachments", source_fields["attachments"].clone());
+                expected_attachments = attachment_values(source_fields.get("attachments"));
+            }
+            changed.push("attachments".into());
+        }
+        if changed.is_empty() {
+            return Ok(self.clone());
+        }
+        let old_header = &self.source[self.header.clone()];
+        let mut header = yaml.to_string();
+        if old_header
+            .split_inclusive('\n')
+            .all(|line| line.ends_with("\r\n"))
+        {
+            header = header.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        if !header.ends_with('\n') {
+            header.push_str(if old_header.ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            });
+        }
+        let mut proposed = self.source.clone();
+        proposed.replace_range(self.header.clone(), &header);
+        let edited = Self::parse(path, proposed.into_bytes())?;
+        let (old_mapping, _) = self.metadata_fields();
+        let (new_mapping, actual) = edited.metadata_fields();
+        let unchanged = |mapping: &Mapping| {
+            mapping
+                .entries()
+                .filter_map(|entry| {
+                    let key = entry.key_node().and_then(|k| k.as_scalar().cloned())?;
+                    (!changed.contains(&decode_scalar(&key))).then(|| entry.to_string())
+                })
+                .collect::<Vec<_>>()
+        };
+        let extensions = edited.extension_fields();
+        let requested = source.extension_fields();
+        let property_values = |fields: BTreeMap<String, YamlNode>| {
+            fields
+                .into_iter()
+                .map(|(name, node)| (name, node.to_string().trim_end().to_owned()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        if self.body() != edited.body()
+            || unchanged(&old_mapping) != unchanged(&new_mapping)
+            || fields_to_copy
+                .iter()
+                .any(|key| extensions.get(key) != requested.get(key))
+            || expected_attachments != attachment_values(actual.get("attachments"))
+            || (!properties_to_copy.is_empty()
+                && property_values(expected_properties)
+                    != property_values(
+                        actual
+                            .get("properties")
+                            .map(properties::fields)
+                            .unwrap_or_default(),
+                    ))
+        {
+            return Err(Error::conflict(
+                "Cannot merge extension fields or attachments without changing authored YAML",
+            ));
+        }
+        Ok(edited)
+    }
+}
+
+fn attachment_values(node: Option<&YamlNode>) -> Vec<String> {
+    match node {
+        Some(YamlNode::Sequence(sequence)) => sequence
+            .values()
+            .map(|item| item.to_string().trim().to_owned())
+            .collect(),
+        _ => vec![],
     }
 }
 

@@ -32,6 +32,7 @@ pub(in crate::tui) enum FolderOp {
     Rename,
     Move,
     Delete,
+    Demote,
 }
 
 #[derive(Clone)]
@@ -52,6 +53,9 @@ impl Branch {
             },
             FolderOp::Delete => BranchEdit::Delete {
                 refile_to: nonempty(&self.value),
+            },
+            FolderOp::Demote => BranchEdit::Demote {
+                destination: &self.value,
             },
         }
     }
@@ -191,6 +195,10 @@ impl Workspace {
                         "Remove folder",
                         Action::Branch(id.clone(), FolderOp::Delete),
                     ),
+                    row(
+                        "Demote folder",
+                        Action::Branch(id.clone(), FolderOp::Demote),
+                    ),
                     row("Filter tags in this branch", Action::FolderTags(id)),
                 ],
             ),
@@ -233,18 +241,29 @@ impl Workspace {
                         [("Refile to (required if populated)", String::new())],
                         submit,
                     ),
+                    FolderOp::Demote => self.form(
+                        format!("Demote {}", current.path),
+                        [("Move notes and children to folder", String::new())],
+                        submit,
+                    ),
                 }
             }
             Action::ApplyBranch(branch, token) => {
-                self.library()
-                    .apply_branch(&branch.id, branch.edit(), &[], &token)?;
-                if matches!(branch.op, FolderOp::Delete)
+                let operation =
+                    self.library()
+                        .apply_branch(&branch.id, branch.edit(), &[], &token)?;
+                if matches!(branch.op, FolderOp::Delete | FolderOp::Demote)
                     && matches!(&self.active().content, Content::View(view)
                         if matches!(&view.context, ViewContext::Folder(id) if *id == branch.id))
                 {
                     self.active_mut().content = Content::View(folders(self.library())?);
                 }
-                self.refresh_view();
+                if matches!(branch.op, FolderOp::Demote) {
+                    self.transfers.extend(operation);
+                    self.reload_transfer();
+                } else {
+                    self.refresh_view();
+                }
                 self.message = "Saved folder change".into();
             }
             Action::Overview(id) => {
@@ -381,6 +400,19 @@ impl Workspace {
                     name: values.get(1).copied().unwrap_or_default().into(),
                 };
                 let preview = self.library().preview_branch(id, branch.edit(), &[])?;
+                if matches!(op, FolderOp::Demote) {
+                    let moving = preview
+                        .impacts
+                        .iter()
+                        .filter_map(|impact| match impact {
+                            NavigationImpact::Note { id, from, to, .. } if from != to => {
+                                Some(id.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    self.check_participants(&moving)?;
+                }
                 let mut rows = vec![match preview.blocked {
                     Some(reason) => Row::text(format!("Blocked · {reason}")),
                     None => row(
@@ -776,6 +808,9 @@ fn impact_text(impact: NavigationImpact) -> String {
             note,
             retained,
         } => format!("Default template {folder} · {note} · retained {retained}"),
+        NavigationImpact::TemplateDestination { note, from, to } => {
+            format!("Template {note} destination · {from} → {to}")
+        }
         NavigationImpact::Note {
             title,
             from,

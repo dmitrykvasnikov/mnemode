@@ -2697,3 +2697,396 @@ fn transfer_cli_requires_explicit_review_of_the_selected_range_and_destination()
         "## Цель\n\n### Заголовок\n\nтекст\n\n## Далее"
     );
 }
+
+#[test]
+fn merge_reviews_ambiguous_titles_and_redirects_overlapping_references() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    for folder in ["A", "B"] {
+        success(run(&["folder", "create", folder]));
+    }
+    let source = success(run(&[
+        "note",
+        "new",
+        "Тема",
+        "--folder",
+        "/A",
+        "--blank",
+        "--text",
+        "## Законы {#b2d8}\n\nТекст А",
+    ]));
+    let destination = success(run(&[
+        "note",
+        "new",
+        "Тема",
+        "--folder",
+        "/B",
+        "--blank",
+        "--text",
+        "## Правила {#b2d8}\n\nТекст Б\n\n## Независимый {#n0p3}",
+    ]));
+    let (source, destination) = (source.trim(), destination.trim());
+    assert_eq!(
+        run(&["note", "merge", "Тема", destination]).status.code(),
+        Some(4)
+    );
+    let ok = |args: &[&str]| success(run(args));
+    let root = sandbox.0.join("primary");
+    let a = only_note_path(&sandbox, source);
+    let b = only_note_path(&sandbox, destination);
+    let add_fields = |path: &std::path::Path, fields: &str| {
+        let data = fs::read_to_string(path).unwrap();
+        fs::write(
+            path,
+            data.replacen("\n---\n", &format!("\n{fields}\n---\n"), 1),
+        )
+        .unwrap();
+    };
+    ok(&["property", "define", "этап", "text"]);
+    ok(&["property", "define", "links", "list<note>"]);
+    add_fields(
+        &a,
+        &format!(
+            r#"description: "Исходное описание"
+tags: [Чтение]
+related: [{destination}]
+properties: {{этап: черновик, локальное: "сырой текст"}}
+references: [{{url: "https://example.com", title: Источник}}]
+x-reader: {{code: "а", keep: true}}
+x-extra: |
+  текст с новой строки
+attachments: [{{kind: external, uri: "file:///tmp/source.pdf"}}]"#
+        ),
+    );
+    add_fields(
+        &b,
+        &format!(
+            r#"description: "Описание назначения"
+tags: [База]
+related: [{source}]
+properties: {{этап: готово}}
+references: [{{url: "https://example.com", title: Назначение}}]
+x-reader: {{code: "б", keep: true}}
+attachments: [{{kind: external, uri: "file:///tmp/target.pdf"}}]"#
+        ),
+    );
+    let links = format!(
+        "См. [[{source}|фиксированный текст]], [[{source}#b2d8:старое]] и [[{destination}#b2d8|своя]]. \n\n`[[{source}#b2d8]]` \n\n[[{source}#n0p3]]"
+    );
+    let referrer = ok(&["note", "new", "Ссылки", "--text", &links]);
+    let referrer = referrer.trim();
+    add_fields(
+        &only_note_path(&sandbox, referrer),
+        &format!(
+            "related: [{destination}, {source}]\nproperties: {{links: [{source}, {destination}, {source}]}}"
+        ),
+    );
+    let archived = ok(&[
+        "note",
+        "new",
+        "Архив",
+        "--text",
+        &format!("[[{source}#b2d8|архив]]"),
+    ]);
+    let archived = archived.trim();
+    let trash_plan = ok(&["trash", "preview", "move", archived]);
+    ok(&[
+        "trash",
+        "move",
+        archived,
+        "--expect",
+        serde_json::from_str::<serde_json::Value>(&trash_plan).unwrap()["expected"]
+            .as_str()
+            .unwrap(),
+    ]);
+    let archived_path = root.join(format!("trash/notes/{archived}.md"));
+    ok(&["folder", "overview", "/A", source]);
+    let other = ok(&[
+        "note",
+        "new",
+        "Другой обзор",
+        "--folder",
+        "/B",
+        "--text",
+        "Введение",
+    ]);
+    ok(&["folder", "overview", "/B", other.trim()]);
+    ok(&["bookmark", "add", source]);
+    ok(&["library", "capture-target", source]);
+
+    let authored = || {
+        library_bytes(&root)
+            .into_iter()
+            .filter(|(p, _)| {
+                p.ends_with("library.json") || p.extension().is_some_and(|s| s == "md")
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = authored();
+    let before = ok(&["tree"]);
+    let mut args = vec!["note", "merge", "/A/Тема", "/B/Тема"];
+    let preview: serde_json::Value = serde_json::from_str(&ok(&args)).unwrap();
+    assert_eq!(preview["source"]["id"], source);
+    assert_eq!(preview["destination"]["id"], destination);
+    assert_ne!(preview["anchors"]["b2d8"], "b2d8");
+    assert_eq!(preview["inline_referrers"][referrer], 3);
+    assert_eq!(
+        preview["metadata_referrers"][referrer],
+        serde_json::json!(["related", "property:links"])
+    );
+    assert_eq!(preview["conflicts"].as_array().unwrap().len(), 3);
+    let mut blocked = args.clone();
+    blocked.extend(["--expect", preview["expected"].as_str().unwrap()]);
+    assert_eq!(run(&blocked).status.code(), Some(4));
+    assert_eq!(authored(), original);
+
+    args.extend([
+        "--choose",
+        "property:этап",
+        "source",
+        "--choose",
+        "description",
+        "destination",
+        "--choose",
+        "metadata:x-reader",
+        "source",
+        "--overview",
+        "set",
+    ]);
+    let preview: serde_json::Value = serde_json::from_str(&ok(&args)).unwrap();
+    assert_eq!(authored(), original);
+    let anchor = preview["anchors"]["b2d8"].as_str().unwrap();
+    let missing = preview["anchors"]["n0p3"].as_str().unwrap();
+    assert_ne!(missing, "n0p3");
+    args.extend(["--expect", preview["expected"].as_str().unwrap()]);
+    let mut stale = args.clone();
+    stale[14] = "clear";
+    assert_eq!(run(&stale).status.code(), Some(4));
+    assert_eq!(authored(), original);
+    let saved: serde_json::Value = serde_json::from_str(&ok(&args)).unwrap();
+    let operation = saved["operation"].as_str().unwrap();
+    let history = ok(&["history", "preview", operation]);
+    let relocation = history
+        .lines()
+        .find(|line| line.starts_with(source))
+        .unwrap();
+    assert_eq!(relocation.matches("trash:").count(), 2);
+    assert_eq!(run(&args).status.code(), Some(4));
+    let combined = ok(&["show", destination]);
+    assert!(combined.contains("## Правила {#b2d8}\n\nТекст Б"));
+    assert!(combined.contains(&format!("## Законы {{#{anchor}}}\n\nТекст А")));
+    assert!(!a.exists());
+    let trash_source = root.join(format!("trash/notes/{source}.md"));
+    assert_eq!(
+        fs::read(&trash_source).unwrap(),
+        original.iter().find(|(p, _)| p == &a).unwrap().1
+    );
+    let target = fs::read_to_string(&b).unwrap();
+    for text in [
+        "черновик",
+        "сырой текст",
+        "текст с новой строки",
+        "Описание назначения",
+        "Чтение",
+        "База",
+        r#""title": "Источник""#,
+        "file:///tmp/target.pdf",
+        "file:///tmp/source.pdf",
+        r#"x-reader: {code: "а", keep: true}"#,
+    ] {
+        assert!(target.contains(text), "{text} missing from {target}");
+    }
+    assert!(
+        fs::read_to_string(&archived_path)
+            .unwrap()
+            .contains(&format!("[[{destination}#{anchor}|архив]]"))
+    );
+    let updated = ok(&["show", referrer]);
+    for target in [
+        format!("[[{destination}|фиксированный текст]]"),
+        format!("[[{destination}#{anchor}:старое]]"),
+        format!("[[{destination}#b2d8|своя]]"),
+        format!("`[[{source}#b2d8]]`"),
+        format!("[[{destination}#{missing}]]"),
+    ] {
+        assert!(updated.contains(&target));
+    }
+    assert!(ok(&["tree", "/B"]).contains(&format!("overview\t{destination}")));
+    assert!(ok(&["bookmark", "list"]).contains(destination));
+    assert!(
+        fs::read_to_string(root.join("library.json"))
+            .unwrap()
+            .contains(&format!(r#""capture_note": "{destination}""#))
+    );
+    let rebuilt = run(&["index", "rebuild"]);
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    let outgoing: serde_json::Value =
+        serde_json::from_str(&ok(&["link", "outgoing", referrer])).unwrap();
+    assert_eq!(outgoing[0]["label"], "фиксированный текст");
+    assert_eq!(outgoing[1]["label"], "Законы");
+    assert_eq!(outgoing[2]["label"], "своя");
+    assert_ne!(outgoing[3]["status"], "resolved");
+    let related: serde_json::Value =
+        serde_json::from_str(&ok(&["related", "list", referrer])).unwrap();
+    assert_eq!(related, serde_json::json!([destination]));
+    let metadata: serde_json::Value =
+        serde_json::from_str(&ok(&["metadata", "show", referrer])).unwrap();
+    let targets = metadata["properties"]["links"]["value"].as_array().unwrap();
+    assert_eq!(targets.len(), 3);
+    assert!(targets.iter().all(|target| target["value"] == destination));
+
+    let inverse = ok(&["history", "undo", operation]);
+    assert_eq!(ok(&["tree"]), before);
+    assert_eq!(authored(), original);
+    let rebuilt = run(&["index", "rebuild"]);
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    let redo = ok(&["history", "undo", inverse.trim()]);
+    let late = ok(&[
+        "note",
+        "new",
+        "Новая ссылка",
+        "--text",
+        &format!("[[{source}]]"),
+    ]);
+    assert_eq!(
+        run(&["history", "undo", redo.trim()]).status.code(),
+        Some(4)
+    );
+    assert_eq!(ok(&["show", late.trim()]), format!("[[{source}]]"));
+}
+
+#[test]
+fn demotion_previews_all_children_and_undo_restores_the_original_tree() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let ok = |args: &[&str]| success(run(args));
+    ok(&["library", "create"]);
+    ok(&["folder", "create", "Ветка"]);
+    ok(&["folder", "create", "Приёмник"]);
+    ok(&["folder", "create", "Дети", "--parent", "/Ветка"]);
+    ok(&["folder", "create", "Пустая", "--parent", "/Ветка/Дети"]);
+    let overview = ok(&[
+        "note",
+        "new",
+        "Обзор",
+        "--folder",
+        "/Ветка",
+        "--text",
+        "Текст",
+    ]);
+    let member = ok(&[
+        "note",
+        "new",
+        "Участник",
+        "--folder",
+        "/Ветка",
+        "--text",
+        &format!("[[{}|содержание]]", overview.trim()),
+    ]);
+    let nested = ok(&[
+        "note",
+        "new",
+        "Внук",
+        "--folder",
+        "/Ветка/Дети",
+        "--text",
+        "Вложено",
+    ]);
+    let unrelated = ok(&[
+        "note",
+        "new",
+        "Другой",
+        "--folder",
+        "/Приёмник",
+        "--text",
+        "Другое",
+    ]);
+    ok(&["folder", "overview", "/Приёмник", unrelated.trim()]);
+    assert!(
+        ok(&["folder", "demote", "/Ветка", "--into", "/Приёмник"]).contains("assign an overview")
+    );
+    ok(&["folder", "overview", "/Ветка", overview.trim()]);
+    assert_eq!(
+        run(&["folder", "demote", "/Ветка", "--into", "/Ветка/Дети"])
+            .status
+            .code(),
+        Some(4)
+    );
+    assert_eq!(
+        run(&["folder", "demote", "/Ветка", "--into", "/Templates"])
+            .status
+            .code(),
+        Some(4)
+    );
+    assert!(
+        ok(&["folder", "demote", "/Inbox", "--into", "/Приёмник"]).contains("required folders")
+    );
+    ok(&["folder", "create", "Дети", "--parent", "/Приёмник"]);
+    assert_eq!(
+        run(&["folder", "demote", "/Ветка", "--into", "/Приёмник"])
+            .status
+            .code(),
+        Some(4)
+    );
+    let deletion = ok(&["folder", "delete", "/Приёмник/Дети"]);
+    ok(&[
+        "folder",
+        "delete",
+        "/Приёмник/Дети",
+        "--expect",
+        deletion.lines().next().unwrap(),
+    ]);
+
+    let template = ok(&["note", "new", "Шаблон", "--folder", "/Templates"]);
+    ok(&["template", "destination", template.trim(), "/Ветка"]);
+    let query = ok(&["search", "save", "Проверка", "folder:/Ветка"]);
+
+    let root = sandbox.0.join("primary");
+    let authored = || {
+        library_bytes(&root)
+            .into_iter()
+            .filter(|(p, _)| {
+                p.ends_with("library.json") || p.extension().is_some_and(|s| s == "md")
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = ok(&["tree"]);
+    let original = authored();
+    let mut args = vec!["folder", "demote", "/Ветка", "--into", "/Приёмник"];
+    args.extend(["--rewrite-search", query.trim(), "folder:/Приёмник"]);
+    let preview = ok(&args);
+    assert!(preview.contains("template-destination") && preview.contains("search-edit"));
+    assert!(preview.contains("/Приёмник/Дети/Пустая"));
+    assert!(
+        preview.contains(overview.trim())
+            && preview.contains(member.trim())
+            && preview.contains(nested.trim())
+    );
+    assert_eq!(authored(), original);
+    args.extend(["--expect", preview.lines().next().unwrap()]);
+    let saved = ok(&args);
+    assert!(ok(&["template", "list"]).contains("/Приёмник"));
+    assert!(ok(&["search", "list"]).contains("folder:/Приёмник"));
+    let tree = ok(&["tree"]);
+    assert!(!tree.contains("/Ветка"));
+    assert!(tree.contains("/Приёмник/Дети/Пустая"));
+    assert!(tree.contains(&format!("note\t{}\t", overview.trim())));
+    assert!(tree.contains(&format!("overview\t{}\t", unrelated.trim())));
+    assert_eq!(ok(&["show", nested.trim()]), "Вложено");
+    assert_eq!(
+        ok(&["show", member.trim()]),
+        format!("[[{}|содержание]]", overview.trim())
+    );
+    ok(&["history", "undo", saved.trim()]);
+    assert_eq!(ok(&["tree"]), before);
+    assert_eq!(authored(), original);
+}

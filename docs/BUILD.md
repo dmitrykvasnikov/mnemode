@@ -49,6 +49,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
 | [`tree`, `folder`, `note`](#navigate-and-edit-virtual-folders) | Browse the hierarchy, manage branches and move or rename notes. |
 | [`note extract`, `note promote`, `note refile`](#extract-promote-and-refile) | Preview and apply transfers with one grouped undo. |
+| [`note merge`, `folder demote`](#merge-notes-and-demote-folders) | Review field choices, link redirection and folder changes before applying a reversible plan. |
 | [`note edit ID`](#edit-in-an-external-editor) | Edit a note body with the trusted foreground editor. |
 | [`settings`](#preferences-and-keyboard-profiles) | Show effective preferences or find and reset a private settings file. |
 | [`metadata`, `property`, `tag`](#edit-and-filter-note-metadata) | Inspect and edit note metadata, resolve aliases, and manage library fields and tags. |
@@ -149,12 +150,13 @@ Use `mnemode --library PATH` before the commands below. Give a folder's full ID,
 | `folder overview FOLDER [NOTE]` | Assign a direct ordinary note by ID or unique prefix. Omit the note to clear the assignment. |
 | `folder rename FOLDER NAME` | Preview a branch rename. |
 | `folder move FOLDER PARENT [--name NAME]` | Preview moving a branch. If a sibling has the same name, choose a new name or cancel. |
+| `folder demote FOLDER --into DESTINATION` | Turn a folder’s overview back into a regular note and reassign all its other contents. |
 | `folder delete FOLDER [--refile-to FOLDER]` | Preview removing a folder. A populated folder requires a destination outside its branch. Its immediate child folders and direct notes go to that destination. |
 | `note new TITLE [--folder FOLDER] [--text MARKDOWN]` | Create a note, defaulting to Inbox. Without `--text`, the command reads a pipe through EOF or creates an empty note from a terminal. |
 | `note move ID FOLDER [--title TITLE]` | Move a note without changing its ID or filename. If it was the source overview, clear the assignment in the same revision. |
 | `note rename ID TITLE` | Change a note's title in its current folder. |
 
-For a branch rename, move or deletion, review the rows and repeat the same command with `--expect TOKEN` from the first line. A blocked deletion preview shows the contents and the reason it cannot proceed. Stop after the preview to cancel. A changed scope requires a fresh preview. Confirmation prints the grouped revision ID when a change is saved. The Inbox note and the Inbox and Templates roots have required roles. An edit that would strand a default template or introduce an invalid overview reports a conflict. For a note title conflict, choose `--title` for the move or rename explicitly. The merge workflow is covered by Task 26.
+For a branch rename, move or deletion, review the rows and repeat the same command with `--expect TOKEN` from the first line. A blocked deletion preview shows the contents and the reason it cannot proceed. Stop after the preview to cancel. A changed scope requires a fresh preview. Confirmation prints the grouped revision ID when a change is saved. The Inbox note and the Inbox and Templates roots have required roles. An edit that would strand a default template or introduce an invalid overview reports a conflict. For a note title conflict, choose `--title` for the move, review an explicit merge with the existing note, or cancel.
 
 Branch previews show saved queries that mention `folder:` for manual review. Include `--rewrite-search ID QUERY` to preview a specific replacement alongside the branch change. Repeat the flag for additional queries and pass the same choices at confirmation.
 
@@ -167,14 +169,14 @@ Run the following commands with `mnemode --library PATH`. Use the full operation
 | Command | Result |
 |---|---|
 | `history list` | Newest first, with tab-separated operation ID, UTC time, save type and comma-separated note IDs. |
-| `history preview OP` | A confirmation token on the first line, followed by each note ID and SHA-256 values for the original, saved and current sources. A dash means absent. |
+| `history preview OP` | A confirmation token on the first line, followed by each note ID and SHA-256 values for the original, saved and current sources. A dash means absent. A merge shows the archived side with a `trash:` digest. |
 | `history show OP ID` | Exact saved Markdown including front matter. Use `library.json` in place of a note ID to inspect a companion change. Add `--before` to see the original. No original exists for a new note. |
-| `history undo OP` | Reverse all edits in the group if every saved version still matches disk. Undo withdraws a new note only as part of reversing a checked extraction. |
+| `history undo OP` | Reverse all edits in the group if every saved version still matches disk. Undo can also restore a merge source from Trash or withdraw a checked extraction. |
 | `history restore OP --expect TOKEN` | Restore the group's saved content or navigation. Add `--before` to select the originals after reviewing intervening edits. |
 
 Review every member with `history show` and compare against the live sources before using the token. Restore rechecks the operation, local library, current paths and raw digests under the write lock. If the preview is stale, review a fresh one. An absent note, different creation time, unexpected home, duplicate identity or conflicting title stops the edit. For a structural restore, the current companion must match one of the recorded versions. Undo requires the saved result. For ordinary edits, undo and restore preserve other current header fields, stamp changed notes with a fresh modification time and print the new operation ID. A request that would change nothing leaves history alone and reports a conflict. The history viewer has no Markdown execution or rendering step.
 
-[Transfers](#extract-promote-and-refile) require the exact opposite side of the group, including note paths, plus unchanged library structure and other referring sources. A transfer inverse restores the exact reviewed files, including their original modification times. The new group has its own save time. A withdrawn extraction has a before image and an absent saved image. View it with `history show OP ID --before`. Each transfer or reversal counts separately towards the revision limit so a matching restored image cannot hide the previous undo step.
+[Transfers](#extract-promote-and-refile), [merge and demotion](#merge-notes-and-demote-folders) require the exact opposite side of the group, including note paths, plus unchanged library structure and other referring sources. A transfer inverse restores the exact reviewed files, including their original modification times. The new group has its own save time. A withdrawn extraction has a before image and an absent saved image. View it with `history show OP ID --before`. Each transfer or reversal counts separately towards the revision limit so a matching restored image cannot hide the previous undo step.
 
 This disposable example restores the first capture after a second save, then undoes the restore.
 
@@ -314,6 +316,31 @@ cargo build --frozen
 python3 tests/transfer_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 ```
 
+## Merge notes and demote folders
+
+Open the saved source note and choose **Merge note** from F1. The picker shows each candidate's folder and ID. Choose the destination that should keep its identity. Review the proposed Markdown, affected references, anchor mappings and folder roles. Select a value for each differing description, property or extension field. The overview choice controls the destination's role. **Set** makes it the overview of its current folder. **Clear** removes its own designation. **Keep** leaves the destination designation as it was. The source loses any overview designation when it goes to Trash.
+
+The merge appends the source Markdown after the destination Markdown and keeps both headings' text. It gives a colliding source anchor a fresh local ID. Inline links inside notes, templates and restorable Trash are redirected with fixed labels and saved fallbacks intact. A previously broken source anchor stays broken. Related notes preserve distinct destinations and omit relationships between the merged notes once they converge. Typed note lists preserve their order and occurrences. Tags, aliases, external references and attachments are combined. Exact duplicate citations are combined, and distinct citations to the same URL survive. The old source title becomes an alias when it differs from the destination title. A source bookmark or quick-capture destination follows the merged note. The original source Markdown and header are available in Trash.
+
+To demote, open **Browse folders → Folder actions → Demote folder** on a folder with an overview. Choose an existing ordinary folder outside that branch. The overview and other direct notes move there with their IDs and filenames. The destination keeps its own overview. Child folders keep their contents, overviews and descendants. Empty children move too. A title or child-folder collision blocks confirmation. Review any saved queries that mention a folder path. Return with Esc to cancel or choose **Apply reviewed folder change**.
+
+| CLI preview command | Review and confirm |
+|---|---|
+| `note merge SOURCE DESTINATION [--choose FIELD SIDE] [--overview keep\|set\|clear]` | Use IDs, unique prefixes, unique titles or absolute note paths. The JSON `conflicts` rows show both values and the exact field key for `--choose`. Use `source` or `destination` once per differing field and preview again. Repeat the same arguments with `--expect TOKEN` using the JSON `expected` once all choices are set. |
+| `folder demote FOLDER --into DESTINATION [--rewrite-search ID QUERY]` | Review the before and after rows for folders, note homes and roles. Use the first line as `--expect TOKEN` with the same arguments. |
+
+A preview alone leaves authored files intact. After confirmation, use **Undo last transfer** in the same workspace or `history undo OPERATION` after reopening. Undo restores the prior tree, references and source bytes as a group. It requires the reviewed participant versions and refuses a changed Trash copy or newly introduced referrer. Review malformed properties or conflicting Markdown definitions before merging. Templates and the required Inbox note cannot serve as sources.
+
+The disposable CLI and terminal checks exercise these paths.
+
+```sh
+cargo test --frozen --test cli merge_reviews
+cargo test --frozen --test cli demotion_previews
+cargo test --frozen --lib interrupted_merge
+cargo build --frozen
+python3 tests/merge_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+```
+
 ## Preferences and keyboard profiles
 
 Use **Show effective settings** and **Show active key bindings** from F1. The CLI command `mnemode settings --json` gives values, origins, active keys and configuration diagnostics. Add `--library PATH` to inspect a library's private overrides. **Reload settings** rereads the files in place. Switching libraries loads the destination's settings. The color toggle affects the current workspace and the settings view reports it as a session value.
@@ -381,7 +408,7 @@ Create `/Теория` and `/Практика` in a disposable library. Create a
 
 The [knowledge smoke test](../tests/knowledge_smoke.py) runs these workflows and checks CLI parity. If a passage's source changes after a results or reference view opens, rerun the query or reopen the reference list before jumping again.
 
-Use the CLI for bulk fallback refresh previews, unlinked mention discovery and binding, explicit saved-query rewrites during folder moves, or purging all of Trash. The TUI resolves one reviewed occurrence at a time. Reference entries open for editing inside Mnemode. Use [section actions](#navigate-and-restructure-sections) to reorganize headings within a note. [Task 26](../tasks/26.md) handles merging colliding notes, and [Task 38](../tasks/38.md) covers smart-folder placement. See the [Task 20 handoff](../sessions/20.md) for remaining limits.
+Use the CLI for bulk fallback refresh previews, unlinked mention discovery and binding, explicit saved-query rewrites during folder moves, or purging all of Trash. The TUI resolves one reviewed occurrence at a time. Reference entries open for editing inside Mnemode. Use [section actions](#navigate-and-restructure-sections) to reorganize headings within a note. Use [merge and demotion](#merge-notes-and-demote-folders) to combine colliding notes or turn an overview back into a regular note. [Task 38](../tasks/38.md) covers smart-folder placement. See the [Task 20 handoff](../sessions/20.md) for remaining limits.
 
 ## Recover an interrupted edit
 

@@ -1,7 +1,8 @@
 use super::Failure;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use mnemode::{
-    BranchEdit, Library, NavigationImpact, NoteEdit, Transfer, TransferRange,
+    BranchEdit, Library, MergeChoices, MergeOverview, MergeSide, NavigationImpact, NoteEdit,
+    Transfer, TransferRange,
     external::{EditCopy, Editor},
     settings::EditorCommand,
 };
@@ -52,6 +53,11 @@ pub(super) fn folder_command() -> Command {
                 .about("Preview or confirm a branch move")
                 .arg(required("parent").help("Destination folder or / for the root"))
                 .arg(option("name").help("Choose a different sibling name")),
+        ))
+        .subcommand(branch(
+            Command::new("demote")
+                .about("Preview rehoming the overview, other notes and child folders before removing the folder")
+                .arg(option("into").required(true).value_name("DESTINATION")),
         ))
         .subcommand(branch(
             Command::new("delete")
@@ -134,6 +140,26 @@ pub(super) fn note_command() -> Command {
         )
         .subcommand(
             transfer(
+                "merge",
+                "Preview combining two notes and moving the source to Trash",
+            )
+            .arg(required("destination").help("Note ID, unique title or absolute note path"))
+            .arg(
+                option("choose")
+                    .num_args(2)
+                    .value_names(["FIELD", "SIDE"])
+                    .action(ArgAction::Append)
+                    .help("Resolve a conflict using source or destination"),
+            )
+            .arg(
+                option("overview")
+                    .value_parser(["keep", "set", "clear"])
+                    .default_value("keep")
+                    .help("Retain, assign or clear the destination's overview designation"),
+            ),
+        )
+        .subcommand(
+            transfer(
                 "refile",
                 "Preview moving a section to another note. Use switch list for fuzzy matches",
             )
@@ -213,6 +239,7 @@ pub(super) fn run_note(
     let (command, args) = args.subcommand().expect("required note command");
     let note = match command {
         "promote" | "extract" | "refile" => return run_transfer(library, command, args, output),
+        "merge" => return run_merge(library, args, output),
         "new" => return super::capture::run_new(library, args, output),
         "rename" => {
             let base = library.read_note(get(args, "note").unwrap())?;
@@ -284,6 +311,9 @@ pub(super) fn run_folder(
         "delete" => BranchEdit::Delete {
             refile_to: get(args, "refile-to"),
         },
+        "demote" => BranchEdit::Demote {
+            destination: get(args, "into").unwrap(),
+        },
         _ => unreachable!("clap validates folder commands"),
     };
     let updates = args
@@ -328,6 +358,9 @@ pub(super) fn run_folder(
                 let action = if retained { "keep" } else { "clear" };
                 writeln!(output, "default-template\t{folder}\t{note}\t{action}")?;
             }
+            NavigationImpact::TemplateDestination { note, from, to } => {
+                writeln!(output, "template-destination\t{note}\t{from:?}\t{to:?}")?;
+            }
             NavigationImpact::Note {
                 id,
                 title,
@@ -355,6 +388,44 @@ pub(super) fn run_folder(
             },
         }
     }
+    Ok(())
+}
+
+fn run_merge(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Result<(), Failure> {
+    let source = get(args, "note").unwrap();
+    let destination = get(args, "destination").unwrap();
+    let mut choices = MergeChoices {
+        overview: match get(args, "overview") {
+            Some("set") => MergeOverview::Set,
+            Some("clear") => MergeOverview::Clear,
+            _ => MergeOverview::Keep,
+        },
+        ..MergeChoices::default()
+    };
+    let values = args
+        .get_many::<String>("choose")
+        .unwrap_or_default()
+        .collect::<Vec<_>>();
+    for pair in values.chunks_exact(2) {
+        let side = match pair[1].as_str() {
+            "source" => MergeSide::Source,
+            "destination" => MergeSide::Destination,
+            _ => {
+                return Err(Failure::usage(
+                    "Choose source or destination for each merge field",
+                ));
+            }
+        };
+        if choices.fields.insert(pair[0].clone(), side).is_some() {
+            return Err(Failure::usage("Supply only one choice per merge field"));
+        }
+    }
+    let encoded = if let Some(expected) = get(args, "expect") {
+        serde_json::to_string(&library.apply_merge(source, destination, &choices, expected)?)
+    } else {
+        serde_json::to_string(&library.preview_merge(source, destination, &choices)?)
+    };
+    writeln!(output, "{}", encoded.unwrap())?;
     Ok(())
 }
 

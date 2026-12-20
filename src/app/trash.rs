@@ -418,6 +418,10 @@ pub(super) fn incoming_sources<'a>(
             }
         }
         for (field, value) in doc.typed_properties(&companion.property_types) {
+            // Undeclared fields are opaque YAML, without note-reference semantics.
+            if !companion.property_types.contains_key(&field) {
+                continue;
+            }
             let value = value.map_err(|_| problem(&field))?;
             for id in value
                 .note_ids()

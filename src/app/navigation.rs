@@ -5,7 +5,7 @@ use crate::{
     format::companion::{Companion, CompanionDraft},
     store::{
         Directory,
-        history::{CompanionVersion, Version, note_path},
+        history::{CompanionVersion, TransferGuard, Version, note_path},
     },
 };
 use serde_json::{Value, json};
@@ -32,6 +32,9 @@ pub enum BranchEdit<'a> {
     Delete {
         refile_to: Option<&'a str>,
     },
+    Demote {
+        destination: &'a str,
+    },
 }
 
 #[derive(Debug)]
@@ -50,6 +53,11 @@ pub enum NavigationImpact {
         folder: String,
         note: String,
         retained: bool,
+    },
+    TemplateDestination {
+        note: String,
+        from: String,
+        to: String,
     },
     Note {
         id: String,
@@ -206,21 +214,34 @@ impl Inventory {
         companion: &Companion,
         versions: &[Version],
     ) -> Result<(), Error> {
+        self.validate_navigation_without(companion, versions, None)
+    }
+
+    pub(super) fn validate_navigation_without(
+        &self,
+        companion: &Companion,
+        versions: &[Version],
+        removed: Option<&str>,
+    ) -> Result<(), Error> {
         let mut names = HashMap::new();
         let mut homes = HashMap::new();
         let proposed = versions
             .iter()
             .map(|v| (v.after.id.as_str(), &v.after))
             .collect::<HashMap<_, _>>();
-        let existing = self.active.iter().map(|entry| {
-            proposed
-                .get(entry.doc.id.as_str())
-                .copied()
-                .unwrap_or(&entry.doc)
-        });
+        let existing = self
+            .active
+            .iter()
+            .filter(|entry| Some(entry.doc.id.as_str()) != removed)
+            .map(|entry| {
+                proposed
+                    .get(entry.doc.id.as_str())
+                    .copied()
+                    .unwrap_or(&entry.doc)
+            });
         let created = versions
             .iter()
-            .filter(|v| v.before.is_none())
+            .filter(|v| v.before.is_none() && Some(v.after.id.as_str()) != removed)
             .map(|v| &v.after);
         for doc in existing.chain(created) {
             if !companion.folders.contains_key(&doc.folder) {
@@ -231,7 +252,7 @@ impl Inventory {
             }
             if let Some(previous) = names.insert((&doc.folder, &doc.title_key), &doc.id) {
                 return Err(Error::conflict(format!(
-                    "title {:?} conflicts in {:?} ({previous} and {}). Choose a different title or cancel",
+                    "title {:?} conflicts in {:?} ({previous} and {}). Choose a different title, review an explicit merge, or cancel",
                     doc.title,
                     companion.folder_path(&doc.folder),
                     doc.id
@@ -436,6 +457,30 @@ impl Library {
         if let Some(reason) = plan.preview.blocked {
             return Err(Error::conflict(reason));
         }
+        if matches!(edit, BranchEdit::Demote { .. }) {
+            let notes = plan
+                .notes
+                .iter()
+                .map(|v| v.after.id.clone())
+                .collect::<Vec<_>>();
+            let guard = TransferGuard {
+                unaffected: inventory.transfer_dependencies(&companion, true, &notes)?,
+                withdraw: false,
+                trash: None,
+            };
+            return root
+                .publish_transfer(
+                    self.id(),
+                    plan.notes,
+                    Some(CompanionVersion {
+                        before: companion.source,
+                        after: plan.proposed,
+                    }),
+                    guard,
+                    self.revision_limit,
+                )
+                .map(Some);
+        }
         self.publish_navigation(&root, companion, plan.proposed, plan.notes)
     }
 
@@ -470,6 +515,7 @@ impl Library {
         let mut draft = CompanionDraft::new(companion);
         let mut notes = Vec::new();
         let mut blocked = None;
+        let mut impacts = Vec::new();
         match edit {
             BranchEdit::Rename(name) => {
                 companion.check_sibling(id, folder.parent.as_deref(), name)?;
@@ -498,13 +544,26 @@ impl Library {
                     draft.folder(id, &[("parent", Some(json!(parent)))])?;
                 }
             }
-            BranchEdit::Delete { refile_to } => {
+            BranchEdit::Delete { .. } | BranchEdit::Demote { .. } => {
+                let refile_to = match edit {
+                    BranchEdit::Delete { refile_to } => refile_to,
+                    BranchEdit::Demote { destination } => Some(destination),
+                    _ => unreachable!(),
+                };
+                let demote = matches!(edit, BranchEdit::Demote { .. });
                 if required {
                     blocked = Some("Inbox and Templates are required folders".into());
+                } else if demote && folder.overview.is_none() {
+                    blocked = Some("assign an overview before demoting this folder".into());
                 } else if let Some(destination) = refile_to {
                     let destination = companion.resolve_folder(destination)?;
                     if branch.contains(destination) {
                         return Err(Error::conflict("refile outside the branch being removed"));
+                    }
+                    if demote && companion.template_folders.contains(destination) {
+                        return Err(Error::conflict(
+                            "choose an ordinary destination outside Templates",
+                        ));
                     }
                     for (child, data) in children {
                         companion.check_sibling(child, Some(destination), &data.name)?;
@@ -520,6 +579,18 @@ impl Library {
                             &timestamp,
                         )?);
                     }
+                    if demote {
+                        for (note, home) in &companion.template_destinations {
+                            if home == id {
+                                draft.template_destination(note, Some(destination))?;
+                                impacts.push(NavigationImpact::TemplateDestination {
+                                    note: note.clone(),
+                                    from: companion.folder_path(id),
+                                    to: companion.folder_path(destination),
+                                });
+                            }
+                        }
+                    }
                 } else if !children.is_empty() || !direct.is_empty() {
                     blocked = Some(
                         "choose a refile destination for the child folders and notes, or cancel"
@@ -531,7 +602,6 @@ impl Library {
                 }
             }
         }
-        let mut impacts = Vec::new();
         review_searches(&mut draft, query_edits, &mut impacts)?;
         let proposed = draft.bytes();
         let next = parse_proposal(root, &proposed)?;

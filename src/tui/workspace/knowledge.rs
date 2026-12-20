@@ -43,6 +43,7 @@ pub(in crate::tui) enum Command {
     ExtractSelection,
     ExtractSection,
     PromoteNote,
+    MergeNote,
     UndoTransfer,
 }
 
@@ -63,6 +64,7 @@ impl Command {
                 | ExtractSelection
                 | ExtractSection
                 | PromoteNote
+                | MergeNote
                 | Bookmark
         )
     }
@@ -82,6 +84,7 @@ pub(super) const COMMANDS: &[(views::Command, &str)] = {
             views::Command::Knowledge(PromoteNote),
             "Promote note to folder",
         ),
+        (views::Command::Knowledge(MergeNote), "Merge note"),
         (
             views::Command::Knowledge(UndoTransfer),
             "Undo last transfer",
@@ -134,6 +137,7 @@ enum NoteIntent {
     Link(links::Pick),
     Related(manage::Version),
     Refile(Jump),
+    Merge(Jump),
 }
 
 struct Form {
@@ -229,7 +233,7 @@ impl Workspace {
             }
             FollowLink | InsertLink | EditLink => self.link_command(command),
             SearchOptions => self.search_options(),
-            Refile | ExtractSelection | ExtractSection | PromoteNote | UndoTransfer => {
+            Refile | ExtractSelection | ExtractSection | PromoteNote | MergeNote | UndoTransfer => {
                 self.transfer_command(command)
             }
             _ => self.manage_command(command),
@@ -357,6 +361,7 @@ impl Workspace {
                                 self.visit(note, None, Some(query));
                             }),
                             NoteIntent::Refile(jump) => self.refile_target(jump.clone(), &id),
+                            NoteIntent::Merge(jump) => self.merge_target(jump, &id),
                             NoteIntent::Link(pick) => self.link_destination(pick.clone(), &id),
                             NoteIntent::Related(source) => self.pick_related(source, &id),
                         };
@@ -478,6 +483,7 @@ impl Dialog {
                 let label = match intent {
                     NoteIntent::Switch => "Quick switcher",
                     NoteIntent::Refile(_) => "Refile into",
+                    NoteIntent::Merge(_) => "Merge into",
                     NoteIntent::Link(_) => "Choose link target",
                     NoteIntent::Related(_) => "Choose related note",
                 };

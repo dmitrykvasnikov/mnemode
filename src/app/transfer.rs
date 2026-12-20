@@ -1,4 +1,5 @@
 //! A reviewed, collection-wide edit. Never infer the write set from the index.
+pub(super) mod merge;
 mod passage;
 
 use super::{Entry, Inventory, Library, RevisionPreview, navigation::parse_proposal, now};
@@ -87,6 +88,38 @@ fn stale() -> Error {
     Error::conflict("Transfer preview changed. Review the sources and preview again")
 }
 
+impl Choices<'_> {
+    fn for_intent<'a>(intent: &str, expected: Option<&'a str>) -> Result<Choices<'a>, Error> {
+        let mut replay = expected.map(|s| s.split('.'));
+        if let Some(parts) = &mut replay
+            && parts.next() != Some(intent)
+        {
+            return Err(stale());
+        }
+        Ok(Choices {
+            replay,
+            chosen: vec![],
+        })
+    }
+
+    fn token(
+        self,
+        intent: String,
+        effect: String,
+        expected: Option<&str>,
+    ) -> Result<String, Error> {
+        let token = std::iter::once(intent)
+            .chain(self.chosen)
+            .chain([effect])
+            .collect::<Vec<_>>()
+            .join(".");
+        if expected.is_some_and(|s| s != token) {
+            return Err(stale());
+        }
+        Ok(token)
+    }
+}
+
 // Carry fresh random IDs in the token so a separate CLI process can re-plan
 // the same edit without reserving or writing anything on preview.
 struct Choices<'a> {
@@ -124,7 +157,7 @@ impl Inventory {
 
     // Confirmation binds the complete inventory. Later undo checks every
     // participant directly and binds only the remaining referrers here.
-    fn transfer_dependencies(
+    pub(super) fn transfer_dependencies(
         &self,
         companion: &Companion,
         changes_companion: bool,
@@ -228,16 +261,7 @@ impl Library {
             ))
             .unwrap(),
         );
-        let mut replay = expected.map(|s| s.split('.'));
-        if let Some(parts) = &mut replay
-            && parts.next() != Some(&intent)
-        {
-            return Err(stale());
-        }
-        let mut choices = Choices {
-            replay,
-            chosen: vec![],
-        };
+        let mut choices = Choices::for_intent(&intent, expected)?;
         inventory.reserve_retained(root)?;
         let source = inventory.ordinary(companion, target)?;
         let doc = &source.doc;
@@ -377,6 +401,7 @@ impl Library {
         preview.affected = versions.iter().map(|v| v.after.id.clone()).collect();
         let guard = TransferGuard {
             withdraw: false,
+            trash: None,
             unaffected: inventory.transfer_dependencies(
                 companion,
                 companion_change.is_some(),
@@ -390,14 +415,7 @@ impl Library {
             ))
             .unwrap(),
         );
-        preview.expected = std::iter::once(intent)
-            .chain(choices.chosen)
-            .chain([effect])
-            .collect::<Vec<_>>()
-            .join(".");
-        if expected.is_some_and(|s| s != preview.expected) {
-            return Err(stale());
-        }
+        preview.expected = choices.token(intent, effect, expected)?;
         Ok(Plan {
             preview,
             versions,
@@ -408,19 +426,8 @@ impl Library {
 }
 
 fn replace(root: &Directory, entry: &Entry, body: &str, timestamp: &str) -> Result<Version, Error> {
-    let path = if entry.path.starts_with("trash") {
-        let path = crate::store::lifecycle::trash_path(&entry.doc.id);
-        if entry.path != std::path::Path::new(&path) {
-            return Err(Error::conflict(
-                "Repair the noncanonical Trash path before transferring",
-            ));
-        }
-        path
-    } else {
-        note_path(&entry.path)?
-    };
     Ok(Version {
-        path,
+        path: entry_path(entry)?,
         before: Some(entry.doc.clone()),
         after: entry.doc.edit(
             &root.path.join(&entry.path),
@@ -431,6 +438,20 @@ fn replace(root: &Directory, entry: &Entry, body: &str, timestamp: &str) -> Resu
     })
 }
 
+fn entry_path(entry: &Entry) -> Result<String, Error> {
+    if entry.path.starts_with("trash") {
+        let path = crate::store::lifecycle::trash_path(&entry.doc.id);
+        if entry.path != std::path::Path::new(&path) {
+            return Err(Error::conflict(
+                "Repair the noncanonical Trash path before transferring",
+            ));
+        }
+        Ok(path)
+    } else {
+        note_path(&entry.path)
+    }
+}
+
 impl Library {
     /// Restore the exact opposite side only. A later transfer can therefore
     /// be undone first without changing the saved base of its predecessor.
@@ -438,7 +459,7 @@ impl Library {
         &self,
         root: &Directory,
         companion: &Companion,
-        mut inventory: Inventory,
+        inventory: Inventory,
         preview: RevisionPreview,
         mut guard: TransferGuard,
         use_after: bool,
@@ -475,9 +496,17 @@ impl Library {
                 (entry.saved(), entry.original())
             };
             let live = inventory.sources().find(|e| e.doc.id == entry.after.id());
+            let archived = guard.trash.as_deref() == Some(entry.after.id());
             match (live, current) {
                 (Some(e), Some(note)) if e.path == note.path && e.doc.source == note.source() => (),
-                (None, None) => (),
+                (Some(e), None)
+                    if archived
+                        && e.path
+                            == std::path::Path::new(&crate::store::lifecycle::trash_path(
+                                entry.after.id(),
+                            ))
+                        && e.doc.source == entry.after.source() => {}
+                (None, None) if !archived => (),
                 _ => {
                     return Err(Error::conflict(format!(
                         "Transfer note {} changed or moved",
@@ -489,7 +518,6 @@ impl Library {
                 Some(note) => (current.map(|n| n.doc.clone()), note.doc.clone()),
                 None => {
                     guard.withdraw = true;
-                    inventory.active.retain(|e| e.doc.id != entry.after.id());
                     (None, entry.after.doc.clone())
                 }
             };
@@ -503,13 +531,14 @@ impl Library {
             root,
             change.as_ref().map_or(&companion.source, |c| &c.after),
         )?;
-        // A withdrawal is represented by a one-image version in the store.
-        // Validate the active set without that file.
-        if guard.withdraw {
-            inventory.validate_navigation(&next, &[])?;
-        } else {
-            inventory.validate_navigation(&next, &versions)?;
-        }
+        let withdrawn = versions
+            .iter()
+            .find(|v| guard.withdraw && v.before.is_none());
+        inventory.validate_navigation_without(
+            &next,
+            &versions,
+            withdrawn.map(|v| v.after.id.as_str()),
+        )?;
         root.publish_transfer(self.id(), versions, change, guard, self.revision_limit)
     }
 }

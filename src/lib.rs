@@ -10,8 +10,9 @@ mod store;
 pub use app::{
     AppliedTransfer, Bookmark, BranchEdit, BranchPreview, CaptureDestination, CapturePreview,
     CaptureRequest, Captured, ChangeSet, FallbackChange, FallbackPreview, FolderView,
-    HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, ManagedUsage, NavigationImpact,
-    Note, NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion,
+    HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, ManagedUsage, MergeChoices,
+    MergeConflict, MergeNote, MergeOverview, MergePreview, MergeSide, NavigationImpact, Note,
+    NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion,
     RevisionEntry, RevisionPreview, SwitchMatch, TagAction, TagPreview, TemplateChoice,
     TemplateInfo, Transfer, TransferPreview, TransferRange, TrashAction, TrashImpact, TrashNote,
     TrashPreview, TrashRestore, TrashSource,

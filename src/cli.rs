@@ -410,7 +410,9 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
                     code: 3,
                     detail: format!("note {id:?} is absent from the revision"),
                 })?;
-            let note = if args.get_flag("before") {
+            let note = if entry.trash_move {
+                &entry.after
+            } else if args.get_flag("before") {
                 entry.original().ok_or_else(|| Failure {
                     code: 3,
                     detail: "note did not exist before creation".into(),
@@ -439,13 +441,31 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
                 )
             };
             for entry in preview.entries {
+                let absent = || {
+                    if entry.trash_move {
+                        format!("trash:{}", hash(Some(&entry.after)))
+                    } else {
+                        "-".into()
+                    }
+                };
+                let current = hash(entry.current.as_ref());
+                let current = if entry.trash_move
+                    && entry
+                        .current
+                        .as_ref()
+                        .is_some_and(|note| note.relative_path().starts_with("trash"))
+                {
+                    format!("trash:{current}")
+                } else {
+                    current
+                };
                 writeln!(
                     output,
                     "{}\t{}\t{}\t{}",
                     entry.after.id(),
-                    hash(entry.original()),
-                    hash(entry.saved()),
-                    hash(entry.current.as_ref())
+                    entry.original().map_or_else(absent, |n| hash(Some(n))),
+                    entry.saved().map_or_else(absent, |n| hash(Some(n))),
+                    current
                 )?;
             }
             if let Some(change) = preview.companion {

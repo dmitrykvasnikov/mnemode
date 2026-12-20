@@ -11,6 +11,9 @@ mod revisions;
 mod scratch;
 pub use discovery::{Bookmark, SwitchMatch};
 mod transfer;
+pub use transfer::merge::{
+    MergeChoices, MergeConflict, MergeNote, MergeOverview, MergePreview, MergeSide,
+};
 pub use transfer::{AppliedTransfer, Transfer, TransferPreview, TransferRange};
 mod trash;
 pub use metadata::{NoteCandidate, TagAction, TagPreview};

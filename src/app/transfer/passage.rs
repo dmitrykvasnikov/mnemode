@@ -2,7 +2,123 @@
 //! so target-only patches preserve all cut and insertion coordinates.
 use super::{Choices, Entry, Error, Inventory, Span, Transfer, TransferPreview, TransferRange};
 use crate::markdown::{DiagnosticKind, Heading, Markdown, NativeTarget, NodeKind, SourceMap};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) struct MergeBodies {
+    pub body: String,
+    pub offset: usize,
+    pub anchors: BTreeMap<String, String>,
+    pub referrers: BTreeMap<String, usize>,
+    pub others: BTreeMap<String, String>,
+}
+
+pub(super) fn merge(
+    inventory: &Inventory,
+    source: &Entry,
+    destination: &Entry,
+    choices: &mut Choices<'_>,
+) -> Result<MergeBodies, Error> {
+    let src = Text::new(Some(source))?;
+    let dst = Text::new(Some(destination))?;
+    let source_id = source.doc.id.as_str();
+    let destination_id = destination.doc.id.as_str();
+    let written = |text: &Text<'_>| {
+        text.parsed
+            .headings
+            .iter()
+            .filter_map(|h| h.anchor.as_ref().map(|a| a.id.clone()))
+            .collect::<BTreeSet<_>>()
+    };
+    let mut originals = written(&src);
+    for entry in inventory.sources() {
+        if entry.doc.body().contains(source_id) {
+            for link in Markdown::parse(entry.doc.body()).native_links {
+                if let NativeTarget::Note {
+                    id,
+                    anchor: Some(anchor),
+                } = link.target
+                    && id == source_id
+                {
+                    // Broken source anchors also get a mapping. Reserve an
+                    // unoccupied target so redirecting one can't resolve it.
+                    originals.insert(anchor);
+                }
+            }
+        }
+    }
+    let occupied = reserved_anchors(inventory, destination_id, &dst.parsed);
+    let mut reserved = occupied.union(&originals).cloned().collect::<BTreeSet<_>>();
+    let mut anchors = BTreeMap::new();
+    for old in originals {
+        let next = if occupied.contains(&old) {
+            let id = choices.choose(false, |s| reserved.contains(s))?;
+            reserved.insert(id.clone());
+            id
+        } else {
+            old.clone()
+        };
+        anchors.insert(old, next);
+    }
+    let mut referrers = BTreeMap::new();
+    let mut retarget = |entry: &Entry, parsed: &Markdown| {
+        let mut body = entry.doc.body().to_owned();
+        for link in &parsed.native_links {
+            if let NativeTarget::Note { id, anchor } = &link.target
+                && id == source_id
+            {
+                let mut target = destination_id.to_owned();
+                if let Some(anchor) = anchor {
+                    target.push('#');
+                    target.push_str(&anchors[anchor]);
+                }
+                body.replace_range(link.target_span.clone(), &target);
+                *referrers.entry(entry.doc.id.clone()).or_default() += 1;
+            }
+        }
+        body
+    };
+    let mut body = retarget(destination, &dst.parsed);
+    let mut moved = retarget(source, &src.parsed);
+    let mut signatures = facts(&dst.parsed, &body, 0..body.len());
+    let mut moved_signatures = facts(&src.parsed, &moved, 0..moved.len());
+    for (heading, signature) in src
+        .parsed
+        .headings
+        .iter()
+        .zip(&mut moved_signatures.headings)
+    {
+        if let Some(anchor) = &heading.anchor {
+            let next = &anchors[&anchor.id];
+            moved.replace_range(anchor.span.clone(), &format!("{{#{next}}}"));
+            signature.anchor = Some(next.clone());
+        }
+    }
+    signatures.extend(moved_signatures);
+    if !moved.is_empty() {
+        separate(&mut body);
+    }
+    let offset = body.len();
+    body.push_str(&moved);
+    verify(&body, &signatures)?;
+    let mut others = BTreeMap::new();
+    for entry in inventory.sources().filter(|e| {
+        e.doc.id != source_id && e.doc.id != destination_id && e.doc.body().contains(source_id)
+    }) {
+        let parsed = Markdown::parse(entry.doc.body());
+        let next = retarget(entry, &parsed);
+        if next != entry.doc.body() {
+            verify(&next, &facts(&parsed, &next, 0..next.len()))?;
+            others.insert(entry.doc.id.clone(), next);
+        }
+    }
+    Ok(MergeBodies {
+        body,
+        offset,
+        anchors,
+        referrers,
+        others,
+    })
+}
 
 pub(super) struct Changes<'a> {
     pub source: String,
