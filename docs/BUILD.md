@@ -531,7 +531,11 @@ Open **Tasks** from Home or choose **Open Tasks** from F1. The view starts with 
 
 A list item such as `- [ ] TODO Read` is open, and `- [x] TODO Read` or `- [X] TODO Read` is complete. A heading beginning with `TODO` or `DONE` marks its section. Other checkboxes stay with their note. The list excludes examples in code, templates, Trash and private Scratch.
 
-Each row shows the state, the source file's line number, the task label and its note. Press **Enter** to visit that marker or **Space** to change its state. A change saves one revision and edits the checkbox or heading keyword in the original body. Press **r** to refresh if the note changed since listing. Returning to a saved search reruns it, so a note drops out of an open-task query as soon as its last open task is completed.
+Each row shows the state, the source file's line number, the task label, progress and the note. Styled edit and Read only also show progress beside task headings as you edit. **Steps** shows the completed fraction and percentage for the nearest task's local checklist. **Subtasks** shows completed and total immediate explicit children. Work still open below a completed child counts when deciding whether the parent is ready.
+
+Press **Enter** on a task row to visit its marker or **Space** to change its state. In an editable note, place the cursor on a task heading or checkbox and choose **Toggle task or checklist item** from F1. When the last unfinished item is checked off, the terminal offers to complete the parent. Press **Enter** to accept or **Esc** to leave the parent open. Early completion opens a warning. Choose **Complete anyway** to change the parent while keeping child states, or press **Esc** to cancel. Reopening applies directly. Progress is calculated from Markdown and comes back when you reopen the file.
+
+Each guided state change saves one exact marker edit as a revision. Direct Markdown edits update the heading counts immediately. Press **r** to refresh the Tasks view if the note changed since listing. Returning to a saved search reruns it, so a note drops out of an open-task query as soon as its last open task is completed.
 
 ```sh
 mnemode --library ./notes tasks list
@@ -539,9 +543,19 @@ mnemode --library ./notes tasks list --folder /Linux --tag troubleshooting --sta
 mnemode --library ./notes search save 'Unfinished Linux work' 'folder:Linux has:open-tasks'
 ```
 
-In plain output, the first three tab-separated fields are the note ID, state marker byte and source digest. They precede the state, one-based file line, relative path, note title and label. JSON includes the half-open `marker` and `span` ranges in full-file UTF-8 bytes and a zero-based `line`. Supply the note ID, marker start and digest from the same reviewed row to `tasks complete NOTE BYTE --expect DIGEST` or `tasks reopen NOTE BYTE --expect DIGEST`. A stale digest or mismatched marker start produces a conflict. List again to select the current position. Repeat `--tag` to require multiple tags.
+In plain output, the first three tab-separated fields are the note ID, state marker byte and source digest. They precede the state, one-based file line, relative path, note title, label and progress. JSON includes the half-open `marker` and `span` ranges in full-file UTF-8 bytes, a zero-based `line` and the derived `progress` counts. Repeat `--tag` to require multiple tags.
 
-Run `python3 tests/tasks_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` for the keyboard workflow. The [Task 27 handoff](../sessions/27.md) records the aggregation and stale-position checks.
+Supply the note ID, marker start and digest from the same reviewed row. These commands run noninteractively. Omit `--allow-early` to refuse early completion and see a warning on stderr. Pass it to explicitly complete a parent and keep the children as they are. When a child edit makes the parent ready, the CLI reports the offer on stderr and leaves the parent open until a separate reviewed command completes it. Fresh source coordinates are required after an edit or a conflict.
+
+```sh
+mnemode --library ./notes tasks complete NOTE BYTE --expect DIGEST
+mnemode --library ./notes tasks complete NOTE BYTE --expect DIGEST --allow-early
+mnemode --library ./notes tasks reopen NOTE BYTE --expect DIGEST
+CARGO_TARGET_DIR=target/09 cargo test --frozen --test cli w6_
+python3 tests/tasks_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+```
+
+The [Task 27 handoff](../sessions/27.md) records aggregation and stale-position checks. The [Task 28 handoff](../sessions/28.md) records assisted completion and W6.
 
 ## Find and open known notes
 

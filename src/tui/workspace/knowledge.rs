@@ -125,6 +125,7 @@ pub(in crate::tui) enum Action {
     Manage(manage::Action),
     Transfer(transfer::Action),
     OpenTask(index::TaskRow),
+    EditTask(tasks::TaskTarget),
 }
 
 enum Submit {
@@ -254,6 +255,7 @@ impl Workspace {
             Action::Manage(action) => self.manage_action(action),
             Action::Transfer(action) => self.transfer_action(action),
             Action::OpenTask(row) => self.open_task(&row),
+            Action::EditTask(target) => self.apply_task(target),
         };
         self.knowledge_result(result);
     }

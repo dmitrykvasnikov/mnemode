@@ -1,7 +1,7 @@
 use super::{Failure, warn_coverage};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use mnemode::{
-    Library, TaskSelection,
+    Library, TaskChange, TaskEdit, TaskSelection, early_message,
     index::{TaskFilter, TaskState},
 };
 use std::io::{self, Write};
@@ -65,7 +65,14 @@ pub(super) fn command() -> Command {
                         .help("Print an array with task details and source ranges"),
                 ),
         )
-        .subcommand(edit("complete", "Complete the task at a reviewed position"))
+        .subcommand(
+            edit("complete", "Complete the task at a reviewed position").arg(
+                Arg::new("allow-early")
+                    .long("allow-early")
+                    .action(ArgAction::SetTrue)
+                    .help("Complete even when checklist items or subtasks remain open"),
+            ),
+        )
         .subcommand(edit("reopen", "Reopen the task at a reviewed position"))
 }
 
@@ -98,7 +105,7 @@ pub(super) fn run(
                 let state = if row.task.completed { "DONE" } else { "TODO" };
                 writeln!(
                     output,
-                    "{}\t{}\t{}\t{}\t{}\t{:?}\t{:?}\t{:?}",
+                    "{}\t{}\t{}\t{}\t{}\t{:?}\t{:?}\t{:?}\t{}",
                     row.note_id,
                     row.task.marker.start,
                     row.digest,
@@ -106,7 +113,8 @@ pub(super) fn run(
                     row.task.line + 1,
                     row.path,
                     row.title,
-                    row.task.label
+                    row.task.label,
+                    row.task.progress.display()
                 )?;
             }
         }
@@ -116,7 +124,29 @@ pub(super) fn run(
             byte: *args.get_one::<usize>("byte").expect("required byte"),
             digest: value("expect").expect("required digest"),
         };
-        let note = library.set_task_completed(selection, command == "complete")?;
+        let edit = match command {
+            "complete" if args.get_flag("allow-early") => TaskEdit::CompleteEarly,
+            "complete" => TaskEdit::Complete,
+            _ => TaskEdit::Reopen,
+        };
+        let (note, offer) = match library.edit_task(selection, edit)? {
+            TaskChange::Early(progress) => {
+                return Err(mnemode::Error::Invalid {
+                    path: None,
+                    detail: format!(
+                        "{} Re-run with --allow-early to proceed.",
+                        early_message(progress)
+                    ),
+                }
+                .into());
+            }
+            TaskChange::Saved { note, offer } => (note, offer),
+        };
+        if let Some(byte) = offer {
+            eprintln!(
+                "Parent task at byte {byte} is ready to complete. List again for its current digest."
+            );
+        }
         writeln!(output, "{}", note.id())?;
     }
     Ok(())

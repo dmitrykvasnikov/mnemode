@@ -24,7 +24,7 @@ pub use references::{
 };
 pub use relationships::{RelatedAction, RelatedEdit};
 pub use revisions::{Revision, RevisionCompanion, RevisionEntry, RevisionPreview};
-pub use tasks::TaskSelection;
+pub use tasks::{TaskChange, TaskEdit, TaskSelection, early_message};
 pub use trash::{
     ManagedUsage, TrashAction, TrashImpact, TrashNote, TrashPreview, TrashRestore, TrashSource,
 };

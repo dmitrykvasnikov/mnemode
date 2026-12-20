@@ -32,6 +32,7 @@ impl Workspace {
                     | Command::VimPrompt
                     | Command::Outline
                     | Command::FoldDepth
+                    | Command::ToggleTask
             )
         {
             return false;
@@ -72,6 +73,7 @@ impl Workspace {
                 }
             }
             Tasks => self.open_tasks(),
+            ToggleTask => self.toggle_note_task(),
             NewNote => self.prompt(command, "Note title"),
             Capture(command) => self.capture_command(command),
             Search => self.search_dialog(String::new(), None),

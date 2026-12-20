@@ -2,11 +2,13 @@
 mod inline;
 mod sections;
 mod source;
+mod tasks;
 
 pub use inline::escape_link_text;
 pub(crate) use inline::valid_anchor;
 pub use sections::{SectionChange, SectionEdit, relocate_patches};
 pub use source::{PatchError, Position, SourceEdit, SourceMap, Span};
+pub use tasks::{TaskCount, TaskProgress, TaskWork};
 
 use caseless::Caseless;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
@@ -657,7 +659,7 @@ impl Reader<'_> {
             self.parsed.tasks.push(Task {
                 kind: TaskKind::Standalone { item },
                 completed,
-                marker: self.base + span.start + 1..self.base + span.end - 1,
+                marker: self.base + span.end - 2..self.base + span.end - 1,
                 label: self.label_span(text_start + "TODO".len(), self.body.len()),
             });
         }

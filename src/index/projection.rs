@@ -2,7 +2,9 @@ use super::query::indexed_words;
 use crate::{
     PropertyType, PropertyValue,
     format::note::Document,
-    markdown::{DiagnosticKind, Markdown, NativeTarget, NodeKind, SourceMap, Span, TaskKind},
+    markdown::{
+        DiagnosticKind, Markdown, NativeTarget, NodeKind, SourceMap, Span, TaskKind, TaskProgress,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,6 +58,7 @@ pub struct Task {
     pub section: bool,
     pub completed: bool,
     pub label: String,
+    pub progress: TaskProgress,
     /// Zero-based physical line containing the state marker.
     pub line: usize,
 }
@@ -169,7 +172,8 @@ impl NoteData {
         let tasks = markdown
             .tasks
             .iter()
-            .map(|task| {
+            .zip(markdown.task_work())
+            .map(|(task, work)| {
                 let (node, section) = match task.kind {
                     TaskKind::Section { heading } => (markdown.headings[heading].node, true),
                     TaskKind::Standalone { item } => (item, false),
@@ -178,6 +182,7 @@ impl NoteData {
                     span: markdown.nodes[node].span.clone(),
                     marker: task.marker.clone(),
                     section,
+                    progress: work.progress,
                     completed: task.completed,
                     label: doc.source[task.label.clone()].trim().to_owned(),
                     line: map.position(task.marker.start).expect("parsed marker").line,

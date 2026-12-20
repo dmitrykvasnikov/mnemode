@@ -1,5 +1,16 @@
 use super::*;
-use mnemode::index::{TaskFilter, TaskRow, TaskState};
+use mnemode::{
+    TaskChange, TaskEdit, TaskSelection,
+    index::{TaskFilter, TaskRow, TaskState},
+};
+
+#[derive(Clone)]
+pub(in crate::tui) struct TaskTarget {
+    note: String,
+    digest: String,
+    byte: usize,
+    edit: TaskEdit,
+}
 
 #[derive(Clone, Default)]
 pub(in crate::tui) struct TaskOptions {
@@ -34,8 +45,9 @@ fn task_view(library: &Library, options: TaskOptions) -> Result<View, Error> {
         };
         Row::knowledge(
             format!(
-                "{state} {:>3}  {label}  · {}  {}",
+                "{state} {:>3}  {label}  · {}  · {}  {}",
                 row.task.line + 1,
+                row.task.progress.display(),
                 row.title,
                 row.folder_path
             ),
@@ -98,7 +110,7 @@ impl Workspace {
             KeyCode::Char('r') => self.replace_tasks(options),
             KeyCode::Char(' ') => match view.target() {
                 Some(Target::Knowledge(action)) => match *action {
-                    Action::OpenTask(row) => self.change_task(&row, options),
+                    Action::OpenTask(row) => self.change_task(&row),
                     _ => Ok(()),
                 },
                 _ => Ok(()),
@@ -121,8 +133,41 @@ impl Workspace {
         })
     }
 
-    fn change_task(&mut self, row: &TaskRow, options: TaskOptions) -> Result<(), Error> {
-        if let Some(buffer) = self.note_id(&row.note_id)
+    fn change_task(&mut self, row: &TaskRow) -> Result<(), Error> {
+        self.apply_task(TaskTarget {
+            note: row.note_id.clone(),
+            digest: row.digest.clone(),
+            byte: row.task.marker.start,
+            edit: if row.task.completed {
+                TaskEdit::Reopen
+            } else {
+                TaskEdit::Complete
+            },
+        })
+    }
+
+    pub(in crate::tui::workspace) fn toggle_note_task(&mut self) {
+        if !self.flush() {
+            return;
+        }
+        let note = self.active_note();
+        let Some((byte, edit)) = note.task_at_cursor() else {
+            self.message =
+                "Place the cursor on a task heading or checkbox in an editable view.".into();
+            return;
+        };
+        let result = self.apply_task(TaskTarget {
+            note: note.base.id().into(),
+            digest: digest(&note.base),
+            byte,
+            edit,
+        });
+        self.knowledge_result(result);
+    }
+
+    pub(super) fn apply_task(&mut self, target: TaskTarget) -> Result<(), Error> {
+        let buffer = self.note_id(&target.note);
+        if let Some(buffer) = buffer
             && let Content::Note(note) = &self.buffers[&buffer].content
             && (note.reviewing() || self.buffers[&buffer].dirty())
         {
@@ -130,18 +175,78 @@ impl Workspace {
                 detail: "Finish editing or recovering this note before changing its tasks.".into(),
             });
         }
-        let completed = !row.task.completed;
-        self.library()
-            .set_task_completed(row.selection(), completed)?;
-        let status = if completed {
-            "Task completed"
-        } else {
-            "Task reopened"
+        let outcome = self.library().edit_task(
+            TaskSelection {
+                note: &target.note,
+                digest: &target.digest,
+                byte: target.byte,
+            },
+            target.edit,
+        )?;
+        let (note, offer) = match outcome {
+            TaskChange::Early(progress) => {
+                let mut rows = vec![Row::knowledge(
+                    "Complete anyway",
+                    Action::EditTask(TaskTarget {
+                        edit: TaskEdit::CompleteEarly,
+                        ..target
+                    }),
+                )];
+                rows.insert(0, Row::text(progress.display()));
+                self.menu("Unfinished work remains. Child states will be kept.", rows);
+                return Ok(());
+            }
+            TaskChange::Saved { note, offer } => (note, offer),
         };
-        self.message = match self.replace_tasks(options) {
-            Ok(()) => status.into(),
+
+        if let Some(buffer) = buffer {
+            let library = self.library.as_ref().expect("task belongs to library");
+            if let Content::Note(editor) =
+                &mut self.buffers.get_mut(&buffer).expect("open note").content
+            {
+                editor.refresh(library);
+            }
+        }
+        let options = match &self.active().content {
+            Content::View(view) => match &view.context {
+                ViewContext::Tasks(options) => Some(options.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let status = match target.edit {
+            TaskEdit::Complete | TaskEdit::CompleteEarly => "Task completed",
+            TaskEdit::Reopen => "Task reopened",
+            TaskEdit::Check => "Checklist item checked",
+            TaskEdit::Uncheck => "Checklist item unchecked",
+        };
+        self.message = match options
+            .map(|options| self.replace_tasks(options))
+            .transpose()
+        {
+            Ok(_) => status.into(),
             Err(error) => format!("{status}. Refresh failed. {error}"),
         };
+        if let Some(byte) = offer {
+            let label = note
+                .markdown()
+                .tasks
+                .iter()
+                .find(|task| task.marker.start == byte)
+                .map_or("", |task| note.source()[task.label.clone()].trim());
+            self.menu(
+                "Parent task is ready to complete",
+                vec![Row::knowledge(
+                    format!("Mark {label} DONE"),
+                    Action::EditTask(TaskTarget {
+                        note: note.id().into(),
+                        digest: digest(&note),
+                        byte,
+                        edit: TaskEdit::Complete,
+                    }),
+                )],
+            );
+        }
         Ok(())
     }
 

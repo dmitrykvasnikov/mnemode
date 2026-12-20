@@ -101,6 +101,8 @@ Each explicit task counts once. Assign checklist steps to their nearest task and
 
 Task 27 keeps marker ranges, labels and source line numbers in disposable index schema 5. A task action checks the full note ID, full-file digest and parsed marker start in an ordinary note. Completion changes only the checkbox state character or the heading keyword in the body and uses normal revision publication.
 
+Task 28 adds derived checklist and immediate subtask counts to disposable index schema 6. Guided state edits can also target a local checkbox. Completion offers use the newly saved source digest and byte, and a confirmed early completion changes only the selected marker.
+
 ## Attachments, Trash and private state
 
 A managed entry has `kind: managed`, `sha256` (64 lowercase hex digits over the exact bytes) and `name` (suggested basename only). An external entry has `kind: external` and `path` (literal UTF-8 absolute path). Both allow optional string `title` and `description`. Never use display names as trusted paths. External paths may disclose personal information. Never expand, copy, delete or launch external targets on open, import or rebuild. Report inaccessible paths when checked explicitly.

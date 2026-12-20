@@ -66,6 +66,7 @@ impl Layout {
         };
         let mut pending = decoration.marks.iter().peekable();
         let mut active = Vec::new();
+        let mut suffixes = decoration.suffixes.iter().peekable();
         let mut start = projection.range.start;
         layout.stop(start);
         for hidden in projection
@@ -75,6 +76,9 @@ impl Layout {
             .chain([None])
         {
             let end = hidden.map_or(projection.range.end, |hidden| hidden.start);
+            while suffixes.peek().is_some_and(|(at, _)| *at < start) {
+                suffixes.next();
+            }
             for (range, replacement) in decoration.parts_in(start..end) {
                 let text = replacement.unwrap_or(&source[range.clone()]);
                 if text.is_empty() {
@@ -96,7 +100,16 @@ impl Layout {
                         .iter()
                         .fold(Style::default(), |style, mark| style.patch(mark.style));
                     let stop = replacement.is_none() || relative == 0;
-                    layout.push(cluster, span, style, stop);
+                    layout.push(cluster, span.clone(), style, stop);
+                    if let Some((at, suffix)) = suffixes.next_if(|(at, _)| {
+                        *at == span.end
+                            && (replacement.is_none() || relative + cluster.len() == text.len())
+                    }) {
+                        layout.suffix(*at, suffix);
+                    }
+                }
+                if let Some((at, suffix)) = suffixes.next_if(|(at, _)| *at == range.end) {
+                    layout.suffix(*at, suffix);
                 }
                 layout.stop(range.end);
             }
@@ -114,6 +127,17 @@ impl Layout {
             }
         }
         layout
+    }
+
+    fn suffix(&mut self, at: usize, suffix: &str) {
+        for glyph in suffix.graphemes(true) {
+            self.push(
+                glyph,
+                at..at,
+                Style::default().add_modifier(Modifier::DIM),
+                false,
+            );
+        }
     }
 
     fn stop(&mut self, at: usize) {

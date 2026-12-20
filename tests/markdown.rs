@@ -461,3 +461,27 @@ fn structural_edits_refuse_unsafe_depth_or_markdown_boundaries() {
         );
     }
 }
+
+#[test]
+fn task_progress_owns_steps_and_counts_immediate_children() {
+    let source = "## TODO Родитель\n\n- [x] Шаг\n\n### Context\n\n- [ ] Шаг\n\n\
+                  ### DONE Child\n\n- [ ] Child step\n\n#### TODO Grandchild\n\n\
+                  - [ ] TODO List child\n  - [x] Nested step\n\n\
+                  ```md\n- [ ] Literal\n```\n\n## Peer\n\n- [ ] Outside\n";
+    let parsed = mnemode::markdown::Markdown::parse(source);
+    let work = parsed.task_work();
+    assert_eq!(work[0].progress.checklist.total, 2);
+    assert_eq!(work[0].progress.checklist.done, 1);
+    assert_eq!(work[0].progress.subtasks.total, 1);
+    assert_eq!(work[0].progress.subtasks.done, 1);
+    assert!(work[0].progress.unfinished);
+    assert_eq!(work[1].progress.checklist.total, 1);
+    assert_eq!(work[2].progress.subtasks.total, 1);
+    assert_eq!(work[3].progress.checklist.done, 1);
+
+    let checked = source.replacen("- [ ] Шаг", "- [x] Шаг", 1);
+    let work = mnemode::markdown::Markdown::parse(&checked).task_work();
+    assert_eq!(work[0].progress.checklist.done, 2);
+    assert_eq!(work[0].progress.subtasks.done, 1);
+    assert!(work[0].progress.unfinished);
+}

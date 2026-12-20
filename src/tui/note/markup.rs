@@ -62,6 +62,7 @@ pub(super) struct Replacement {
 pub(super) struct Decoration {
     pub marks: Vec<Mark>,
     pub replacements: Vec<Replacement>,
+    pub suffixes: Vec<(usize, String)>,
     /// Nonempty native tokens whose syntax is hidden even while editing.
     pub links: Vec<ProtectedLink>,
 }
@@ -224,6 +225,19 @@ impl Decoration {
                     .filter(|_| status == Some(LinkStatus::Resolved))
                     .map(|label| label.span.clone()),
             });
+        }
+        for (task, work) in markdown.tasks.iter().zip(markdown.task_work()) {
+            if let mnemode::markdown::TaskKind::Section { heading } = task.kind {
+                let progress = work.progress;
+                let start = markdown.nodes[markdown.headings[heading].node].span.start;
+                let line = source[start..]
+                    .split(['\n', '\r'])
+                    .next()
+                    .expect("first line");
+                result
+                    .suffixes
+                    .push((start + line.len(), format!("  {}", progress.display())));
+            }
         }
         result.marks.sort_by_key(|mark| mark.range.start);
         result

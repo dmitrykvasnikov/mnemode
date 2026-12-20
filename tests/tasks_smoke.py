@@ -1,11 +1,13 @@
 """Verify global tasks and source navigation in a disposable Linux library."""
 
 import json
+import shutil
 from pathlib import Path
 import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+from editor_smoke import find
 from knowledge_smoke import CLEAR, select
 from terminal_smoke import OPEN_LIBRARY, QUIT, SAVE, cli, editor
 from workspace_smoke import BACK, DOWN, ENTER, FORWARD, command
@@ -84,6 +86,8 @@ def tasks_view(args):
         term.send(b"r")
         term.expect_screen("> TODO")
         term.send(b" ")
+        term.expect_screen("Unfinished work remains")
+        term.send(DOWN + ENTER)
         term.expect_screen("Task completed")
         term.expect_screen("No entries")
         assert cli(args, "show", note) == changed.replace("## TODO", "## DONE").encode()
@@ -130,8 +134,84 @@ def tasks_view(args):
     assert {row["label"] for row in records} == {"Проверка", "Другое дело", "Задача из терминала"}
 
 
+def w6(args):
+    fixture = Path(__file__).resolve().parents[1] / "examples/format-v1/library"
+    shutil.copytree(fixture, args[-1])
+    note = "t2j7v4p6"
+    path = next(Path(args[-1]).glob(f"notes/*--{note}.md"))
+    starting = path.read_bytes().replace(b"[x] Open the book", b"[ ] Open the book")
+    path.write_bytes(starting)
+    original_body = cli(args, "show", note)
+
+    def toggle(term, label):
+        find(term, label)
+        command(term, "Toggle task or checklist item")
+
+    with editor(args, home=True) as term:
+        command(term, "Open Tasks")
+        term.expect_screen("Review the examples")
+        term.expect_screen("Записать выводы")
+        term.send(ENTER)
+        term.expect_screen("Steps 0/2 (0%) · Subtasks 0/1")
+        toggle(term, "Open the book")
+        term.expect_screen("Steps 1/2 (50%) · Subtasks 0/1")
+        toggle(term, "Verify the first example")
+        term.expect_screen("Steps 2/2 (100%) · Subtasks 0/1")
+        assert "ready to complete" not in term.screen_text()
+        toggle(term, "Записать выводы")
+        term.expect_screen("Parent task is ready to complete")
+        term.send(b"\x1b")
+        term.expect_screen("Steps 2/2 (100%) · Subtasks 1/1")
+        assert b"## TODO Review the examples" in path.read_bytes()
+
+        toggle(term, "Open the book")
+        term.expect_screen("Steps 1/2 (50%) · Subtasks 1/1")
+        toggle(term, "Verify the first example")
+        term.expect_screen("Steps 0/2 (0%) · Subtasks 1/1")
+        toggle(term, "Записать выводы")
+        term.expect_screen("Steps 0/2 (0%) · Subtasks 0/1")
+        toggle(term, "Записать выводы")
+        term.expect_screen("Steps 0/2 (0%) · Subtasks 1/1")
+        assert "ready to complete" not in term.screen_text()
+        toggle(term, "Review the examples")
+        term.expect_screen("Unfinished work remains")
+        term.send(b"\x1b")
+        term.expect_screen("## TODO Review the examples")
+        toggle(term, "Review the examples")
+        term.expect_screen("Unfinished work remains")
+        term.send(DOWN + ENTER)
+        term.expect_screen("## DONE Review the examples")
+        early = original_body.replace(b"## TODO", b"## DONE")
+        assert cli(args, "show", note) == early
+        toggle(term, "Review the examples")
+        term.expect_screen("## TODO Review the examples")
+        toggle(term, "Open the book")
+        term.expect_screen("Steps 1/2 (50%) · Subtasks 1/1")
+        toggle(term, "Verify the first example")
+        term.expect_screen("Parent task is ready to complete")
+        term.send(ENTER)
+        term.expect_screen("## DONE Review the examples")
+        term.send(QUIT)
+        term.finish()
+
+    with editor(args, home=True) as term:
+        command(term, "Open Tasks")
+        term.expect_screen("No entries")
+        term.send(b"c")
+        term.expect_screen("Review the examples")
+        term.send(ENTER)
+        term.expect_screen("Steps 2/2 (100%) · Subtasks 1/1")
+        term.send(QUIT)
+        term.finish()
+    expected = original_body.replace(b"## TODO", b"## DONE").replace(b"- [ ]", b"- [x]")
+    assert cli(args, "show", note) == expected
+    assert b"%" not in path.read_bytes()
+
+
 if __name__ == "__main__":
     binary = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory(prefix="mnemode-tasks-") as directory:
         tasks_view([binary, "--library", str(Path(directory) / "library")])
-    print("Task view smoke passed")
+    with tempfile.TemporaryDirectory(prefix="mnemode-w6-") as directory:
+        w6([binary, "--library", str(Path(directory) / "library")])
+    print("Task view and W6 smoke passed")

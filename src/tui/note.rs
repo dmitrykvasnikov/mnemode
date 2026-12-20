@@ -171,6 +171,48 @@ impl NoteEditor {
         Some(parsed.nodes[parsed.headings[index].node].span.start)
     }
 
+    pub(super) fn task_at_cursor(&self) -> Option<(usize, mnemode::TaskEdit)> {
+        use mnemode::{
+            TaskEdit,
+            markdown::{NodeKind, TaskKind},
+        };
+        if self.view == View::Read || self.reviewing() || self.dirty() {
+            return None;
+        }
+        let source = self.base.source();
+        let at = self.base.body_range().start + self.text.cursor.at;
+        let map = SourceMap::new(source);
+        let line = map.position(at)?.line;
+        let on_line = |byte| {
+            map.position(byte)
+                .is_some_and(|position| position.line == line)
+        };
+        let parsed = self.base.markdown();
+        if let Some(task) = parsed.tasks.iter().find(|task| {
+            on_line(task.marker.start)
+                || matches!(task.kind, TaskKind::Section { heading }
+                if on_line(parsed.headings[heading].marker.start))
+        }) {
+            let action = if task.completed {
+                TaskEdit::Reopen
+            } else {
+                TaskEdit::Complete
+            };
+            return Some((task.marker.start, action));
+        }
+        parsed.nodes.iter().find_map(|node| match node.kind {
+            NodeKind::Checkbox(completed) if on_line(node.span.start) => {
+                let action = if completed {
+                    TaskEdit::Uncheck
+                } else {
+                    TaskEdit::Check
+                };
+                Some((node.span.end - 2, action))
+            }
+            _ => None,
+        })
+    }
+
     pub(super) fn cursor(&self) -> DataCursor {
         let position = SourceMap::new(&self.text.source)
             .position(self.text.cursor.at)

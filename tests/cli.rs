@@ -816,7 +816,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
     assert_eq!(search("записать выводы"), results);
     assert_eq!(projection(study_path), study);
 
-    for version in [1, 2, 3, 4] {
+    for version in [1, 2, 3, 4, 5] {
         let old = rusqlite::Connection::open(&database).unwrap();
         old.pragma_update(None, "user_version", version).unwrap();
         drop(old);
@@ -825,7 +825,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
         let current: u32 = upgraded
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(current, 5);
+        assert_eq!(current, 6);
         assert_eq!(projection(study_path), study);
     }
     assert_eq!(
@@ -3253,4 +3253,81 @@ fn demotion_previews_all_children_and_undo_restores_the_original_tree() {
     ok(&["history", "undo", saved.trim()]);
     assert_eq!(ok(&["tree"]), before);
     assert_eq!(authored(), original);
+}
+
+#[test]
+fn w6_tasks_require_an_explicit_cli_choice_for_early_completion() {
+    use serde_json::Value;
+
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let body = "## TODO Родитель\n\n- [x] Первый\n- [ ] Второй\n\n### TODO Выводы\n";
+    let created = success(run(&["note", "new", "Примеры", "--text", body]));
+    let note = created.trim();
+    let list = || {
+        serde_json::from_str::<Vec<Value>>(&success(run(&[
+            "tasks", "list", "--note", note, "--state", "all", "--json",
+        ])))
+        .unwrap()
+    };
+    let edit = |action: &str, row: &Value, extra: &[&str]| {
+        let byte = row["marker"]["start"].to_string();
+        let mut args = vec![
+            "tasks",
+            action,
+            note,
+            &byte,
+            "--expect",
+            row["digest"].as_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    let rows = list();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0]["progress"]["checklist"],
+        serde_json::json!({"done":1,"total":2})
+    );
+    assert_eq!(
+        rows[0]["progress"]["subtasks"],
+        serde_json::json!({"done":0,"total":1})
+    );
+    let path = only_note_path(&sandbox, note);
+    let initial = fs::read(&path).unwrap();
+    let refused = edit("complete", &rows[0], &[]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--allow-early"));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), initial);
+    success(edit("complete", &rows[0], &["--allow-early"]));
+    assert_eq!(
+        success(run(&["show", note])),
+        body.replacen("TODO", "DONE", 1)
+    );
+    success(edit("reopen", &list()[0], &[]));
+    assert_eq!(success(run(&["show", note])), body);
+
+    let checked = body.replace("[ ] Второй", "[x] Второй");
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(&path, source.replace(body, &checked)).unwrap();
+    assert_eq!(
+        edit("complete", &rows[0], &["--allow-early"]).status.code(),
+        Some(4)
+    );
+    let child = edit("complete", &list()[1], &[]);
+    assert!(child.status.success());
+    assert_eq!(child.stdout, format!("{note}\n").as_bytes());
+    assert!(String::from_utf8_lossy(&child.stderr).contains("ready to complete"));
+    let ready = checked.replace("### TODO", "### DONE");
+    assert_eq!(success(run(&["show", note])), ready);
+    success(edit("complete", &list()[0], &[]));
+    success(edit("reopen", &list()[0], &[]));
+    assert_eq!(success(run(&["show", note])), ready);
+    assert!(!fs::read_to_string(path).unwrap().contains('%'));
 }
