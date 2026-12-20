@@ -102,6 +102,30 @@ fn writer() {
                 .apply_trash(action, &preview.expected, None)
                 .unwrap();
         }
+        "transfer" => {
+            let source = library.inbox().unwrap();
+            let dest = library
+                .list_notes()
+                .unwrap()
+                .into_iter()
+                .find(|n| n.title() == "Workshop")
+                .unwrap();
+            let action = crate::Transfer::Refile {
+                section: source.body_range().start,
+                destination: dest.id().into(),
+                under: Some(dest.body_range().start),
+                link: true,
+            };
+            let preview = library.preview_transfer(source.id(), &action).unwrap();
+            library
+                .apply_transfer(source.id(), &action, &preview.expected)
+                .unwrap();
+        }
+        "withdraw" => {
+            library
+                .undo_revision(&library.revisions().unwrap()[0].operation)
+                .unwrap();
+        }
         "recover" => (),
         _ => unreachable!(),
     }
@@ -680,6 +704,155 @@ fn interrupted_coalescing_preserves_immediate_and_original_bases() {
                 base.source()
             );
             assert_eq!(group.entries[0].after.body(), expected);
+        }
+    }
+}
+
+#[test]
+fn linked_section_transfer_survives_kills_on_both_sides_of_commit() {
+    for point in [
+        "published:1",
+        "published:2",
+        "published:3",
+        "history",
+        "marker",
+        "committed",
+    ] {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("library");
+        let library = Library::open(&root).unwrap();
+        let src = library
+            .edit_body_exact(
+                &library.inbox().unwrap(),
+                "# Monad laws {#b2d8}\nЗаконы\n## Detail {#c123}\n",
+                false,
+            )
+            .unwrap();
+        let dest = library
+            .create_note("Workshop", None, "## Notes {#b2d8}\n")
+            .unwrap();
+        let other = library
+            .create_note(
+                "Study",
+                None,
+                &format!("[[{}#b2d8|законы]] [[{}#c123]]", src.id(), src.id()),
+            )
+            .unwrap();
+        let count = library.revisions().unwrap().len();
+        fixture.kill("transfer", point);
+        if point == "published:2" {
+            // Destination and source are live but Study is not. Interrupt
+            // rollback too, after it has already put one file back.
+            assert_ne!(
+                fs::read_to_string(root.join(src.relative_path())).unwrap(),
+                src.source()
+            );
+            assert_ne!(
+                fs::read_to_string(root.join(dest.relative_path())).unwrap(),
+                dest.source()
+            );
+            assert_eq!(
+                fs::read_to_string(root.join(other.relative_path())).unwrap(),
+                other.source()
+            );
+            fixture.kill("recover", "restored");
+        }
+        let committed = point == "committed";
+        for _ in 0..2 {
+            let reopened = Library::open(&root).unwrap();
+            assert_eq!(
+                reopened.revisions().unwrap().len(),
+                count + usize::from(committed)
+            );
+            if committed {
+                let note = reopened.read_note(dest.id()).unwrap();
+                let anchor = &note.markdown().headings[1].anchor.as_ref().unwrap().id;
+                assert_ne!(anchor, "b2d8");
+                assert!(note.body().contains(&format!(
+                    "### Monad laws {{#{anchor}}}\nЗаконы\n#### Detail {{#c123}}"
+                )));
+                assert_eq!(
+                    reopened.inbox().unwrap().body(),
+                    format!("[[{}#{anchor}]]\n", dest.id())
+                );
+                assert_eq!(
+                    reopened.read_note(other.id()).unwrap().body(),
+                    format!("[[{}#{anchor}|законы]] [[{}#c123]]", dest.id(), dest.id())
+                );
+            } else {
+                for original in [&src, &dest, &other] {
+                    assert_eq!(
+                        reopened.read_note(original.id()).unwrap().source(),
+                        original.source()
+                    );
+                }
+            }
+        }
+        if committed {
+            library
+                .undo_revision(&library.revisions().unwrap()[0].operation)
+                .unwrap();
+            for original in [&src, &dest, &other] {
+                assert_eq!(
+                    library.read_note(original.id()).unwrap().source(),
+                    original.source()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn interrupted_withdrawal_restores_the_extraction_or_its_exact_inverse() {
+    for point in ["published:1", "published:3", "committed", "reclaimed"] {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("library");
+        let library = Library::open(&root).unwrap();
+        let src = library
+            .edit_body_exact(&library.inbox().unwrap(), "# Выводы\nтекст", false)
+            .unwrap();
+        let before = fs::read(root.join("library.json")).unwrap();
+        let action = crate::Transfer::Extract {
+            range: crate::TransferRange::Section(src.body_range().start),
+            title: "Выводы".into(),
+            folder: None,
+            overview: true,
+            link: true,
+        };
+        let p = library.preview_transfer(src.id(), &action).unwrap();
+        library
+            .apply_transfer(src.id(), &action, &p.expected)
+            .unwrap();
+        let after = fs::read(root.join("library.json")).unwrap();
+        let count = library.revisions().unwrap().len();
+        fixture.kill("withdraw", point);
+        let committed = matches!(point, "committed" | "reclaimed");
+        for _ in 0..2 {
+            let reopened = Library::open(&root).unwrap();
+            assert_eq!(
+                reopened.revisions().unwrap().len(),
+                count + usize::from(committed)
+            );
+            assert_eq!(
+                &fs::read(root.join("library.json")).unwrap(),
+                if committed { &before } else { &after }
+            );
+            if committed {
+                assert_eq!(reopened.inbox().unwrap().source(), src.source());
+                assert!(matches!(
+                    reopened.read_note(&p.destination),
+                    Err(Error::Missing { .. })
+                ));
+            } else {
+                assert_eq!(
+                    reopened.inbox().unwrap().body(),
+                    p.source_link.as_deref().unwrap()
+                );
+                assert_eq!(
+                    reopened.read_note(&p.destination).unwrap().body(),
+                    src.body()
+                );
+            }
         }
     }
 }

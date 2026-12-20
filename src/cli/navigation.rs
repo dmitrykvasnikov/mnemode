@@ -1,7 +1,7 @@
 use super::Failure;
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use mnemode::{
-    BranchEdit, Library, NavigationImpact, NoteEdit,
+    BranchEdit, Library, NavigationImpact, NoteEdit, Transfer, TransferRange,
     external::{EditCopy, Editor},
     settings::EditorCommand,
 };
@@ -75,9 +75,77 @@ pub(super) fn tree_command() -> Command {
 }
 
 pub(super) fn note_command() -> Command {
+    let transfer = |name, about| {
+        Command::new(name).about(about).arg(required("note")).arg(
+            option("expect")
+                .value_name("TOKEN")
+                .help("Apply the same choices using the preview's expected token"),
+        )
+    };
+    let link = || {
+        option("link")
+            .action(ArgAction::SetTrue)
+            .help("Leave a stable link at the source")
+    };
+    let byte = |name| {
+        option(name)
+            .value_name("BYTE")
+            .value_parser(value_parser!(usize))
+    };
     Command::new("note")
         .about("Create notes and change their titles or virtual homes")
         .subcommand_required(true)
+        .subcommand(
+            transfer(
+                "promote",
+                "Preview making this note the overview of a new child folder",
+            )
+            .arg(option("name").help("Folder name (default is the note title)")),
+        )
+        .subcommand(
+            transfer(
+                "extract",
+                "Preview extracting a section or selection into a fresh note",
+            )
+            .arg(required("title"))
+            .arg(byte("section").help("Heading byte from link source"))
+            .arg(
+                option("range")
+                    .num_args(2)
+                    .value_names(["START", "END"])
+                    .value_parser(value_parser!(usize))
+                    .help("Half-open byte range in the full file"),
+            )
+            .group(
+                ArgGroup::new("passage")
+                    .args(["section", "range"])
+                    .required(true),
+            )
+            .arg(
+                option("folder")
+                    .help("Destination folder or parent (default is the current folder)"),
+            )
+            .arg(
+                option("overview")
+                    .action(ArgAction::SetTrue)
+                    .help("Create a child folder with this note as overview"),
+            )
+            .arg(link()),
+        )
+        .subcommand(
+            transfer(
+                "refile",
+                "Preview moving a section to another note. Use switch list for fuzzy matches",
+            )
+            .arg(
+                required("byte")
+                    .value_parser(value_parser!(usize))
+                    .help("Heading byte from link source"),
+            )
+            .arg(required("destination").help("Destination ID or unique prefix"))
+            .arg(byte("under").help("Parent heading byte from link source in destination"))
+            .arg(link()),
+        )
         .subcommand(super::capture::choices(
             Command::new("new")
                 .about("Create a note and print its ID")
@@ -144,6 +212,7 @@ pub(super) fn run_note(
 ) -> Result<(), Failure> {
     let (command, args) = args.subcommand().expect("required note command");
     let note = match command {
+        "promote" | "extract" | "refile" => return run_transfer(library, command, args, output),
         "new" => return super::capture::run_new(library, args, output),
         "rename" => {
             let base = library.read_note(get(args, "note").unwrap())?;
@@ -285,6 +354,50 @@ pub(super) fn run_folder(
                 None => writeln!(output, "search-review\t{id}\t{name:?}\t{query:?}")?,
             },
         }
+    }
+    Ok(())
+}
+
+fn run_transfer(
+    library: &Library,
+    command: &str,
+    args: &ArgMatches,
+    output: &mut impl Write,
+) -> Result<(), Failure> {
+    let source = get(args, "note").unwrap();
+    let action = match command {
+        "promote" => Transfer::Promote {
+            name: get(args, "name").map(str::to_owned),
+        },
+        "extract" => {
+            let range = if let Some(&start) = args.get_one::<usize>("section") {
+                TransferRange::Section(start)
+            } else {
+                let mut bytes = args.get_many::<usize>("range").unwrap().copied();
+                TransferRange::Selection(bytes.next().unwrap()..bytes.next().unwrap())
+            };
+            Transfer::Extract {
+                range,
+                title: get(args, "title").unwrap().into(),
+                folder: get(args, "folder").map(str::to_owned),
+                overview: args.get_flag("overview"),
+                link: args.get_flag("link"),
+            }
+        }
+        "refile" => Transfer::Refile {
+            section: *args.get_one::<usize>("byte").unwrap(),
+            destination: get(args, "destination").unwrap().into(),
+            under: args.get_one::<usize>("under").copied(),
+            link: args.get_flag("link"),
+        },
+        _ => unreachable!(),
+    };
+    if let Some(expected) = get(args, "expect") {
+        let applied = library.apply_transfer(source, &action, expected)?;
+        writeln!(output, "{}", serde_json::to_string(&applied).unwrap())?;
+    } else {
+        let preview = library.preview_transfer(source, &action)?;
+        writeln!(output, "{}", serde_json::to_string(&preview).unwrap())?;
     }
     Ok(())
 }

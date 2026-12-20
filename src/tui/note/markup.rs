@@ -244,16 +244,26 @@ impl Decoration {
     }
 
     pub fn parts<'a>(&'a self, source: &'a str) -> impl Iterator<Item = (Span, Option<&'a str>)> {
-        let mut at = 0;
-        self.replacements
+        self.parts_in(0..source.len())
+    }
+
+    pub fn parts_in(&self, range: Span) -> impl Iterator<Item = (Span, Option<&str>)> {
+        let mut at = range.start;
+        let start = self
+            .replacements
+            .partition_point(|item| item.range.end <= range.start);
+        self.replacements[start..]
             .iter()
+            .take_while(move |item| item.range.start < range.end)
             .map(Some)
             .chain([None])
             .flat_map(move |next| {
-                let before = at..next.map_or(source.len(), |item| item.range.start);
+                let before = at..next.map_or(range.end, |item| item.range.start.max(at));
                 let replaced = next.map(|item| {
-                    at = item.range.end;
-                    (item.range.clone(), Some(item.text.as_str()))
+                    let part = item.range.start.max(at)..item.range.end.min(range.end);
+                    at = part.end;
+                    let text = (part == item.range).then_some(item.text.as_str());
+                    (part, text)
                 });
                 [(!before.is_empty()).then_some((before, None)), replaced]
                     .into_iter()

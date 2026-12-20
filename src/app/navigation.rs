@@ -159,7 +159,12 @@ impl Companion {
         path
     }
 
-    fn check_sibling(&self, id: &str, parent: Option<&str>, name: &str) -> Result<(), Error> {
+    pub(super) fn check_sibling(
+        &self,
+        id: &str,
+        parent: Option<&str>,
+        name: &str,
+    ) -> Result<(), Error> {
         let key = name_key(name).map_err(|detail| Error::invalid(None, detail))?;
         if let Some((other, _)) = self.folders.iter().find(|(other, folder)| {
             *other != id && folder.parent.as_deref() == parent && folder.key == key
@@ -207,11 +212,17 @@ impl Inventory {
             .iter()
             .map(|v| (v.after.id.as_str(), &v.after))
             .collect::<HashMap<_, _>>();
-        for entry in &self.active {
-            let doc = proposed
+        let existing = self.active.iter().map(|entry| {
+            proposed
                 .get(entry.doc.id.as_str())
                 .copied()
-                .unwrap_or(&entry.doc);
+                .unwrap_or(&entry.doc)
+        });
+        let created = versions
+            .iter()
+            .filter(|v| v.before.is_none())
+            .map(|v| &v.after);
+        for doc in existing.chain(created) {
             if !companion.folders.contains_key(&doc.folder) {
                 return Err(Error::conflict(format!(
                     "note {} would lose its home",
@@ -641,7 +652,7 @@ pub(super) fn parse_proposal(root: &Directory, source: &[u8]) -> Result<Companio
     Companion::parse(&root.path.join("library.json"), source.to_vec())
 }
 
-fn moved_version(
+pub(super) fn moved_version(
     root: &Directory,
     entry: &Entry,
     folder: &str,

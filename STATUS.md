@@ -1,8 +1,8 @@
 # Session ledger
 
-Tasks **00–23** are complete. The [working preview](docs/PREVIEW.md) is verified on `task/23` and awaits owner approval to commit and merge into local `master`. Release acceptance remains open. Continue with **24** after the merge using the [restart prompt](sessions/23.md#pasteable-restart-prompt). Complete the numbered sequence in order, reopening this project for each session. Each file describes one unit of work. Resume a partial task in a fresh session if needed. The later F-series is optional and has a separate scope.
+Tasks **00–25** are complete. The [working preview](docs/PREVIEW.md) is in local `master`. The working tree on `task/25` includes the uncommitted Task 24 changes and the verified Task 25 work. Both await owner approval to commit and merge. See [the branch handoff](sessions/25.md#branch-state) before switching. Continue with **26** after integration using the [restart prompt](sessions/25.md#pasteable-restart-prompt). Release acceptance remains open. Complete the numbered sequence in order, reopening this project for each session. The later F-series is optional and has a separate scope.
 
-The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 22 at `7d6744f`.
+The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow. Local `master` records the baseline through Task 23 at `53c5dcb`.
 
 Suggested states include **ready**, **queued**, **in progress**, **awaiting owner**, **partial**, **blocked**, **done** and **deferred**. When finishing a session, update its status and link the evidence in the last column. For a verified, completed task, append `[done]` to its file heading. Check the actual files if the ledger is stale.
 
@@ -32,8 +32,8 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [21 · Preferences, key profiles and external editing](tasks/21.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/21.md) · [Settings and key profiles](docs/BUILD.md#preferences-and-keyboard-profiles) · [External editing](docs/BUILD.md#edit-in-an-external-editor) |
 | [22 · Templates and all capture paths](tasks/22.md) | Preview | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/22.md) · [Capture and templates](docs/BUILD.md#capture-and-template-preview) |
 | [23 · Working preview review](tasks/23.md) | Preview | GPT-6.3 Astra | Medium | done | [Preview and demo](docs/PREVIEW.md) · [Verification and handoff](sessions/23.md) |
-| [24 · Outline navigation and local restructuring](tasks/24.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
-| [25 · Extract, promote and refile](tasks/25.md) | Release | GPT-6.3 Astra | Extra high | queued | — |
+| [24 · Outline navigation and local restructuring](tasks/24.md) | Release | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/24.md) · [Section commands](docs/BUILD.md#navigate-and-restructure-sections) |
+| [25 · Extract, promote and refile](tasks/25.md) | Release | GPT-6.3 Astra | Extra high | done | [W5, recovery and handoff](sessions/25.md) · [Transfer commands](docs/BUILD.md#extract-promote-and-refile) |
 | [26 · Merge notes and demote folders](tasks/26.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
 | [27 · Task discovery and global task view](tasks/27.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
 | [28 · Assisted completion and progress](tasks/28.md) | Release | GPT-6.2 Sol | Medium | queued | — |

@@ -19,7 +19,7 @@ pub fn escape_link_text(text: &str) -> String {
     escaped
 }
 
-pub(super) fn valid_anchor(id: &str) -> bool {
+pub(crate) fn valid_anchor(id: &str) -> bool {
     id.len() == 4
         && id.as_bytes()[0].is_ascii_lowercase()
         && id

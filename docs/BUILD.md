@@ -48,6 +48,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
 | [`tree`, `folder`, `note`](#navigate-and-edit-virtual-folders) | Browse the hierarchy, manage branches and move or rename notes. |
+| [`note extract`, `note promote`, `note refile`](#extract-promote-and-refile) | Preview and apply transfers with one grouped undo. |
 | [`note edit ID`](#edit-in-an-external-editor) | Edit a note body with the trusted foreground editor. |
 | [`settings`](#preferences-and-keyboard-profiles) | Show effective preferences or find and reset a private settings file. |
 | [`metadata`, `property`, `tag`](#edit-and-filter-note-metadata) | Inspect and edit note metadata, resolve aliases, and manage library fields and tags. |
@@ -168,10 +169,12 @@ Run the following commands with `mnemode --library PATH`. Use the full operation
 | `history list` | Newest first, with tab-separated operation ID, UTC time, save type and comma-separated note IDs. |
 | `history preview OP` | A confirmation token on the first line, followed by each note ID and SHA-256 values for the original, saved and current sources. A dash means absent. |
 | `history show OP ID` | Exact saved Markdown including front matter. Use `library.json` in place of a note ID to inspect a companion change. Add `--before` to see the original. No original exists for a new note. |
-| `history undo OP` | Reverse all edits in the group if every saved version still matches disk. Undo cannot delete a newly created note. |
+| `history undo OP` | Reverse all edits in the group if every saved version still matches disk. Undo withdraws a new note only as part of reversing a checked extraction. |
 | `history restore OP --expect TOKEN` | Restore the group's saved content or navigation. Add `--before` to select the originals after reviewing intervening edits. |
 
-Review every member with `history show` and compare against the live sources before using the token. Restore rechecks the operation, local library, current paths and raw digests under the write lock. If the preview is stale, review a fresh one. An absent note, different creation time, unexpected home, duplicate identity or conflicting title stops the edit. For a structural restore, the current companion must match one of the recorded versions. Undo requires the saved result. Undo and restore preserve other current header fields, stamp changed notes with a fresh modification time and print the new operation ID. A request that would change nothing leaves history alone and reports a conflict. The history viewer has no Markdown execution or rendering step.
+Review every member with `history show` and compare against the live sources before using the token. Restore rechecks the operation, local library, current paths and raw digests under the write lock. If the preview is stale, review a fresh one. An absent note, different creation time, unexpected home, duplicate identity or conflicting title stops the edit. For a structural restore, the current companion must match one of the recorded versions. Undo requires the saved result. For ordinary edits, undo and restore preserve other current header fields, stamp changed notes with a fresh modification time and print the new operation ID. A request that would change nothing leaves history alone and reports a conflict. The history viewer has no Markdown execution or rendering step.
+
+[Transfers](#extract-promote-and-refile) require the exact opposite side of the group, including note paths, plus unchanged library structure and other referring sources. A transfer inverse restores the exact reviewed files, including their original modification times. The new group has its own save time. A withdrawn extraction has a before image and an absent saved image. View it with `history show OP ID --before`. Each transfer or reversal counts separately towards the revision limit so a matching restored image cannot hide the previous undo step.
 
 This disposable example restores the first capture after a second save, then undoes the restore.
 
@@ -239,6 +242,7 @@ python3 tests/workspace_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/editor_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/knowledge_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 python3 tests/preferences_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+python3 tests/outline_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 ```
 
 ## Edit and read a note
@@ -247,13 +251,68 @@ Use F1 to choose **Styled edit**, **Raw edit** or **Read only**. All three share
 
 Use the arrows, Home, End, Page Up and Page Down to move, or Ctrl+Home and Ctrl+End to go to the ends of the note. Hold Shift with movement keys to select text or choose **Select all text**. Use **Undo edit** (Ctrl+Z or Ctrl+U) and **Redo edit** (Ctrl+R). A pasted block and a replace-all each take one undo step. Saving keeps the open buffer's local undo history.
 
-Edit a resolved fixed label in place. If you type a reserved character, the editor escapes it in the source. Use **Edit link label** on a native link to set fixed wording while retaining its target. Choose **Raw edit** to work on link syntax. Styled and read-only views label trashed, broken and conflicted targets. Displayed titles update when you enter the buffer or use **Refresh displayed link titles**. The shared save operation refreshes automatic fallback labels on ordinary saves with changes. Switching views or saving an unmodified buffer preserves the file byte for byte.
+Edit a resolved fixed label in place. If you type a reserved character, the editor escapes it in the source. Use **Edit link label** on a native link to set fixed wording while retaining its target. Choose **Raw edit** to work on link syntax. Styled and read-only views label trashed, broken and conflicted targets. Displayed titles update when you enter the buffer or use **Refresh displayed link titles**. The shared save operation refreshes automatic fallback labels on ordinary saves with changes. [Structural edits](#navigate-and-restructure-sections) and restored buffer snapshots save the exact body. Switching views or saving an unmodified buffer preserves the file byte for byte.
 
 **Replace in note** opens the same literal find field. Press Enter to enter a replacement, then Enter to replace one match or Ctrl+A to replace all. F3 and Shift+F3 move between matches. Replacement checks the full batch before editing. A generated link title requires a label edit or a search in Raw edit.
 
 Ctrl+C and Ctrl+X copy and cut selected Markdown into the in-app clipboard. Ctrl+V pastes it. Your terminal's usual paste shortcut inserts text from the host clipboard. Launch with `MNEMODE_OSC52=1` to also send clipboard payloads up to 64 KiB to a terminal that supports OSC 52. The in-app copy remains available if the terminal ignores the request. The in-app clipboard lasts until you quit or switch libraries.
 
 Place the cursor in a fenced or indented code block and run **Copy code block** to copy its code and line endings without the enclosing Markdown fences or container indentation. Basic highlighting covers fences marked Rust, Python, JavaScript, TypeScript, C, C++, shell and JSON. **Jump to footnote** goes from a reference to its definition and back to the original reference. Callouts spell out their type and highlights use text emphasis in monochrome. Use `NO_COLOR=1` at launch or **Toggle editor color** in the palette.
+
+## Navigate and restructure sections
+
+Press Alt+O or choose **Open outline** from F1. The inspector indents headings by depth and shows their source line numbers so repeated titles can be distinguished. Use Up and Down to select a heading and Enter to jump to it. Headings nested inside Markdown containers appear in the outline. Section commands act on the enclosing document-level section. Heading examples in code stay literal.
+
+Use F1 for the remaining section actions. The cursor identifies the innermost section at its source position.
+
+| Commands | Behavior |
+|---|---|
+| **Jump to parent section**, **Jump to previous sibling section**, **Jump to next sibling section** | Jump to the heading. An explicit jump reveals a folded target and widens the view if the destination falls outside it. |
+| **Fold section**, **Unfold section**, **Fold all sections**, **Unfold all sections** | Hide or reveal section bodies and descendants. A fold keeps its heading visible with a `[folded]` marker. |
+| **Fold to heading depth** | Enter a Markdown heading level from 1 to 6. Headings at that depth stay visible above folded bodies. Deeper headings collapse even when the source skips heading levels. |
+| **Narrow to section**, **Widen note** | Focus the editor on a subtree or restore the full note around the current cursor. Find, replace and bulk folding operate within the current view. An edit that spans hidden text is refused. |
+| **Move section up**, **Move section down** | Swap with the previous or next sibling, carrying the subtree and cursor. Widen before moving across the narrowed boundary. |
+| **Promote section**, **Demote section** | Change the heading level by one for the entire subtree. The editor refuses depths outside 1–6 or changes that would split the subtree, absorb text from a neighboring section or reinterpret an ambiguous boundary. A single-line Setext heading converts to ATX when demoted to level 3. |
+
+Folds and narrowing belong to the open buffer. Structural edits in Styled or Raw edit keep local anchors and save through the normal conflict and recovery checks. Their saves and the editor's undo and redo preserve the resulting body bytes, including stored link fallback labels. Each successful structural edit can be reversed with **Undo edit**, including after a save while the buffer remains open.
+
+## Extract, promote and refile
+
+Start from a saved ordinary note. In F1, choose **Extract selection** after selecting visible text, or **Extract section** with the cursor in a heading or its body. Supply a title, an optional destination folder and your choices for a child folder and a source link. Enter `y` for yes or leave the field blank for no. Extraction copies the selected Markdown into a new note, retargets any moved heading links and bypasses template defaults. A section includes its heading and descendants. Creating a folder puts the new note there as its overview.
+
+Choose **Promote note to folder** to make the current note the overview of a new child of its current folder. Accept the title as the folder name or edit it. The original note keeps its ID, creation time, tags, references and physical path. If it was already an overview, the former folder loses that designation. Inbox must stay in Inbox.
+
+Choose **Refile section**, type part of a title, alias, ID or path in the fuzzy picker and select a different ordinary note. Choose **End of note** or pick a parent heading by its body line number. Choose whether to leave a link. Under a heading, the subtree follows its existing children at one level deeper than the parent. At the end of the note, the root keeps its level unless it needs a shallower level to remain independent. Descendants shift by the same amount. Depth outside 1–6, duplicate anchors or changes that would reinterpret links require a different selection or destination.
+
+Review the destination, folder roles, passage, anchor mapping and referring note IDs. Scroll with the arrows and press Home to return to **Apply reviewed transfer**. Esc cancels. The editor visits the destination after saving. **Undo last transfer** reviews and reverses the most recent transfer made in the current workspace. Use it again to step back further. Ordinary editor undo applies to local text edits. After reopening, use revision history.
+
+### CLI transfer previews
+
+Prefix each command with `mnemode --library PATH`. Use `switch list QUERY` for fuzzy destination choices and `link source NOTE` for the current heading bytes and body range. IDs and unique ID prefixes select ordinary notes. All selection and heading bytes refer to the full file including the header. A range includes START and excludes END. A folder accepts an ID, prefix or absolute virtual path.
+
+| Preview command | Effect on confirmation |
+|---|---|
+| `note promote NOTE [--name NAME]` | Create the child folder and assign NOTE as its overview. |
+| `note extract NOTE TITLE --section BYTE [--folder FOLDER] [--overview] [--link]` | Extract the subtree into a fresh note. The default destination is the source folder. With `--overview` the destination becomes the parent of a new folder named TITLE. |
+| `note extract NOTE TITLE --range START END [--folder FOLDER] [--overview] [--link]` | Extract a nonempty selection with the same destination choices. |
+| `note refile NOTE BYTE DESTINATION [--under PARENT_BYTE] [--link]` | Move the section into DESTINATION, optionally under the specified heading. |
+
+The JSON preview includes an `expected` token. Stop here to cancel. To save, repeat the same arguments with `--expect TOKEN`. A changed library or choice requires a new preview. The result gives the grouped `operation`, destination ID and zero-based byte `offset` in the destination body. Use `history undo OPERATION` to reverse the entire transfer. The shared entry points are `Library::preview_transfer`, `apply_transfer` and `undo_revision`.
+
+An optional source link goes to the extracted note or the refiled heading. When refiling an unanchored heading with a source link, the same change adds its first anchor. A destination collision, including a dangling section target, requires a fresh local anchor. Only bound heading targets change, including references inside the moved text, the source, the destination, other notes, templates and restorable Trash. Fixed labels, saved fallbacks, unrelated links, code examples and existing history retain their bytes. A malformed source or incomplete reference scan blocks the transfer.
+
+### W5 verification
+
+Run the following checks on Linux. They create their own disposable libraries. The CLI test copies [the Workshop overlay](../examples/format-v1/README.md#heading-transfer), refiles Monad laws across the `b2d8` collision, extracts the moved section and promotes the result. It rebuilds and checks both incoming heading links, labels and backlinks after each step and each undo. The store tests kill a separate writer during publication, recovery and withdrawal.
+
+```sh
+cargo test --frozen --test cli w5_
+cargo test --frozen --test cli transfer_cli
+cargo test --frozen --test library transfer_
+cargo test --frozen --lib store::crash_tests
+cargo build --frozen
+python3 tests/transfer_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+```
 
 ## Preferences and keyboard profiles
 
@@ -322,7 +381,7 @@ Create `/Теория` and `/Практика` in a disposable library. Create a
 
 The [knowledge smoke test](../tests/knowledge_smoke.py) runs these workflows and checks CLI parity. If a passage's source changes after a results or reference view opens, rerun the query or reopen the reference list before jumping again.
 
-Use the CLI for bulk fallback refresh previews, unlinked mention discovery and binding, explicit saved-query rewrites during folder moves, or purging all of Trash. The TUI resolves one reviewed occurrence at a time. Reference entries open for editing inside Mnemode. [Task 24](../tasks/24.md) adds structural editing, [Task 26](../tasks/26.md) handles merging colliding notes, and [Task 38](../tasks/38.md) covers smart-folder placement. See the [Task 20 handoff](../sessions/20.md) for remaining limits.
+Use the CLI for bulk fallback refresh previews, unlinked mention discovery and binding, explicit saved-query rewrites during folder moves, or purging all of Trash. The TUI resolves one reviewed occurrence at a time. Reference entries open for editing inside Mnemode. Use [section actions](#navigate-and-restructure-sections) to reorganize headings within a note. [Task 26](../tasks/26.md) handles merging colliding notes, and [Task 38](../tasks/38.md) covers smart-folder placement. See the [Task 20 handoff](../sessions/20.md) for remaining limits.
 
 ## Recover an interrupted edit
 
@@ -351,7 +410,7 @@ Run `mnemode --library PATH list` to resume recovery. Normal opens and subsequen
 | Retired or expired directories under `.mnemode/` | The selected state has already been published. An interrupted cleanup can leave `<operation>.retired` or `<operation>.expired`. Neither authorizes replay. |
 | An unknown version, unrelated digest, missing object or ambiguous slot | Recovery stops. Batch commands report the conflict on stderr and return 4. Preserve all versions. |
 
-- A prepared journal contains synchronized `objects/<sha256>` images and ordered changes. Note paths come first, followed by `library.json` when changed. Each zero-based ordinal selects its sibling `.mn-<operation>-<ordinal>.part`, `.new` or `.old` slot. A replacement keeps the actual displaced file or rolled-back proposal in `.old`. Earlier saves may use a note ID in the slot name. These hidden files can receive late writes through an external handle and are outside history expiry.
+- A prepared journal contains synchronized `objects/<sha256>` images and ordered changes. Note paths, including any checked Trash referrers, come first, followed by `library.json` when changed. Each zero-based ordinal selects its sibling `.mn-<operation>-<ordinal>.part`, `.new` or `.old` slot. A replacement keeps the actual displaced file or rolled-back proposal in `.old`. Earlier saves may use a note ID in the slot name. These hidden files can receive late writes through an external handle and are outside history expiry.
 - The remaining entries describe a complete revision staged in the journal's `revision/` directory and published together at `history/<operation>/`. Its `revision.json` lists only authored changes. Its `objects/` stores both sides by SHA-256. During an autosave burst the journal preserves the immediate rollback base and the revision preserves the start of the burst. Older single-note journals without a revision remain recoverable.
 - For space or permission failures restore access or free space and reopen. For a conflict stop writers, preserve the entire directory including hidden files and private drafts, and investigate on a separate copy. Compare each live file, slot and object against the plan with `sha256sum`. Check the revision at both possible locations. Exactly one should exist for a pending operation with history.
 - Keep any third version separately. If all expected pairs can be independently verified, restore them on the copy, reopen twice and compare every member and history entry. For an older unclaimed `.new`, preserve it outside the copy's notes tree before reopening. Never guess a marker, discard a suspect slot or edit a damaged plan to force recovery. If uncertain, keep the evidence and recover the text manually into a fresh library. Uncoordinated external programs can observe intermediate files.
@@ -380,6 +439,7 @@ Use `Note::markdown()` with `Note::source()` to read the shared projection of a 
 - A span is a zero-based, half-open UTF-8 byte range. Slice the same source used to obtain it. Heading markers, anchors, task state and link labels have their own ranges. Code and HTML remain literal. Parsed text and decoded labels may differ from the raw slice.
 - `SourceMap` converts UTF-8 byte offsets to zero-based physical lines and Unicode scalar columns. Tabs and combining marks each occupy one scalar column. An initial BOM occupies one scalar column in the full-file coordinates. LF, CRLF and lone CR each end one line. The final line may be empty. Offsets inside a multibyte character or between CR and LF are invalid. Editor grapheme and terminal-cell coordinates require their own mapping.
 - Section spans start at the physical heading line and end just before the next document-level heading of equal or shallower depth, or at EOF. Duplicate heading titles keep separate source positions. Headings inside containers appear in the parse with their markers and text. Their enclosing Markdown supplies context, so their section ranges are absent.
+- For an unsaved body, `Markdown::edit_section` plans a sibling swap or a depth change against the same source passed to `Markdown::parse`. The plan reparses its result and provides `SectionEdit::relocate` for cursor and heading positions. Use the checked body save for a prepared edit that must preserve its exact bytes.
 - Nodes provide the CommonMark structure. Native links and highlights supply additional inline ranges. Use the native link projection for plain labels and retain the original slice for malformed tokens. Discovery stays within a single line of Markdown text. Inline code, HTML tags and ordinary Markdown links or images bound that text. A table pipe divides cells unless escaped. An escaped pipe can appear in the label of a colon link inside a table.
 - Diagnostics identify literal HTML, unsupported callout markers and directive lines, malformed native links, invalid or duplicate anchors and duplicate footnote definitions. HTML block contents and inline tags retain their source ranges. Ordinary Markdown between inline tags follows CommonMark. Math stays ordinary text. Other unknown dialect extensions also retain their source bytes.
 - `SourceMap::apply` checks boundaries, expected text and overlap before applying replacements. Empty and identical edits return the original source. After preparing a body edit, submit it with the original `Note` to `Library::edit_note` so the library still checks the entire saved snapshot for conflicts.

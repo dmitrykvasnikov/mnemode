@@ -1363,3 +1363,353 @@ fn external_references_round_trip_without_touching_other_metadata() {
     library.set_external_references(&updated, &[]).unwrap();
     assert!(library.external_references("a7f").unwrap().is_empty());
 }
+
+#[test]
+fn transfer_covers_descendants_self_links_templates_trash_and_dangling_anchors() {
+    use mnemode::Transfer;
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let dest = library
+        .create_note("Workshop", None, "## Старое {#b2d8}\r\n\r\n## Конец\r\n")
+        .unwrap();
+    let src = library
+        .edit_body_exact(
+            &library.read_note("a7f").unwrap(),
+            concat!(
+                "See [[a7f3k9m2#c123]].\r\n\r\n",
+                "# Monad laws {#b2d8}\r\n\r\n",
+                "[[a7f3k9m2#b2d8:Stale]] [[t2j7v4p6]]\r\n",
+                "## Дочерняя {#c123}\r\n\r\n",
+                "### Последняя {#d234}\r\n\r\n",
+                "~~~\r\n[[a7f3k9m2#b2d8]]\r\n# Hidden\r\n~~~\r\n",
+                "# Оставить\r\n\r\n[[a7f3k9m2#d234]]"
+            ),
+            false,
+        )
+        .unwrap();
+    let files = ["notes/reading--d1t2p3l4.md", "trash/notes/z1o2l3d4.md"];
+    for path in files {
+        let mut bytes = fixture.bytes(path);
+        bytes.extend(
+            format!(
+                "\n[[a7f3k9m2#b2d8|Мои \\| слова]] [[a7f3k9m2#c123]] [[{}#c123]] `[[{}#d234]]`\n",
+                dest.id(),
+                dest.id()
+            )
+            .as_bytes(),
+        );
+        fs::write(fixture.0.join(path), bytes).unwrap();
+    }
+    let before = files.map(|p| fixture.bytes(p));
+    let action = Transfer::Refile {
+        section: src.source().find("# Monad laws").unwrap(),
+        destination: dest.id().into(),
+        under: Some(dest.body_range().start),
+        link: true,
+    };
+    let p = library.preview_transfer(src.id(), &action).unwrap();
+    assert_eq!(p.referrers["d1t2p3l4"], 2);
+    assert_eq!(p.referrers["z1o2l3d4"], 2);
+    assert_eq!(p.referrers[src.id()], 3);
+    let root = &p.anchors["b2d8"];
+    let child = &p.anchors["c123"];
+    assert_ne!(root, "b2d8");
+    assert_ne!(child, "c123");
+    assert_eq!(p.anchors["d234"], "d234");
+    let result = library
+        .apply_transfer(src.id(), &action, &p.expected)
+        .unwrap();
+    let new = library.read_note(dest.id()).unwrap();
+    let id = dest.id();
+    assert!(new.body().contains(&format!(
+        "### Monad laws {{#{root}}}\r\n\r\n[[{id}#{root}:Stale]] [[t2j7v4p6]]"
+    )));
+    assert!(new.body().contains(&format!(
+        "#### Дочерняя {{#{child}}}\r\n\r\n##### Последняя {{#d234}}"
+    )));
+    assert!(
+        new.body()
+            .contains("~~~\r\n[[a7f3k9m2#b2d8]]\r\n# Hidden\r\n~~~")
+    );
+    assert!(new.body().ends_with("## Конец\r\n"));
+    assert_eq!(
+        library.read_note(src.id()).unwrap().body(),
+        format!("See [[{id}#{child}]].\r\n\r\n[[{id}#{root}]]\r\n# Оставить\r\n\r\n[[{id}#d234]]")
+    );
+    for file in files {
+        assert!(
+            String::from_utf8(fixture.bytes(file))
+                .unwrap()
+                .contains(&format!(
+                    "[[{id}#{root}|Мои \\| слова]] [[{id}#{child}]] [[{id}#c123]]"
+                ))
+        );
+    }
+    let private = Fixture::new();
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_mnemode"))
+            .env_clear()
+            .env("HOME", &private.0)
+            .arg("--library")
+            .arg(&fixture.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        result.stdout
+    };
+    run(&["index", "rebuild"]);
+    let backlinks: serde_json::Value =
+        serde_json::from_slice(&run(&["link", "backlinks", id])).unwrap();
+    assert_eq!(backlinks["sources"].as_array().unwrap().len(), 3);
+    library.undo_revision(&result.operation).unwrap();
+    assert_eq!(files.map(|p| fixture.bytes(p)), before);
+    assert_eq!(library.read_note(src.id()).unwrap().source(), src.source());
+    assert_eq!(
+        library.read_note(dest.id()).unwrap().source(),
+        dest.source()
+    );
+}
+
+#[test]
+fn transfer_selection_and_promotion_retain_identity_and_check_inverse_bases() {
+    use mnemode::{Transfer, TransferRange};
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let companion = fixture.bytes("library.json");
+    let original = library.read_note("a7f").unwrap();
+    let promote = Transfer::Promote { name: None };
+    let p = library.preview_transfer(original.id(), &promote).unwrap();
+    assert!(p.clear_overview);
+    let op = library
+        .apply_transfer(original.id(), &promote, &p.expected)
+        .unwrap();
+    let tree = library.tree(Some("/Programming/Haskell")).unwrap();
+    assert!(tree[0].overview.is_none());
+    assert_eq!(tree[1].overview.as_deref(), Some(original.id()));
+    let updated = &tree[1].notes[0];
+    assert_eq!(updated.created(), original.created());
+    assert_eq!(updated.relative_path(), original.relative_path());
+    assert_eq!(updated.body(), original.body());
+    assert_eq!(
+        updated.source().split_once("properties:").unwrap().1,
+        original.source().split_once("properties:").unwrap().1
+    );
+    assert!(updated.source().contains("tags: [haskell, theory]"));
+    library.undo_revision(&op.operation).unwrap();
+    assert_eq!(fixture.bytes("library.json"), companion);
+    assert_eq!(fixture.bytes(MONAD), original.source().as_bytes());
+
+    let source = library
+        .edit_body_exact(&library.inbox().unwrap(), "Начало и конец\r\n中", false)
+        .unwrap();
+    let start = source.body_range().start;
+    let extract = |range| Transfer::Extract {
+        range: TransferRange::Selection(range),
+        title: "Мысль".into(),
+        folder: Some("/Programming".into()),
+        overview: true,
+        link: true,
+    };
+    for bad in [
+        0..1,
+        start..start,
+        start + 1..start + 8,
+        start..source.source().find('\n').unwrap(),
+    ] {
+        assert!(
+            library
+                .preview_transfer(source.id(), &extract(bad))
+                .is_err()
+        );
+    }
+    let action = extract(start..start + "Начало".len());
+    let p = library.preview_transfer(source.id(), &action).unwrap();
+    let op = library
+        .apply_transfer(source.id(), &action, &p.expected)
+        .unwrap();
+    let created = library.read_note(&op.destination).unwrap();
+    assert_eq!(created.body(), "Начало");
+    assert_eq!(
+        library.inbox().unwrap().body(),
+        format!("[[{}]] и конец\r\n中", created.id())
+    );
+    let inverse = library.undo_revision(&op.operation).unwrap();
+    assert_eq!(library.inbox().unwrap().source(), source.source());
+    assert_eq!(fixture.bytes("library.json"), companion);
+    assert!(!fixture.0.join(created.relative_path()).exists());
+    let revision = library.preview_revision(&inverse).unwrap();
+    assert!(revision.entries[0].saved().is_none());
+    assert_eq!(
+        revision.entries[0].original().unwrap().source(),
+        created.source()
+    );
+    library.undo_revision(&inverse).unwrap();
+    assert_eq!(
+        library.read_note(created.id()).unwrap().source(),
+        created.source()
+    );
+    library
+        .edit_body_exact(&created, "Внешнее изменение", false)
+        .unwrap();
+    assert!(matches!(
+        library.undo_revision(&op.operation),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(
+        library.read_note(created.id()).unwrap().body(),
+        "Внешнее изменение"
+    );
+}
+
+#[test]
+fn transfer_rejects_stale_incomplete_ambiguous_or_unrepresentable_edits() {
+    use mnemode::Transfer;
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let src = library.read_note("a7f").unwrap();
+    let dest = library.inbox().unwrap();
+    let move_to = |under| Transfer::Refile {
+        section: src.source().find("## Monad laws").unwrap(),
+        destination: dest.id().into(),
+        under,
+        link: false,
+    };
+    let action = move_to(None);
+    let p = library.preview_transfer(src.id(), &action).unwrap();
+    let late = library
+        .create_note("Поздняя ссылка", None, "[[a7f3k9m2#b2d8]]")
+        .unwrap();
+    assert!(matches!(
+        library.apply_transfer(src.id(), &action, &p.expected),
+        Err(Error::Conflict { .. })
+    ));
+    let p = library.preview_transfer(src.id(), &action).unwrap();
+    assert!(p.referrers.contains_key(late.id()));
+    let bad = fixture.0.join("trash/notes/bad.md");
+    fs::write(&bad, "unreadable metadata").unwrap();
+    assert!(
+        library
+            .apply_transfer(src.id(), &action, &p.expected)
+            .is_err()
+    );
+    fs::remove_file(bad).unwrap();
+    for body in ["# One {#b2d8}\n# Two {#b2d8}", "~~~\nunclosed"] {
+        library
+            .edit_body_exact(&library.inbox().unwrap(), body, false)
+            .unwrap();
+        assert!(library.preview_transfer(src.id(), &action).is_err());
+    }
+    let deep = library
+        .edit_body_exact(&library.inbox().unwrap(), "###### Предел", false)
+        .unwrap();
+    assert!(
+        library
+            .preview_transfer(src.id(), &move_to(Some(deep.body_range().start)))
+            .is_err()
+    );
+    assert_eq!(library.read_note(src.id()).unwrap().source(), src.source());
+    assert_eq!(
+        library.read_note(late.id()).unwrap().source(),
+        late.source()
+    );
+    let action = Transfer::Refile {
+        section: deep.body_range().start,
+        destination: src.id().into(),
+        under: None,
+        link: true,
+    };
+    let p = library.preview_transfer(deep.id(), &action).unwrap();
+    let link = p.source_link.unwrap();
+    let op = library
+        .apply_transfer(deep.id(), &action, &p.expected)
+        .unwrap();
+    let target = library.read_note(&op.destination).unwrap();
+    let anchor = &target
+        .markdown()
+        .headings
+        .last()
+        .unwrap()
+        .anchor
+        .as_ref()
+        .unwrap()
+        .id;
+    assert_eq!(link, format!("[[{}#{anchor}]]", target.id()));
+    assert_eq!(library.inbox().unwrap().body(), link);
+}
+
+#[test]
+fn transfer_undo_allows_unrelated_edits_but_protects_new_incoming_links() {
+    use mnemode::{Transfer, TransferRange};
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let source = library.read_note("a7f").unwrap();
+    let action = Transfer::Extract {
+        range: TransferRange::Section(source.source().find("## Monad laws").unwrap()),
+        title: "Законы".into(),
+        folder: None,
+        overview: false,
+        link: false,
+    };
+    let p = library.preview_transfer(source.id(), &action).unwrap();
+    let op = library
+        .apply_transfer(source.id(), &action, &p.expected)
+        .unwrap();
+    let late = library
+        .create_note("Новое", None, &format!("[[{}#b2d8]]", op.destination))
+        .unwrap();
+    assert!(matches!(
+        library.undo_revision(&op.operation),
+        Err(Error::Conflict { .. })
+    ));
+    assert!(library.read_note(&op.destination).is_ok());
+    let other = library
+        .edit_body_exact(&late, "Здесь нет ссылки", false)
+        .unwrap();
+    library.undo_revision(&op.operation).unwrap();
+    assert_eq!(
+        library.read_note(other.id()).unwrap().source(),
+        other.source()
+    );
+    assert_eq!(
+        library.read_note(source.id()).unwrap().source(),
+        source.source()
+    );
+}
+
+#[test]
+fn transfer_does_not_split_links_footnotes_or_markdown_reference_definitions() {
+    use mnemode::{Transfer, TransferRange};
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let extract = |range| Transfer::Extract {
+        range,
+        title: "Extracted".into(),
+        folder: None,
+        overview: false,
+        link: false,
+    };
+    for body in [
+        "[doc]: https://example.test\n\n## Вывод\n\nRead [article][doc].",
+        "[^fn]: source\n\n## Вывод\n\nRead[^fn].",
+    ] {
+        let src = library
+            .edit_body_exact(&library.inbox().unwrap(), body, false)
+            .unwrap();
+        let action = extract(TransferRange::Section(
+            src.source().find("## Вывод").unwrap(),
+        ));
+        assert!(library.preview_transfer(src.id(), &action).is_err());
+    }
+    let src = library.read_note("t2j").unwrap();
+    let start = src.source().find("monadic computation").unwrap();
+    assert!(
+        library
+            .preview_transfer(
+                src.id(),
+                &extract(TransferRange::Selection(start..start + 7))
+            )
+            .is_err()
+    );
+    assert_eq!(library.read_note(src.id()).unwrap().source(), src.source());
+}

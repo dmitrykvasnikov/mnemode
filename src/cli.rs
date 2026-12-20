@@ -366,7 +366,9 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
     let (command, args) = args.subcommand().expect("required history command");
     if command == "list" {
         for revision in library.revisions()? {
-            let kind = if revision.companion {
+            let kind = if revision.transfer {
+                "transfer"
+            } else if revision.companion {
                 "companion"
             } else if revision.autosave {
                 "idle"
@@ -409,12 +411,15 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
                     detail: format!("note {id:?} is absent from the revision"),
                 })?;
             let note = if args.get_flag("before") {
-                entry.before.ok_or_else(|| Failure {
+                entry.original().ok_or_else(|| Failure {
                     code: 3,
                     detail: "note did not exist before creation".into(),
                 })?
             } else {
-                entry.after
+                entry.saved().ok_or_else(|| Failure {
+                    code: 3,
+                    detail: "extracted note was withdrawn".into(),
+                })?
             };
             output.write_all(note.source().as_bytes())?;
         }
@@ -438,8 +443,8 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
                     output,
                     "{}\t{}\t{}\t{}",
                     entry.after.id(),
-                    hash(entry.before.as_ref()),
-                    hash(Some(&entry.after)),
+                    hash(entry.original()),
+                    hash(entry.saved()),
                     hash(entry.current.as_ref())
                 )?;
             }

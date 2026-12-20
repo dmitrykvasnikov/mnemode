@@ -10,6 +10,8 @@ mod relationships;
 mod revisions;
 mod scratch;
 pub use discovery::{Bookmark, SwitchMatch};
+mod transfer;
+pub use transfer::{AppliedTransfer, Transfer, TransferPreview, TransferRange};
 mod trash;
 pub use metadata::{NoteCandidate, TagAction, TagPreview};
 pub use navigation::{BranchEdit, BranchPreview, FolderView, NavigationImpact};
@@ -98,6 +100,7 @@ enum EditMode {
     Save,
     Autosave,
     Exact,
+    ExactAutosave,
 }
 
 impl Note {
@@ -333,49 +336,31 @@ impl Library {
             Some(id) => id.to_owned(),
             None => allocate_short_id(|id| inventory.reserves(id, companion))?,
         };
-        let notes = root.child("notes")?;
-        let slug = slug(title);
-        for sequence in 1..=128 {
-            let suffix = if sequence == 1 {
-                String::new()
-            } else {
-                format!("-{sequence}")
-            };
-            let name = format!("{slug}{suffix}--{id}.md");
-            if notes.exists(name.as_ref())? {
-                continue;
-            }
-            let path = Path::new("notes").join(&name);
-            let absolute = root.path.join(&path);
-            let doc = match source {
-                Some(source) => {
-                    source.copy_source(&absolute, &id, title, body, folder, timestamp)?
-                }
-                None => Document::parse(
-                    &absolute,
-                    Document::new_source(&id, title, folder, timestamp, body),
-                )?,
-            };
-            if doc.id != id || doc.folder != folder || doc.title != title || doc.body() != body {
-                return Err(Error::invalid(
-                    Some(&path),
-                    "new note failed round-trip validation",
-                ));
-            }
-            // Only retry a pre-existing filename. Once preparation starts
-            // any failure may have left a journal that must be checked first.
-            let version = Version {
-                path: note_path(&path)?,
-                before: None,
-                after: doc.clone(),
-            };
-            prepare(&id)?;
-            root.publish(self.id(), vec![version], false, self.revision_limit)?;
-            return Ok(self.snapshot(Entry { path, doc }));
+        let path = PathBuf::from(root.new_note_path(title, &id)?);
+        let absolute = root.path.join(&path);
+        let doc = match source {
+            Some(source) => source.copy_source(&absolute, &id, title, body, folder, timestamp)?,
+            None => Document::parse(
+                &absolute,
+                Document::new_source(&id, title, folder, timestamp, body),
+            )?,
+        };
+        if doc.id != id || doc.folder != folder || doc.title != title || doc.body() != body {
+            return Err(Error::invalid(
+                Some(&path),
+                "new note failed round-trip validation",
+            ));
         }
-        Err(Error::conflict(
-            "could not find an unused filename for the note",
-        ))
+        // Only retry a pre-existing filename. Once preparation starts
+        // any failure may have left a journal that must be checked first.
+        let version = Version {
+            path: note_path(&path)?,
+            before: None,
+            after: doc.clone(),
+        };
+        prepare(&id)?;
+        root.publish(self.id(), vec![version], false, self.revision_limit)?;
+        Ok(self.snapshot(Entry { path, doc }))
     }
 
     /// Keep a competing body as a separate note, leaving the original untouched.
@@ -394,18 +379,26 @@ impl Library {
 
     /// The terminal uses this only for an idle save, never an explicit flush.
     pub fn autosave(&self, base: &Note, body: &str) -> Result<Note, Error> {
+        self.save_body(base, body, EditMode::Autosave)
+    }
+
+    /// Save a prepared source edit with its exact body and normal revision checks.
+    pub fn edit_body_exact(&self, base: &Note, body: &str, idle: bool) -> Result<Note, Error> {
+        let mode = if idle {
+            EditMode::ExactAutosave
+        } else {
+            EditMode::Exact
+        };
+        self.save_body(base, body, mode)
+    }
+
+    fn save_body(&self, base: &Note, body: &str, mode: EditMode) -> Result<Note, Error> {
         let (root, _guard, companion, inventory) = self.scan(true)?;
         let edit = NoteEdit {
             title: None,
             body: Some(body),
         };
-        let mut change = self.apply_edits(
-            &root,
-            &companion,
-            inventory,
-            &[(base, edit)],
-            EditMode::Autosave,
-        )?;
+        let mut change = self.apply_edits(&root, &companion, inventory, &[(base, edit)], mode)?;
         Ok(change.notes.remove(0))
     }
 
@@ -460,7 +453,7 @@ impl Library {
         current: Vec<(Entry, NoteEdit<'_>)>,
         mode: EditMode,
     ) -> Result<ChangeSet, Error> {
-        let targets = (mode != EditMode::Exact).then(|| {
+        let targets = matches!(mode, EditMode::Save | EditMode::Autosave).then(|| {
             references::SaveTargets::new(
                 remaining,
                 current.iter().map(|(entry, edit)| {
@@ -517,7 +510,7 @@ impl Library {
             Some(root.publish(
                 self.id(),
                 versions,
-                mode == EditMode::Autosave,
+                matches!(mode, EditMode::Autosave | EditMode::ExactAutosave),
                 self.revision_limit,
             )?)
         };
@@ -824,4 +817,26 @@ fn walk(
         }
     }
     Ok(())
+}
+
+impl Directory {
+    fn new_note_path(&self, title: &str, id: &str) -> Result<String, Error> {
+        let notes = self.child("notes")?;
+        let slug = slug(title);
+        for sequence in 1..=128 {
+            let suffix = if sequence == 1 {
+                String::new()
+            } else {
+                format!("-{sequence}")
+            };
+            let name = format!("{slug}{suffix}--{id}.md");
+            if notes.exists(name.as_ref())? {
+                continue;
+            }
+            return note_path(&Path::new("notes").join(&name));
+        }
+        Err(Error::conflict(
+            "could not find an unused filename for the note",
+        ))
+    }
 }

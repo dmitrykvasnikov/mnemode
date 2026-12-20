@@ -2,7 +2,7 @@
 //! Validate every pair before recovery moves even the first inode.
 use super::{
     Directory,
-    history::{Change, CompanionVersion, Group, Version, content_paths, images},
+    history::{Change, CompanionVersion, Group, TransferGuard, Version, content_paths, images},
     io_error,
     lifecycle::Lifecycle,
 };
@@ -312,8 +312,37 @@ impl Directory {
                     Error::invalid(None, format!("cannot encode current time: {error}"))
                 })?,
         };
+        let group = Group::new(operation, saved, versions, companion, autosave)?;
+        self.publish_group(library, group, limit)
+    }
+
+    pub(crate) fn publish_transfer(
+        &self,
+        library: &str,
+        versions: Vec<Version>,
+        companion: Option<CompanionVersion>,
+        guard: TransferGuard,
+        limit: usize,
+    ) -> Result<String, Error> {
+        // Reversing restores exact prior timestamps. Date the new group independently.
+        let saved = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .map_err(|error| {
+                Error::invalid(None, format!("cannot encode current time: {error}"))
+            })?;
+        let mut group = Group::new(random_hex_id()?, saved, versions, companion, false)?;
+        group.transfer = Some(guard);
+        self.publish_group(library, group, limit)
+    }
+
+    fn publish_group(
+        &self,
+        library: &str,
+        mut group: Group,
+        limit: usize,
+    ) -> Result<String, Error> {
+        let operation = group.operation.clone();
         let prior = self.history(library)?;
-        let mut group = Group::new(operation.clone(), saved, versions, companion, autosave)?;
         let mut changes = group.changes();
         let count = changes.len();
         if count == 0 {
@@ -324,7 +353,9 @@ impl Directory {
             .into_iter()
             .map(|(key, bytes)| (key, bytes.to_owned()))
             .collect::<BTreeMap<_, _>>();
-        if autosave && let Some(last) = prior.first() {
+        if group.autosave
+            && let Some(last) = prior.first()
+        {
             group.coalesce(last);
         }
         let manifest = group.manifest(library);
@@ -475,8 +506,12 @@ impl Directory {
         journal.sync()?;
         #[cfg(test)]
         super::crash_tests::barrier("committed");
-        for target in &targets {
-            target.reclaim_removal()?;
+        // Keep withdrawn extractions in their verified sibling slot,
+        // like other displaced edits, even for an open external handle.
+        if revision.is_none() {
+            for target in &targets {
+                target.reclaim_removal()?;
+            }
         }
         #[cfg(test)]
         super::crash_tests::barrier("reclaimed");
@@ -574,6 +609,9 @@ impl Directory {
         } else {
             // Task 07 journals have no revision directory.
             if companion.is_some()
+                || changes
+                    .iter()
+                    .any(|c| c.path.starts_with("trash/") || c.after.is_none())
                 || versions.iter().any(|v| {
                     v.before
                         .as_ref()

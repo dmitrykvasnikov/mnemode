@@ -3,7 +3,7 @@ use std::{io, mem};
 use crossterm::clipboard::CopyToClipboard;
 use mnemode::{
     Library,
-    markdown::{NativeTarget, SourceEdit, SourceMap, Span, escape_link_text},
+    markdown::{NativeTarget, SourceEdit, SourceMap, Span, escape_link_text, relocate_patches},
 };
 use ratatui::crossterm::{
     event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -37,6 +37,19 @@ pub(crate) enum EditorCommand {
     Footnote,
     EditLabel,
     RefreshLabels,
+    FoldSection,
+    UnfoldSection,
+    FoldAll,
+    UnfoldAll,
+    Narrow,
+    Widen,
+    ParentSection,
+    PreviousSection,
+    NextSection,
+    SectionUp,
+    SectionDown,
+    Promote,
+    Demote,
 }
 
 #[derive(Default)]
@@ -174,7 +187,10 @@ impl NoteEditor {
     fn review_key(&mut self, library: &Library, key: KeyEvent) -> bool {
         let review = self.review.as_mut().expect("in review");
         match (key.code, key.modifiers) {
-            (KeyCode::Tab, _) => review.show_disk = !review.show_disk,
+            (KeyCode::Tab, _) => {
+                review.show_disk = !review.show_disk;
+                self.outline_dirty.set(true);
+            }
             (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
                 if self.warning.is_some() {
                     self.mode = Mode::ConfirmDiscard;
@@ -288,7 +304,20 @@ impl NoteEditor {
         if self.review.is_some() {
             return;
         }
-        if matches!(command, Replace | Undo | Redo | Cut | Paste | EditLabel) && !self.writable() {
+        if matches!(
+            command,
+            Replace
+                | Undo
+                | Redo
+                | Cut
+                | Paste
+                | EditLabel
+                | SectionUp
+                | SectionDown
+                | Promote
+                | Demote
+        ) && !self.writable()
+        {
             return;
         }
         self.message.clear();
@@ -304,8 +333,10 @@ impl NoteEditor {
             }
             RefreshLabels => self.refresh_labels(library),
             SelectAll => {
-                self.text.cursor.anchor = Some(0);
-                self.text.cursor.at = self.text.source.len();
+                let (start, end) = self
+                    .with_layout(|layout| (layout.snap(0), layout.snap(self.text.source.len())));
+                self.text.cursor.anchor = Some(start);
+                self.text.cursor.at = end;
             }
             Find | Replace => {
                 let previous = mem::take(&mut self.query);
@@ -320,6 +351,7 @@ impl NoteEditor {
             NextMatch | PreviousMatch => self.find_next(command == PreviousMatch, false),
             Undo | Redo => {
                 if self.text.undo(command == Undo) {
+                    self.exact_save = true;
                     self.changed(library);
                 } else {
                     self.message = if command == Undo {
@@ -360,6 +392,10 @@ impl NoteEditor {
             }
             Footnote => self.footnote(),
             EditLabel => self.edit_label(),
+            FoldSection | UnfoldSection | FoldAll | UnfoldAll | Narrow | Widen | ParentSection
+            | PreviousSection | NextSection | SectionUp | SectionDown | Promote | Demote => {
+                self.outline_command(library, command);
+            }
         }
     }
 
@@ -374,18 +410,18 @@ impl NoteEditor {
     fn with_layout<T>(&self, action: impl FnOnce(&Layout) -> T) -> T {
         let mut layout = self.layout.borrow_mut();
         let width = self.width.get();
-        let layout =
-            layout.get_or_insert_with(|| Layout::new(&self.text.source, &self.decoration, width));
+        let layout = layout.get_or_insert_with(|| {
+            Layout::projected(&self.text.source, &self.decoration, width, &self.projection)
+        });
         action(layout)
     }
 
     fn move_cursor(&mut self, key: KeyEvent) {
         let extend = key.modifiers.contains(KeyModifiers::SHIFT);
         let width = self.width.get();
-        let layout = self
-            .layout
-            .get_mut()
-            .get_or_insert_with(|| Layout::new(&self.text.source, &self.decoration, width));
+        let layout = self.layout.get_mut().get_or_insert_with(|| {
+            Layout::projected(&self.text.source, &self.decoration, width, &self.projection)
+        });
         let at = if !extend
             && matches!(key.code, KeyCode::Left | KeyCode::Right)
             && let Some(selection) = self.text.cursor.selection()
@@ -450,6 +486,14 @@ impl NoteEditor {
             return false;
         };
         if self.text.edit(next.into_owned(), first.start + text.len()) {
+            self.text.structure.relocate(|at| {
+                relocate_patches(
+                    at,
+                    applied
+                        .iter()
+                        .map(|(range, text)| (range.clone(), text.len())),
+                )
+            });
             self.changed(library);
             self.message = message.into();
             return true;
@@ -463,6 +507,9 @@ impl NoteEditor {
         replacement: &str,
         allow_full_link: bool,
     ) -> Result<String, &'static str> {
+        if !self.projection.allows(range) {
+            return Err("Edit crosses hidden text");
+        }
         let source = &self.text.source;
         if boundary(source, range.start) != range.start || boundary(source, range.end) != range.end
         {
@@ -487,6 +534,7 @@ impl NoteEditor {
 
     pub(super) fn update_matches(&mut self) {
         self.matches = self.decoration.matches(&self.text.source, &self.query);
+        self.matches.retain(|span| self.projection.allows(span));
         self.match_index = self
             .matches
             .iter()
@@ -582,8 +630,15 @@ impl NoteEditor {
         let range = link.target_span.end..link.span.end - 2;
         let replacement = format!("|{}", escape_link_text(text));
         let at = range.start + 1;
-        body.replace_range(range, &replacement);
+        if !self.projection.allows(&range) {
+            self.message = "Edit crosses hidden text".into();
+            return;
+        }
+        body.replace_range(range.clone(), &replacement);
         if self.text.edit(body, at) {
+            self.text
+                .structure
+                .relocate(|at| relocate_patches(at, [(range.clone(), replacement.len())]));
             self.changed(library);
             self.message = "Updated fixed link label".into();
         }
@@ -599,7 +654,7 @@ impl NoteEditor {
                 .map(|&index| &self.parsed.nodes[index].span);
             if let Some(reference) = references.clone().find(|range| range.contains(&at)) {
                 self.footnote_origin = Some(reference.start);
-                self.text.cursor.move_to(definition.start, false);
+                self.reveal(definition.start);
                 self.message = "Footnote definition".into();
                 return;
             }
@@ -611,9 +666,7 @@ impl NoteEditor {
                         .clone()
                         .any(|reference| reference.start == origin)
                 });
-                self.text
-                    .cursor
-                    .move_to(origin.unwrap_or(first.start), false);
+                self.reveal(origin.unwrap_or(first.start));
                 self.message = "Footnote reference".into();
                 return;
             }

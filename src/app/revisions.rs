@@ -5,7 +5,7 @@ use crate::{
     format::companion::Companion,
     store::{
         Directory,
-        history::{Group, Version, note_path},
+        history::{Group, TransferGuard, Version, note_path},
     },
 };
 use std::collections::BTreeSet;
@@ -17,6 +17,7 @@ pub struct Revision {
     pub notes: Vec<String>,
     pub autosave: bool,
     pub companion: bool,
+    pub transfer: bool,
 }
 
 impl From<&Group> for Revision {
@@ -27,19 +28,38 @@ impl From<&Group> for Revision {
             notes: group.versions.iter().map(|v| v.after.id.clone()).collect(),
             autosave: group.autosave,
             companion: group.companion.is_some(),
+            transfer: group.transfer.is_some(),
         }
     }
 }
 
 #[derive(Debug)]
 pub struct RevisionEntry {
+    /// A withdrawn extraction has only one image, stored in `after`.
+    /// Use original() and saved() for directional history.
+    pub withdrawn: bool,
     pub before: Option<Note>,
     pub after: Note,
     pub current: Option<Note>,
 }
 
+impl RevisionEntry {
+    pub fn original(&self) -> Option<&Note> {
+        if self.withdrawn {
+            Some(&self.after)
+        } else {
+            self.before.as_ref()
+        }
+    }
+
+    pub fn saved(&self) -> Option<&Note> {
+        (!self.withdrawn).then_some(&self.after)
+    }
+}
+
 #[derive(Debug)]
 pub struct RevisionPreview {
+    pub(super) transfer: Option<TransferGuard>,
     pub revision: Revision,
     pub entries: Vec<RevisionEntry>,
     pub companion: Option<RevisionCompanion>,
@@ -120,7 +140,11 @@ impl Library {
             let current = inventory
                 .active
                 .iter()
-                .find(|e| e.doc.id == v.after.id)
+                .chain(&inventory.trash)
+                .find(|e| {
+                    e.doc.id == v.after.id
+                        && e.path.starts_with("trash") == v.path.starts_with("trash/")
+                })
                 .map(|entry| {
                     self.snapshot(Entry {
                         path: entry.path.clone(),
@@ -142,12 +166,15 @@ impl Library {
                 })
             };
             entries.push(RevisionEntry {
+                withdrawn: v.before.is_none()
+                    && group.transfer.as_ref().is_some_and(|g| g.withdraw),
                 before: v.before.map(historical),
                 after: historical(v.after),
                 current,
             });
         }
         Ok(RevisionPreview {
+            transfer: group.transfer,
             revision,
             entries,
             companion,
@@ -172,13 +199,23 @@ impl Library {
 
     fn apply_revision(&self, operation: &str, action: Action<'_>) -> Result<String, Error> {
         let (root, _guard, companion, inventory) = self.scan(true)?;
-        let preview = self.preview(&root, &companion, &inventory, operation)?;
+        let mut preview = self.preview(&root, &companion, &inventory, operation)?;
         if let Action::Restore(token) | Action::RestoreBefore(token) = action
             && token != preview.expected
         {
             return Err(Error::conflict(
                 "revision preview has changed. Preview the group again",
             ));
+        }
+        if let Some(guard) = preview.transfer.take() {
+            return self.restore_transfer(
+                &root,
+                &companion,
+                inventory,
+                preview,
+                guard,
+                matches!(action, Action::Restore(_)),
+            );
         }
         if preview.companion.is_some()
             || preview.entries.iter().any(|entry| {

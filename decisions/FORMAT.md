@@ -127,6 +127,7 @@ Use the [store protocol](ARCHITECTURE.md#transaction-and-restart-rules) for all 
 
 Task 15 uses a `lifecycle` field in a pending journal. Its values are `trash`, `restore` and `purge`. Trash and restore each pair one removal with one creation. Trash uses identical Markdown bytes. Restore can change the title, home and modification time. The companion clears affected overview and default-template roles on Trash, and appends the purged IDs to `retired_notes` on purge. Each removal retains its inode in a sibling slot through classification and marker sync. After the marker is durable, recovery can finish reclaiming the checked slot with the immutable images still in the journal. Lifecycle operations use Trash as their recovery surface. Retained edit revisions remain readable, and the journal covers crashes during all three operations. An older reader must refuse a pending lifecycle journal whose removal entries it cannot validate.
 
+Task 25 extends [revision groups for transfers](REVISIONS.md#task-25--exact-transfer-inverses). A transfer can include in-place edits to canonical Trash referrers and the checked withdrawal of one previously extracted note. A reversal restores the exact reviewed sources and records its own save time. Older clients that cannot validate this revision encoding must preserve it and use a compatible reader. The library version, Markdown syntax and portable companion schema stay unchanged.
 
 ## Compatibility and interchange
 

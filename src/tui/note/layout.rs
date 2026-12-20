@@ -9,7 +9,7 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::markup::Decoration;
+use super::{markup::Decoration, outline::Projection};
 
 struct Glyph {
     text: String,
@@ -41,6 +41,23 @@ pub(super) struct Display<'a> {
 
 impl Layout {
     pub fn new(source: &str, decoration: &Decoration, width: usize) -> Self {
+        Self::projected(
+            source,
+            decoration,
+            width,
+            &Projection {
+                range: 0..source.len(),
+                hidden: Vec::new(),
+            },
+        )
+    }
+
+    pub fn projected(
+        source: &str,
+        decoration: &Decoration,
+        width: usize,
+        projection: &Projection,
+    ) -> Self {
         let mut layout = Self {
             width: width.max(1),
             rows: vec![Vec::new()],
@@ -49,32 +66,53 @@ impl Layout {
         };
         let mut pending = decoration.marks.iter().peekable();
         let mut active = Vec::new();
-        for (range, replacement) in decoration.parts(source) {
-            let text = replacement.unwrap_or(&source[range.clone()]);
-            if text.is_empty() {
-                layout.stop(range.start);
-            }
-            for (relative, cluster) in text.grapheme_indices(true) {
-                let source = if replacement.is_some() {
-                    range.clone()
-                } else {
-                    range.start + relative..range.start + relative + cluster.len()
-                };
-                active.retain(|mark: &&super::markup::Mark| mark.range.end > source.start);
-                while let Some(mark) = pending.next_if(|mark| mark.range.start < source.end) {
-                    if mark.range.end > source.start {
-                        active.push(mark);
-                    }
+        let mut start = projection.range.start;
+        layout.stop(start);
+        for hidden in projection
+            .hidden
+            .iter()
+            .map(|hidden| Some(&hidden.span))
+            .chain([None])
+        {
+            let end = hidden.map_or(projection.range.end, |hidden| hidden.start);
+            for (range, replacement) in decoration.parts_in(start..end) {
+                let text = replacement.unwrap_or(&source[range.clone()]);
+                if text.is_empty() {
+                    layout.stop(range.start);
                 }
-                let style = active
-                    .iter()
-                    .fold(Style::default(), |style, mark| style.patch(mark.style));
-                let stop = replacement.is_none() || relative == 0;
-                layout.push(cluster, source, style, stop);
+                for (relative, cluster) in text.grapheme_indices(true) {
+                    let span = if replacement.is_some() {
+                        range.clone()
+                    } else {
+                        range.start + relative..range.start + relative + cluster.len()
+                    };
+                    active.retain(|mark: &&super::markup::Mark| mark.range.end > span.start);
+                    while let Some(mark) = pending.next_if(|mark| mark.range.start < span.end) {
+                        if mark.range.end > span.start {
+                            active.push(mark);
+                        }
+                    }
+                    let style = active
+                        .iter()
+                        .fold(Style::default(), |style, mark| style.patch(mark.style));
+                    let stop = replacement.is_none() || relative == 0;
+                    layout.push(cluster, span, style, stop);
+                }
+                layout.stop(range.end);
             }
-            layout.stop(range.end);
+            if let Some(hidden) = hidden {
+                layout.stop(hidden.start);
+                let style = Style::default().add_modifier(Modifier::DIM);
+                for glyph in " [folded]".graphemes(true) {
+                    layout.push(glyph, hidden.clone(), style, false);
+                }
+                if hidden.end < projection.range.end {
+                    layout.push("\n", hidden.clone(), style, false);
+                    layout.stop(hidden.end);
+                }
+                start = hidden.end;
+            }
         }
-        layout.stop(source.len());
         layout
     }
 
@@ -132,7 +170,8 @@ impl Layout {
     }
 
     pub fn snap_forward(&self, at: usize) -> usize {
-        self.stops[self.stops.partition_point(|stop| stop.at < at)].at
+        let index = self.stops.partition_point(|stop| stop.at < at);
+        self.stops[index.min(self.stops.len() - 1)].at
     }
 
     pub fn step(&self, at: usize, forward: bool) -> usize {

@@ -1,5 +1,8 @@
 use super::*;
-use crate::tui::keymap::{Action, Resolution};
+use crate::tui::{
+    keymap::{Action, Resolution},
+    note::EditorCommand,
+};
 use mnemode::{
     Error,
     settings::{self, Profile},
@@ -24,7 +27,11 @@ impl Workspace {
         if matches!(&self.active().content, Content::Note(note) if note.reviewing())
             && matches!(
                 command,
-                Command::Save | Command::Editor(_) | Command::VimPrompt
+                Command::Save
+                    | Command::Editor(_)
+                    | Command::VimPrompt
+                    | Command::Outline
+                    | Command::FoldDepth
             )
         {
             return false;
@@ -164,6 +171,14 @@ impl Workspace {
                     self.focus_mode = false;
                 }
             }
+            Outline => {
+                self.inspector_tab = 0;
+                self.inspector = Some(View::new("", Vec::new()));
+                self.update_inspector();
+                self.focus_mode = false;
+                self.focus = Focus::Inspector;
+            }
+            FoldDepth => self.prompt(command, "Heading depth (1–6)"),
             Tabs if self.overrides.tabs.is_some() => {
                 self.message = "Tabs set by --tabs for this run".into()
             }
@@ -231,6 +246,13 @@ impl Workspace {
             ExternalEdit => self.request_external_edit(),
             VimPrompt => self.prompt(command, ":"),
             Editor(command) => {
+                let jump = matches!(
+                    command,
+                    EditorCommand::ParentSection
+                        | EditorCommand::PreviousSection
+                        | EditorCommand::NextSection
+                );
+                let origin = jump.then(|| self.location());
                 let library = self.library.as_ref().expect("note belongs to library");
                 if let Content::Note(note) = &mut self
                     .buffers
@@ -241,6 +263,17 @@ impl Workspace {
                     self.focus = Focus::Main;
                     self.message.clear();
                     note.command(library, &mut self.clipboard, command);
+                    if let Some(origin) = origin
+                        && let Position::Text(DataCursor(row, column)) = origin.position
+                        && let DataCursor(new_row, new_column) = note.cursor()
+                        && (row, column) != (new_row, new_column)
+                    {
+                        Self::push_history(&mut self.back, origin);
+                        self.forward.clear();
+                    }
+                }
+                if self.inspector_tab == 0 {
+                    self.update_inspector();
                 }
             }
             Save | Quit => {
@@ -312,6 +345,20 @@ impl Workspace {
                 }
             }
             RecoverScratch => self.recover_scratch(input),
+            FoldDepth => {
+                if let Ok(depth @ 1..=6) = input.trim().parse::<u8>() {
+                    self.focus = Focus::Main;
+                    self.message.clear();
+                    if let Content::Note(note) = &mut self.active_mut().content {
+                        note.fold_depth(Some(depth));
+                    }
+                    if self.inspector_tab == 0 {
+                        self.update_inspector();
+                    }
+                } else {
+                    self.message = "Enter a heading depth between 1 and 6".into();
+                }
+            }
             VimPrompt => match input.trim() {
                 "w" => return self.dispatch(Save),
                 "q" | "wq" => return self.dispatch(Quit),

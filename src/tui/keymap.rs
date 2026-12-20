@@ -418,6 +418,12 @@ fn bindings(profile: Profile) -> Vec<Binding> {
     ] {
         add(NoteScope, name, keys, Some(Action::Command(Editor(action))));
     }
+    add(
+        NoteScope,
+        "outline",
+        "Alt+O",
+        Some(Action::Command(Command::Outline)),
+    );
     if profile == Profile::Vim {
         for (name, keys, handler) in [
             ("insert", "i", Action::Insert),

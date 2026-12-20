@@ -1,6 +1,6 @@
 //! Immutable format-v1 revision groups. A group is published or retired by
 //! moving one directory. Its manifest describes content only, never history.
-use super::Directory;
+use super::{Directory, lifecycle::trash_path};
 use crate::{
     Error,
     domain::{checksum, valid_digest, valid_library_id},
@@ -103,7 +103,6 @@ impl Version {
         changes
             .iter()
             .map(|change| {
-                let path = note_path(Path::new(&change.path))?;
                 let read = |key: &str| {
                     let bytes = objects.read(key.as_ref())?;
                     if checksum(&bytes) != key {
@@ -114,8 +113,17 @@ impl Version {
                     }
                     Document::parse(&objects.path.join(key), bytes)
                 };
-                let after = read(change.after.as_deref().ok_or_else(invalid)?)?;
-                let before = change.before.as_deref().map(read).transpose()?;
+                // A withdrawal stores its only image in the same slot as
+                // the creation it reverses. Group::read checks the direction.
+                let (before, after) = match &change.after {
+                    Some(key) => (change.before.as_deref().map(read).transpose()?, read(key)?),
+                    None => (None, read(change.before.as_deref().ok_or_else(invalid)?)?),
+                };
+                let path = if before.is_some() && change.path == trash_path(&after.id) {
+                    change.path.clone()
+                } else {
+                    note_path(Path::new(&change.path))?
+                };
                 if !ids.insert(after.id.clone())
                     || before
                         .as_ref()
@@ -167,7 +175,7 @@ impl CompanionVersion {
 pub(super) fn content_paths(changes: &[Change]) -> (usize, usize) {
     let notes = changes
         .iter()
-        .take_while(|c| c.path.starts_with("notes/"))
+        .take_while(|c| c.path.starts_with("notes/") || c.path.starts_with("trash/notes/"))
         .count();
     let total = notes + usize::from(changes.get(notes).is_some_and(|c| c.path == "library.json"));
     (notes, total)
@@ -183,7 +191,16 @@ pub(super) fn images(versions: &[Version]) -> BTreeMap<String, &[u8]> {
 
 const WINDOW_NS: i128 = 30_000_000_000;
 
+/// Transfers are exact inverses. The guard covers the sources outside
+/// the group that were checked for additional incoming links.
+#[derive(Debug)]
+pub(crate) struct TransferGuard {
+    pub unaffected: String,
+    pub withdraw: bool,
+}
+
 pub(crate) struct Group {
+    pub transfer: Option<TransferGuard>,
     pub operation: String,
     pub saved: String,
     pub versions: Vec<Version>,
@@ -218,6 +235,7 @@ impl Group {
             autosave,
             instant,
             coalesces: None,
+            transfer: None,
         })
     }
 
@@ -249,6 +267,9 @@ impl Group {
             "notes": self.versions.iter().map(|v| &v.after.id).collect::<Vec<_>>(),
             "changes": self.changes().iter().map(Change::json).collect::<Vec<_>>(),
         });
+        if let Some(guard) = &self.transfer {
+            value["transfer"] = json!({"unaffected":guard.unaffected,"withdraw":guard.withdraw});
+        }
         if self.autosave {
             value["autosave"] = true.into();
         }
@@ -261,7 +282,13 @@ impl Group {
     pub(super) fn changes(&self) -> Vec<Change> {
         self.versions
             .iter()
-            .map(Version::change)
+            .map(|v| {
+                let mut change = v.change();
+                if v.before.is_none() && self.transfer.as_ref().is_some_and(|g| g.withdraw) {
+                    std::mem::swap(&mut change.before, &mut change.after);
+                }
+                change
+            })
             .chain(self.companion.iter().map(CompanionVersion::change))
             .collect()
     }
@@ -310,6 +337,33 @@ impl Group {
             companion,
             autosave,
         )?;
+        if let Some(transfer) = value.get("transfer") {
+            let unaffected = transfer["unaffected"]
+                .as_str()
+                .filter(|s| valid_digest(s))
+                .ok_or_else(invalid)?;
+            let withdraw = transfer["withdraw"].as_bool().ok_or_else(invalid)?;
+            let creations = group.versions.iter().filter(|v| v.before.is_none()).count();
+            if autosave
+                || creations > 1
+                || (withdraw && creations != 1)
+                || !group
+                    .versions
+                    .iter()
+                    .any(|v| v.before.is_some() && v.path.starts_with("notes/"))
+            {
+                return Err(invalid());
+            }
+            group.transfer = Some(TransferGuard {
+                unaffected: unaffected.into(),
+                withdraw,
+            });
+        } else if changes
+            .iter()
+            .any(|c| c.path.starts_with("trash/") || c.after.is_none())
+        {
+            return Err(invalid());
+        }
         if let Some(id) = value.get("coalesces") {
             let id = id
                 .as_str()
@@ -465,7 +519,14 @@ impl Directory {
                 }
                 for v in &group.versions {
                     let seen = counts.entry(&v.after.id).or_default();
-                    if seen.len() < limit && seen.insert(checksum(v.after.source.as_bytes())) {
+                    // Exact transfer inverses can reproduce a predecessor's bytes.
+                    // Keep the predecessor available for the next grouped undo.
+                    let saved = if group.transfer.is_some() {
+                        group.operation.clone()
+                    } else {
+                        checksum(v.after.source.as_bytes())
+                    };
+                    if seen.len() < limit && seen.insert(saved) {
                         keep = true;
                     }
                 }

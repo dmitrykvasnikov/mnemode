@@ -2505,3 +2505,195 @@ fn switcher_matches_aliases_and_folders_and_bookmarks_are_portable() {
     run(&["bookmark", "remove", "r1e2t3d4"]);
     assert!(run(&["bookmark", "list"]).starts_with("a7f3k9m2\t"));
 }
+
+#[test]
+fn w5_transfer_then_extract_promote_and_undo_after_rebuild() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "library");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/format-v1/refile");
+    let workshop = "workshop--w1r2k3p4.md";
+    fs::copy(
+        fixtures.join("before").join(workshop),
+        root.join("notes").join(workshop),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "library"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let transfer = |args: &[&str]| {
+        let before = library_bytes(&root);
+        let preview: serde_json::Value = serde_json::from_str(&success(run(args))).unwrap();
+        assert_eq!(
+            library_bytes(&root),
+            before,
+            "preview alone must cancel cleanly"
+        );
+        let mut apply = args.to_vec();
+        apply.extend(["--expect", preview["expected"].as_str().unwrap()]);
+        let saved: serde_json::Value = serde_json::from_str(&success(run(&apply))).unwrap();
+        assert_eq!(saved["destination"], preview["destination"]);
+        saved
+    };
+    let check = |id: &str| {
+        let rebuild = run(&["index", "rebuild"]);
+        assert!(rebuild.status.success(), "{rebuild:?}");
+        let study = link_json(&sandbox, &["outgoing", "t2j"]);
+        let work = link_json(&sandbox, &["outgoing", "w1r"]);
+        assert_eq!(study[0]["destination"]["id"], "a7f3k9m2");
+        assert_eq!(study[1]["label"], "monadic computation");
+        assert_eq!(study[2]["label"], "Monad laws");
+        assert_eq!(work[0]["label"], "Notes");
+        assert_eq!(work[2]["label"], "законы | laws");
+        assert_eq!(work[2]["fixed"], true);
+        let backlinks = link_json(&sandbox, &["backlinks", id]);
+        for occurrence in [&study[2], &work[2]] {
+            assert_eq!(occurrence["status"], "resolved");
+            assert_eq!(occurrence["destination"]["id"], id);
+            assert!(occurrence["heading"].is_object());
+            assert!(
+                backlinks["sources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|source| source["occurrences"]
+                        .as_array()
+                        .unwrap()
+                        .contains(occurrence))
+            );
+        }
+        assert_eq!(study[2]["heading"], work[2]["heading"]);
+    };
+    let start = link_json(&sandbox, &["source", "a7f"])["headings"][0]["byte"].to_string();
+    let authored = || {
+        library_bytes(&root)
+            .into_iter()
+            .filter(|(p, _)| {
+                p.ends_with("library.json") || p.extension().is_some_and(|s| s == "md")
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = authored();
+    let moved = transfer(&["note", "refile", "a7f", &start, "w1r"]);
+    check("w1r2k3p4");
+    let dest = link_json(&sandbox, &["source", "w1r"]);
+    let heading = dest["headings"].as_array().unwrap().last().unwrap();
+    let anchor = heading["anchor"].as_str().unwrap();
+    assert_ne!(anchor, "b2d8");
+    // Only the fresh anchor and modification clock are variable in the golden overlay.
+    for file in fs::read_dir(fixtures.join("after")).unwrap() {
+        let file = file.unwrap();
+        let actual = fs::read_to_string(root.join("notes").join(file.file_name())).unwrap();
+        let modified = actual
+            .lines()
+            .find(|line| line.starts_with("modified:"))
+            .unwrap();
+        let expected = fs::read_to_string(file.path())
+            .unwrap()
+            .replace("c3e9", anchor)
+            .replace("modified: \"2026-12-15T09:00:00Z\"", modified);
+        assert_eq!(actual, expected);
+    }
+    let refiled = authored();
+    let extracted = transfer(&[
+        "note",
+        "extract",
+        "w1r",
+        "Законы",
+        "--section",
+        &heading["byte"].to_string(),
+        "--link",
+    ]);
+    let id = extracted["destination"].as_str().unwrap();
+    check(id);
+    let separate = authored();
+    let promoted = transfer(&["note", "promote", id]);
+    assert_eq!(promoted["destination"], id);
+    check(id);
+    assert!(success(run(&["tree", "/Programming/Законы"])).contains(&format!("overview\t{id}")));
+    for (op, expected, target) in [
+        (promoted, separate, id),
+        (extracted.clone(), refiled, "w1r2k3p4"),
+        (moved, original, "a7f3k9m2"),
+    ] {
+        success(run(&["history", "undo", op["operation"].as_str().unwrap()]));
+        assert_eq!(authored(), expected);
+        check(target);
+    }
+}
+
+#[test]
+fn transfer_cli_requires_explicit_review_of_the_selected_range_and_destination() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "library"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let source = success(run(&[
+        "note",
+        "new",
+        "Мысли",
+        "--text",
+        "Мысль\n\n## Заголовок\n\nтекст",
+    ]));
+    let dest = success(run(&[
+        "note",
+        "new",
+        "Работа",
+        "--text",
+        "## Цель\n\n## Далее",
+    ]));
+    let src = source.trim();
+    let to = dest.trim();
+    let s = link_json(&sandbox, &["source", src]);
+    let d = link_json(&sandbox, &["source", to]);
+    let at = s["headings"][0]["byte"].to_string();
+    let parent = d["headings"][0]["byte"].to_string();
+    let start = s["body"]["start"].as_u64().unwrap() as usize;
+    let left = start.to_string();
+    let right = (start + "Мысль".len()).to_string();
+    let mut args = vec![
+        "note",
+        "extract",
+        src,
+        "Тема",
+        "--range",
+        &left,
+        &right,
+        "--overview",
+        "--link",
+    ];
+    let mut ambiguous = args.clone();
+    ambiguous.extend(["--section", &at]);
+    assert_eq!(run(&ambiguous).status.code(), Some(2));
+    let p: serde_json::Value = serde_json::from_str(&success(run(&args))).unwrap();
+    assert_eq!(p["markdown"], "Мысль");
+    let token = p["expected"].as_str().unwrap();
+    args.extend(["--expect", token]);
+    let saved: serde_json::Value = serde_json::from_str(&success(run(&args))).unwrap();
+    assert_eq!(run(&args).status.code(), Some(4));
+    assert_eq!(
+        success(run(&["show", saved["destination"].as_str().unwrap()])),
+        "Мысль"
+    );
+    success(run(&[
+        "history",
+        "undo",
+        saved["operation"].as_str().unwrap(),
+    ]));
+    let mut args = vec!["note", "refile", src, &at, to, "--under", &parent];
+    let p: serde_json::Value = serde_json::from_str(&success(run(&args))).unwrap();
+    assert_eq!(p["parent"], "Цель");
+    args.extend(["--expect", p["expected"].as_str().unwrap()]);
+    let mut changed = args.clone();
+    changed.push("--link");
+    assert_eq!(run(&changed).status.code(), Some(4));
+    success(run(&args));
+    assert_eq!(
+        success(run(&["show", to])),
+        "## Цель\n\n### Заголовок\n\nтекст\n\n## Далее"
+    );
+}

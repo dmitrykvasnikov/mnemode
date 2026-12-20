@@ -1,6 +1,7 @@
 mod links;
 mod manage;
 mod search;
+mod transfer;
 
 use super::{
     Content, DataCursor, Focus, Library, Note, NoteEditor, Overlay, Position, Row, Target, View,
@@ -38,6 +39,11 @@ pub(in crate::tui) enum Command {
     SearchOptions,
     Bookmark,
     DefineProperty,
+    Refile,
+    ExtractSelection,
+    ExtractSection,
+    PromoteNote,
+    UndoTransfer,
 }
 
 impl Command {
@@ -53,6 +59,10 @@ impl Command {
                 | Backlinks
                 | References
                 | TrashNote
+                | Refile
+                | ExtractSelection
+                | ExtractSection
+                | PromoteNote
                 | Bookmark
         )
     }
@@ -62,6 +72,20 @@ pub(super) const COMMANDS: &[(views::Command, &str)] = {
     use Command::*;
     &[
         (views::Command::Knowledge(Switch), "Quick switcher"),
+        (views::Command::Knowledge(Refile), "Refile section"),
+        (
+            views::Command::Knowledge(ExtractSelection),
+            "Extract selection",
+        ),
+        (views::Command::Knowledge(ExtractSection), "Extract section"),
+        (
+            views::Command::Knowledge(PromoteNote),
+            "Promote note to folder",
+        ),
+        (
+            views::Command::Knowledge(UndoTransfer),
+            "Undo last transfer",
+        ),
         (views::Command::Knowledge(Folders), "Browse folders"),
         (views::Command::Knowledge(CreateFolder), "Create folder"),
         (views::Command::Knowledge(Metadata), "Edit metadata"),
@@ -94,12 +118,14 @@ pub(in crate::tui) enum Action {
     Search(search::Action),
     Link(links::Action),
     Manage(manage::Action),
+    Transfer(transfer::Action),
 }
 
 enum Submit {
     Search(search::Submit),
     Link(links::Submit),
     Manage(manage::Submit),
+    Transfer(transfer::Submit),
 }
 
 #[derive(Clone)]
@@ -107,6 +133,7 @@ enum NoteIntent {
     Switch,
     Link(links::Pick),
     Related(manage::Version),
+    Refile(Jump),
 }
 
 struct Form {
@@ -202,6 +229,9 @@ impl Workspace {
             }
             FollowLink | InsertLink | EditLink => self.link_command(command),
             SearchOptions => self.search_options(),
+            Refile | ExtractSelection | ExtractSection | PromoteNote | UndoTransfer => {
+                self.transfer_command(command)
+            }
             _ => self.manage_command(command),
         };
         self.knowledge_result(result);
@@ -214,6 +244,7 @@ impl Workspace {
             Action::Search(action) => self.search_action(action),
             Action::Link(action) => self.link_action(action),
             Action::Manage(action) => self.manage_action(action),
+            Action::Transfer(action) => self.transfer_action(action),
         };
         self.knowledge_result(result);
     }
@@ -325,6 +356,7 @@ impl Workspace {
                             NoteIntent::Switch => self.library().read_note(&id).map(|note| {
                                 self.visit(note, None, Some(query));
                             }),
+                            NoteIntent::Refile(jump) => self.refile_target(jump.clone(), &id),
                             NoteIntent::Link(pick) => self.link_destination(pick.clone(), &id),
                             NoteIntent::Related(source) => self.pick_related(source, &id),
                         };
@@ -357,6 +389,7 @@ impl Workspace {
                         .map(|(_, value)| value.as_str())
                         .collect();
                     let result = match &form.submit {
+                        Submit::Transfer(submit) => self.submit_transfer(submit, &values),
                         Submit::Manage(submit) => self.submit_manage(submit, &values),
                         Submit::Search(submit) => self.submit_search(submit, &values),
                         Submit::Link(submit) => self.submit_link(submit, &values),
@@ -444,6 +477,7 @@ impl Dialog {
                 view.render(frame, body, true);
                 let label = match intent {
                     NoteIntent::Switch => "Quick switcher",
+                    NoteIntent::Refile(_) => "Refile into",
                     NoteIntent::Link(_) => "Choose link target",
                     NoteIntent::Related(_) => "Choose related note",
                 };

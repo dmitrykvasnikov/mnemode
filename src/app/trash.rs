@@ -249,7 +249,8 @@ impl Library {
         };
         let history = root.history(self.id())?;
         let managed_files = managed_usage(root, inventory, &history, &selected)?;
-        let mut incoming = incoming_sources(inventory, companion, &selected)?;
+        let ids = selected.iter().map(|e| e.doc.id.as_str()).collect();
+        let mut incoming = incoming_sources(inventory, companion, &ids)?;
         let notes = selected
             .iter()
             .map(|entry| {
@@ -387,15 +388,11 @@ fn roles(
         .collect()
 }
 
-fn incoming_sources<'a>(
+pub(super) fn incoming_sources<'a>(
     inventory: &Inventory,
     companion: &Companion,
-    selected: &[&'a Entry],
+    ids: &BTreeSet<&'a str>,
 ) -> Result<BTreeMap<&'a str, Vec<TrashSource>>, Error> {
-    let ids = selected
-        .iter()
-        .map(|entry| entry.doc.id.as_str())
-        .collect::<BTreeSet<_>>();
     let mut incoming = BTreeMap::<_, Vec<_>>::new();
     for entry in inventory.active.iter().chain(&inventory.trash) {
         let doc = &entry.doc;

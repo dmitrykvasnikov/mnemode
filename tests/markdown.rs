@@ -346,3 +346,118 @@ fn raw_code_and_markers_keep_indentation_escapes_and_line_endings() {
         == DiagnosticKind::InvalidAnchor
         && &source[diagnostic.span.clone()] == "{#no}"));
 }
+
+#[test]
+fn section_swap_uses_positions_and_keeps_unterminated_eof() {
+    use mnemode::markdown::SectionChange;
+
+    let first = "## Тема {#a123}\r\n\r\n### e\u{301}中 {#c123}\r\n\r\n";
+    let last = "## Тема {#b123}\r\n\r\nВторая";
+    let source = format!("До секций\r\n\r\n{first}{last}");
+    let markdown = Markdown::parse(&source);
+    let at = source.find("中").unwrap();
+    assert_eq!(markdown.section_at(at, source.len()), Some(1));
+    assert_eq!(markdown.sibling_section(0, true), Some(2));
+    let edit = markdown
+        .edit_section(&source, 0, SectionChange::Move { down: true })
+        .unwrap();
+    assert_eq!(
+        edit.source,
+        format!(
+            "До секций\r\n\r\n{last}\r\n{}",
+            first.strip_suffix("\r\n").unwrap()
+        ),
+    );
+    assert!(edit.source[edit.relocate(at)..].starts_with("中 {#c123}"));
+    let parsed = Markdown::parse(&edit.source);
+    assert_eq!(parsed.headings[2].parent_section, Some(1));
+    assert_eq!(parsed.headings[2].anchor.as_ref().unwrap().id, "c123");
+}
+
+#[test]
+fn relevel_handles_setext_atx_and_literal_heading_text() {
+    use mnemode::markdown::SectionChange;
+
+    let source = "  Секция {#a123}  \r\n  --------\r\n\r\n> ### Цитата\r\n\r\n   #### Дочь {#b123} ####\r\n\r\n```md\r\n###### буквальный\r\n```\r\n\r\n## Сосед\r\n";
+    let parsed = Markdown::parse(source);
+    let edit = parsed
+        .edit_section(source, 0, SectionChange::Depth { deeper: true })
+        .unwrap();
+    assert_eq!(
+        edit.source,
+        source
+            .replace("  Секция {#a123}  \r\n  --------", "  ### Секция {#a123}  ")
+            .replace("   #### Дочь", "   ##### Дочь"),
+    );
+    let at = source.find("екция").unwrap();
+    assert!(edit.source[edit.relocate(at)..].starts_with("екция"));
+    let start = source.find("Дочь").unwrap();
+    assert!(edit.source[edit.relocate(start)..].starts_with("Дочь"));
+    let source = "Много\nстрок {#a123}\n=======\n\nТело";
+    let parsed = Markdown::parse(source);
+    let edit = parsed
+        .edit_section(source, 0, SectionChange::Depth { deeper: true })
+        .unwrap();
+    assert_eq!(edit.source, source.replace("=======", "-------"));
+    assert!(
+        Markdown::parse(&edit.source)
+            .edit_section(&edit.source, 0, SectionChange::Depth { deeper: true })
+            .is_err()
+    );
+}
+
+#[test]
+fn structural_edits_refuse_unsafe_depth_or_markdown_boundaries() {
+    use mnemode::markdown::SectionChange;
+
+    for (source, index, change, reason) in [
+        (
+            "# Корень\n\n###### Дочь\n",
+            0,
+            SectionChange::Depth { deeper: true },
+            "Heading depth must stay between 1 and 6",
+        ),
+        (
+            "# Корень\n",
+            0,
+            SectionChange::Depth { deeper: false },
+            "Heading depth must stay between 1 and 6",
+        ),
+        (
+            "# Корень\n\n## Дочь\n\n## Сосед\n",
+            1,
+            SectionChange::Depth { deeper: false },
+            "Edit would change a section boundary",
+        ),
+        (
+            "## Первый\n\n## Второй\n\n~~~md\n### Литерал\n",
+            1,
+            SectionChange::Move { down: false },
+            "Edit would change a section boundary",
+        ),
+        (
+            "## Первый\n\n[ссылка]: /one\n\n## Второй\n\n[ссылка]: /two\n",
+            0,
+            SectionChange::Move { down: true },
+            "Move would change a Markdown reference definition",
+        ),
+        (
+            "## Повтор {#a123}\n\n## Другой {#a123}\n",
+            0,
+            SectionChange::Move { down: true },
+            "Resolve duplicate anchors in the affected sections first",
+        ),
+        (
+            "> ## В цитате\n",
+            0,
+            SectionChange::Depth { deeper: false },
+            "Choose a document section",
+        ),
+    ] {
+        let parsed = Markdown::parse(source);
+        assert_eq!(
+            parsed.edit_section(source, index, change).err(),
+            Some(reason)
+        );
+    }
+}

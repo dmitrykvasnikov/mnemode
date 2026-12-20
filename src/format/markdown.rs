@@ -1,8 +1,11 @@
 //! Shared, source-preserving Markdown projection for library and editor readers.
 mod inline;
+mod sections;
 mod source;
 
 pub use inline::escape_link_text;
+pub(crate) use inline::valid_anchor;
+pub use sections::{SectionChange, SectionEdit, relocate_patches};
 pub use source::{PatchError, Position, SourceEdit, SourceMap, Span};
 
 use caseless::Caseless;
@@ -169,13 +172,12 @@ impl Markdown {
         Self::parse_body(body, 0)
     }
 
-    pub(crate) fn heading_text(&self, heading: &Heading, source: &str) -> String {
+    pub fn heading_text(&self, heading: &Heading, source: &str) -> String {
         let mut text = String::new();
-        let mut links = self
+        let link_start = self
             .native_links
-            .iter()
-            .skip_while(|link| link.span.end <= heading.title.start)
-            .peekable();
+            .partition_point(|link| link.span.end <= heading.title.start);
+        let mut links = self.native_links[link_start..].iter().peekable();
         let mut through = heading.title.start;
         for node in self.nodes[heading.node + 1..]
             .iter()

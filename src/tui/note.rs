@@ -2,6 +2,7 @@ mod buffer;
 mod input;
 mod layout;
 mod markup;
+mod outline;
 #[cfg(test)]
 mod tests;
 
@@ -75,6 +76,8 @@ pub(super) struct NoteEditor {
     height: Cell<usize>,
     goal_column: Option<usize>,
     layout: RefCell<Option<Layout>>,
+    projection: outline::Projection,
+    outline_dirty: Cell<bool>,
     parsed: Markdown,
     labels: Labels,
     decoration: Decoration,
@@ -87,6 +90,7 @@ pub(super) struct NoteEditor {
     drafts: Option<DraftSession>,
     warning: Option<String>,
     review: Option<Review>,
+    exact_save: bool,
     save_at: Option<Instant>,
     next_check: Instant,
 }
@@ -112,8 +116,10 @@ impl NoteEditor {
                 .as_ref()
                 .is_some_and(|session| session.matches_base(&base)),
         });
+        let exact_save = recovered.is_some();
         let source = recovered.unwrap_or_else(|| base.body().to_owned());
         let parsed = Markdown::parse(&source);
+        let source_len = source.len();
         let labels = Labels::default();
         Self {
             base,
@@ -124,6 +130,11 @@ impl NoteEditor {
             height: Cell::new(20),
             goal_column: None,
             layout: RefCell::new(None),
+            projection: outline::Projection {
+                range: 0..source_len,
+                hidden: Vec::new(),
+            },
+            outline_dirty: Cell::new(true),
             parsed,
             labels,
             decoration: Decoration::default(),
@@ -136,9 +147,28 @@ impl NoteEditor {
             drafts,
             warning,
             review,
+            exact_save,
             save_at: None,
             next_check: Instant::now() + CHECK_INTERVAL,
         }
+    }
+
+    pub(super) fn transfer_selection(&self) -> Option<Span> {
+        self.text
+            .cursor
+            .selection()
+            .filter(|span| self.projection.allows(span))
+            .map(|span| {
+                let base = self.base.body_range().start;
+                base + span.start..base + span.end
+            })
+    }
+
+    pub(super) fn section_byte(&self) -> Option<usize> {
+        let parsed = self.base.markdown();
+        let at = self.base.body_range().start + self.text.cursor.at;
+        let index = parsed.section_at(at, self.base.source().len())?;
+        Some(parsed.nodes[parsed.headings[index].node].span.start)
     }
 
     pub(super) fn cursor(&self) -> DataCursor {
@@ -163,8 +193,7 @@ impl NoteEditor {
                     start + line.len()
                 })
             });
-        self.text.cursor.move_to(boundary(source, at), false);
-        self.goal_column = None;
+        self.reveal(at);
     }
 
     pub(super) fn visible_body(&self) -> &str {
@@ -206,7 +235,12 @@ impl NoteEditor {
         }
         let mut layout = self.layout.borrow_mut();
         if layout.as_ref().is_none_or(|layout| layout.width != width) {
-            *layout = Some(Layout::new(&self.text.source, &self.decoration, width));
+            *layout = Some(Layout::projected(
+                &self.text.source,
+                &self.decoration,
+                width,
+                &self.projection,
+            ));
         }
         let mut top = self.top.get();
         layout.as_ref().expect("display layout").render(
@@ -231,8 +265,9 @@ impl NoteEditor {
         let cursor = self.cursor();
         if body != self.text.source {
             self.text.edit(body, 0);
-            self.restore_cursor(cursor);
+            self.text.structure = Default::default();
             self.changed(library);
+            self.restore_cursor(cursor);
         }
         self.commit_body(library, false)
     }
@@ -244,11 +279,11 @@ impl NoteEditor {
 
     fn decorate(&mut self) {
         self.decoration = Decoration::new(&self.text.source, &self.parsed, &self.labels, self.view);
-        *self.layout.get_mut() = None;
-        self.update_matches();
+        self.project();
     }
 
     fn reparse(&mut self) {
+        self.exact_save = false;
         self.parsed = Markdown::parse(&self.text.source);
         self.decorate();
         self.footnote_origin = None;
@@ -262,6 +297,7 @@ impl NoteEditor {
         self.footnote_origin = None;
         self.goal_column = None;
         let dirty = self.dirty();
+        self.exact_save &= dirty;
         self.save_at = dirty.then(|| Instant::now() + IDLE);
         if let Some(session) = &mut self.drafts {
             let result = if dirty {
@@ -303,13 +339,14 @@ impl NoteEditor {
                     });
                     self.mode = Mode::Edit;
                     self.save_at = None;
+                    self.outline_dirty.set(true);
                     self.message.clear();
                 } else {
                     if note.body() != self.text.source {
                         let cursor = self.cursor();
                         self.text = Buffer::new(note.body().to_owned());
-                        self.restore_cursor(cursor);
                         self.reparse();
+                        self.restore_cursor(cursor);
                         self.mode = Mode::Edit;
                     }
                     self.base = note;
@@ -365,7 +402,9 @@ impl NoteEditor {
     fn commit_body(&mut self, library: &Library, idle: bool) -> bool {
         self.save_at = None;
         let body = &self.text.source;
-        let saved = if idle {
+        let saved = if self.exact_save {
+            library.edit_body_exact(&self.base, body, idle)
+        } else if idle {
             library.autosave(&self.base, body)
         } else {
             library.edit_note(
@@ -382,6 +421,7 @@ impl NoteEditor {
                     self.sync_saved_labels(note.body());
                 }
                 self.base = note;
+                self.exact_save = false;
                 self.message = "Saved".into();
                 self.clear_draft()
             }
@@ -433,6 +473,7 @@ impl NoteEditor {
             origin.anchor = origin.anchor.map(relocate);
         }
         self.footnote_origin = self.footnote_origin.map(relocate);
+        self.text.structure.relocate(relocate);
         self.text.source = after.to_owned();
         self.parsed = new;
         self.decorate();
@@ -475,6 +516,9 @@ impl NoteEditor {
                     let state = if self.dirty() { "Modified" } else { "Clean" };
                     format!("{}  |  {state}", self.view.title())
                 };
+                if self.review.is_none() && self.text.structure.narrowed() {
+                    status.push_str("  |  Narrowed");
+                }
                 if !self.message.is_empty() {
                     status.push_str(&format!("  |  {}", self.message));
                 }

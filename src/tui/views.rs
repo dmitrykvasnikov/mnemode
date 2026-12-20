@@ -1,7 +1,6 @@
 use mnemode::{
     Error, Library,
     index::{self, FindResult, NoteKind},
-    markdown::{Markdown, SourceMap},
 };
 use ratatui::{
     Frame,
@@ -47,6 +46,8 @@ pub(super) enum Command {
     Reopen,
     Sidebar,
     Inspector,
+    Outline,
+    FoldDepth,
     Tabs,
     FocusMode,
     CycleFocus,
@@ -80,7 +81,7 @@ impl Command {
             | ResetUserSettings => true,
             ExternalEdit | VimPrompt | Capture(capture::Command::Save) => note,
             Save => note || scratch,
-            Editor(_) => note,
+            Editor(_) | Outline | FoldDepth => note,
             Knowledge(command) => library && (!command.needs_note() || note),
             ClearScratch | ConvertScratch | RecoverScratch => scratch,
             _ => library,
@@ -134,6 +135,30 @@ pub(super) const COMMANDS: &[(Command, &str)] = {
         (Reopen, "Reopen last closed buffer"),
         (Sidebar, "Toggle navigation sidebar"),
         (Inspector, "Toggle inspector"),
+        (Outline, "Open outline"),
+        (FoldDepth, "Fold to heading depth"),
+        (Editor(EditorCommand::FoldSection), "Fold section"),
+        (Editor(EditorCommand::UnfoldSection), "Unfold section"),
+        (Editor(EditorCommand::FoldAll), "Fold all sections"),
+        (Editor(EditorCommand::UnfoldAll), "Unfold all sections"),
+        (Editor(EditorCommand::Narrow), "Narrow to section"),
+        (Editor(EditorCommand::Widen), "Widen note"),
+        (
+            Editor(EditorCommand::ParentSection),
+            "Jump to parent section",
+        ),
+        (
+            Editor(EditorCommand::PreviousSection),
+            "Jump to previous sibling section",
+        ),
+        (
+            Editor(EditorCommand::NextSection),
+            "Jump to next sibling section",
+        ),
+        (Editor(EditorCommand::SectionUp), "Move section up"),
+        (Editor(EditorCommand::SectionDown), "Move section down"),
+        (Editor(EditorCommand::Promote), "Promote section"),
+        (Editor(EditorCommand::Demote), "Demote section"),
         (Tabs, "Toggle tabs"),
         (FocusMode, "Toggle focus mode"),
         (CycleFocus, "Cycle focus"),
@@ -528,22 +553,7 @@ pub(super) fn inspector(
 ) -> Result<View, Error> {
     let id = note.base.id();
     let rows = match tab {
-        0 => {
-            let body = note.visible_body();
-            let markdown = Markdown::parse(body);
-            let map = SourceMap::new(body);
-            markdown
-                .headings
-                .iter()
-                .filter_map(|heading| {
-                    let position = map.position(heading.title.start)?;
-                    Some(Row::new(
-                        &body[heading.title.clone()],
-                        Target::Cursor(DataCursor(position.line, 0)),
-                    ))
-                })
-                .collect()
-        }
+        0 => return Ok(note.outline()),
         1 => knowledge::metadata_rows(library, id)?,
         2 => knowledge::related_rows(library, id)?,
         3 => knowledge::backlink_rows(library, id)?,

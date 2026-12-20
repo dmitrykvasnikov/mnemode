@@ -187,6 +187,7 @@ pub(super) struct Workspace {
     back: VecDeque<Location>,
     forward: VecDeque<Location>,
     closed: VecDeque<Closed>,
+    transfers: Vec<String>,
     navigation: Option<View>,
     inspector: Option<View>,
     inspector_tab: usize,
@@ -226,6 +227,7 @@ impl Workspace {
             back: VecDeque::new(),
             forward: VecDeque::new(),
             closed: VecDeque::new(),
+            transfers: vec![],
             navigation: None,
             inspector: None,
             inspector_tab: 0,
@@ -268,6 +270,12 @@ impl Workspace {
                 .content,
         ) {
             note.tick(library);
+        }
+        if self.inspector.is_some()
+            && self.inspector_tab == 0
+            && matches!(&self.active().content, Content::Note(note) if note.outline_changed())
+        {
+            self.update_inspector();
         }
     }
 

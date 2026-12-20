@@ -2,6 +2,8 @@ use std::{collections::VecDeque, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::outline::Structure;
+
 const MAX_HISTORY: usize = 128;
 const HISTORY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -25,33 +27,34 @@ impl Cursor {
 
 #[derive(Default)]
 struct History {
-    entries: VecDeque<(String, Cursor)>,
+    entries: VecDeque<(String, Cursor, Structure)>,
     bytes: usize,
 }
 
 impl History {
-    fn push(&mut self, source: String, cursor: Cursor) {
+    fn push(&mut self, source: String, cursor: Cursor, structure: Structure) {
         self.bytes += source.len();
-        self.entries.push_back((source, cursor));
+        self.entries.push_back((source, cursor, structure));
         while self.entries.len() > MAX_HISTORY
             || (self.entries.len() > 1 && self.bytes > HISTORY_BYTES)
         {
-            if let Some((source, _)) = self.entries.pop_front() {
+            if let Some((source, _, _)) = self.entries.pop_front() {
                 self.bytes -= source.len();
             }
         }
     }
 
-    fn pop(&mut self) -> Option<(String, Cursor)> {
-        let (source, cursor) = self.entries.pop_back()?;
+    fn pop(&mut self) -> Option<(String, Cursor, Structure)> {
+        let (source, cursor, structure) = self.entries.pop_back()?;
         self.bytes -= source.len();
-        Some((source, cursor))
+        Some((source, cursor, structure))
     }
 }
 
 pub(super) struct Buffer {
     pub source: String,
     pub cursor: Cursor,
+    pub structure: Structure,
     undo: History,
     redo: History,
 }
@@ -61,6 +64,7 @@ impl Buffer {
         Self {
             source,
             cursor: Cursor::default(),
+            structure: Structure::default(),
             undo: History::default(),
             redo: History::default(),
         }
@@ -72,7 +76,8 @@ impl Buffer {
             return false;
         }
         let previous = std::mem::replace(&mut self.source, source);
-        self.undo.push(previous, self.cursor);
+        self.undo
+            .push(previous, self.cursor, self.structure.clone());
         self.redo = History::default();
         self.cursor.move_to(boundary(&self.source, at), false);
         true
@@ -84,10 +89,14 @@ impl Buffer {
         } else {
             (&mut self.redo, &mut self.undo)
         };
-        let Some((source, cursor)) = from.pop() else {
+        let Some((source, cursor, structure)) = from.pop() else {
             return false;
         };
-        to.push(std::mem::replace(&mut self.source, source), self.cursor);
+        to.push(
+            std::mem::replace(&mut self.source, source),
+            self.cursor,
+            std::mem::replace(&mut self.structure, structure),
+        );
         self.cursor = cursor;
         true
     }
