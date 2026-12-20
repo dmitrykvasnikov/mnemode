@@ -390,7 +390,11 @@ impl Drop for DraftSession {
     }
 }
 
-fn preference_scope(library: &Path, id: &str, create: bool) -> Result<Option<Directory>, Error> {
+pub(crate) fn preference_scope(
+    library: &Path,
+    id: &str,
+    create: bool,
+) -> Result<Option<Directory>, Error> {
     let base = match state_home() {
         Ok(base) => base,
         Err(_) if !create => return Ok(None),

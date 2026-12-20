@@ -72,6 +72,8 @@ The application decides **what** changes. The store decides **when** it is safe 
 
 Advisory coordination cannot freeze arbitrary external writers or ensure a consistent snapshot across unrelated tools. Retaining displaced versions, detecting later writes via open handles and safely reclaiming old files require filesystem tests. Disable unsafe replacements where those guarantees cannot be met. No claim of atomic multi-file visibility to external readers or exactly-once delivery across independent shell retries.
 
+Task 29 installs a managed import as a synced, immutable object before publishing the note and revision through the transaction journal. The library lock spans those steps. An interrupted or conflicted note publication can leave an unreferenced object in `files/`. A retry compares and reuses those bytes. A process killed during the initial copy can leave a hidden staging file with no note reference. Explicit opening uses a verified named copy outside the library for managed files. External paths are checked during explicit listing or opening. [Attachment verification](../sessions/29.md#verification)
+
 ## Design walkthroughs
 
 ### CLI capture with a dirty Inbox

@@ -197,6 +197,7 @@ pub(super) struct Workspace {
     color: bool,
     color_override: Option<bool>,
     clipboard: Clipboard,
+    attachment_openers: Vec<std::process::Child>,
     overlay: Option<Overlay>,
     message: String,
 }
@@ -234,6 +235,7 @@ impl Workspace {
             focus_mode: false,
             focus: Focus::Main,
             clipboard: Clipboard::default(),
+            attachment_openers: Vec::new(),
             overlay: None,
             message: String::new(),
         };
@@ -261,6 +263,22 @@ impl Workspace {
     }
 
     pub fn tick(&mut self) {
+        self.attachment_openers
+            .retain_mut(|child| match child.try_wait() {
+                Ok(None) => true,
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        self.message = format!(
+                            "System opener failed ({status}). Check the desktop file association."
+                        );
+                    }
+                    false
+                }
+                Err(error) => {
+                    self.message = format!("Could not check the system opener. {error}");
+                    false
+                }
+            });
         if let (Some(library), Content::Note(note)) = (
             &self.library,
             &mut self

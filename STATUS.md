@@ -1,6 +1,6 @@
 # Session ledger
 
-Tasks **00–28** are complete. Local `master` includes Task 27 at `be95ace`. The verified Task 28 changes are uncommitted on `task/28` and await owner approval to commit and merge. Continue with **29** after integration using the [Task 28 restart prompt](sessions/28.md#pasteable-restart-prompt). Release acceptance remains open. Complete the numbered sequence in order, reopening this project for each session. The later F-series is optional.
+Tasks **00–29** are complete. Local `master` includes Task 28 at `def4ab2`. The verified Task 29 changes are uncommitted on `task/29` and await owner approval to commit and merge. Continue with **30** after integration using the [Task 29 restart prompt](sessions/29.md#pasteable-restart-prompt). Release acceptance remains open. Complete the numbered sequence in order, reopening this project for each session. The later F-series is optional.
 
 The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow.
 
@@ -37,7 +37,7 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [26 · Merge notes and demote folders](tasks/26.md) | Release | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/26.md) · [Merge and demotion commands](docs/BUILD.md#merge-notes-and-demote-folders) |
 | [27 · Task discovery and global task view](tasks/27.md) | Release | GPT-6.2 Sol | Extra high | done | [W4, verification and handoff](sessions/27.md) · [Task commands](docs/BUILD.md#find-and-edit-tasks) |
 | [28 · Assisted completion and progress](tasks/28.md) | Release | GPT-6.2 Sol | Medium | done | [W6, verification and handoff](sessions/28.md) · [Task commands](docs/BUILD.md#find-and-edit-tasks) |
-| [29 · Attachment import and external links](tasks/29.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [29 · Attachment import and external links](tasks/29.md) | Release | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/29.md) · [Attachment commands](docs/BUILD.md#attach-and-open-files) |
 | [30 · Attachment lifetime and revisions](tasks/30.md) | Release | GPT-6.3 Astra | Extra high | queued | — |
 | [31 · Markdown directory import](tasks/31.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
 | [32 · Markdown export and library transfer](tasks/32.md) | Release | GPT-6.2 Sol | Extra high | queued | — |

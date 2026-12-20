@@ -13,14 +13,14 @@ pub(in crate::tui) struct Version {
 }
 
 impl Version {
-    fn new(note: &Note) -> Self {
+    pub(super) fn new(note: &Note) -> Self {
         Self {
             id: note.id().into(),
             digest: digest(note),
         }
     }
 
-    fn read(&self, library: &Library) -> Result<Note, Error> {
+    pub(super) fn read(&self, library: &Library) -> Result<Note, Error> {
         let note = library.read_note(&self.id)?;
         require_version(&note, &self.digest)?;
         Ok(note)

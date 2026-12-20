@@ -355,6 +355,7 @@ impl Workspace {
                     "modified:",
                     "has:",
                     "task:",
+                    "attachment:",
                     "is:",
                     "bookmark:",
                     "related:",

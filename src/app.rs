@@ -1,3 +1,5 @@
+mod attachments;
+pub use attachments::{AttachmentInput, AttachmentRow, AttachmentStatus};
 mod capture;
 mod discovery;
 pub use capture::{
@@ -150,6 +152,10 @@ impl Note {
         self.markdown
             .get_or_init(|| Markdown::parse_body(self.body(), self.body_range().start))
     }
+    pub fn attachments(&self) -> &[Result<crate::Attachment, String>] {
+        &self.doc.attachments
+    }
+
     pub fn relative_path(&self) -> &Path {
         &self.path
     }

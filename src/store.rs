@@ -1,3 +1,4 @@
+pub(crate) mod attachments;
 pub(crate) mod history;
 pub(crate) mod lifecycle;
 mod transaction;

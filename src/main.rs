@@ -1,3 +1,4 @@
+mod attachment_open;
 mod cli;
 mod clipboard;
 mod tui;

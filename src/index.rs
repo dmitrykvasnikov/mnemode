@@ -844,26 +844,26 @@ fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
             if !assets.insert((scope, digest)) {
                 continue;
             }
-            let bytes = if scope == "files" {
+            let actual = if scope == "files" {
                 sources
                     .root
                     .child("files")
-                    .and_then(|dir| dir.read(digest.as_ref()))
+                    .and_then(|dir| dir.file_checksum(digest))
             } else {
                 // A trashed note may still share live bytes with an active one.
                 sources
                     .root
                     .child("files")
-                    .and_then(|dir| dir.read(digest.as_ref()))
+                    .and_then(|dir| dir.file_checksum(digest))
                     .or_else(|_| {
                         sources
                             .root
                             .child("trash")?
                             .child("files")?
-                            .read(digest.as_ref())
+                            .file_checksum(digest)
                     })
             };
-            if !matches!(bytes, Ok(bytes) if checksum(&bytes) == *digest) {
+            if !matches!(actual, Ok(actual) if actual == *digest) {
                 snapshot.report.issues.push(Issue {
                     path: note.path.clone(),
                     detail: format!("missing or damaged managed attachment {digest}"),

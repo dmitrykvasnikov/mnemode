@@ -11,7 +11,10 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use yaml_edit::{Mapping, SyntaxKind, YamlFile, YamlNode, lex};
 
+mod attachment;
 mod metadata_edit;
+pub(crate) use attachment::valid_basename;
+pub use attachment::{Attachment, AttachmentTarget};
 mod properties;
 pub(crate) use metadata_edit::MetadataEdit;
 use properties::scalar_string;
@@ -26,6 +29,7 @@ pub(crate) struct Document {
     pub modified: String,
     pub title_key: String,
     pub source: String,
+    pub attachments: Vec<Result<Attachment, String>>,
     pub references: Result<Vec<ExternalReference>, String>,
     pub metadata: Result<Metadata, &'static str>,
     // Unknown attachment syntax must block a future purge even if the
@@ -277,6 +281,7 @@ impl Document {
         let (modified, modified_span) = timestamp("modified")?;
         Ok(Self {
             managed: managed_digests(fields.get("attachments")),
+            attachments: attachment::read(fields.get("attachments")),
             references: read_references(fields.get("references")),
             metadata: Metadata::read(&fields),
             id,

@@ -1,5 +1,6 @@
 use super::{
-    Document, ExternalReference, PropertyType, decode_scalar, name_key, properties, quoted,
+    Attachment, Document, ExternalReference, PropertyType, decode_scalar, name_key, properties,
+    quoted,
 };
 use crate::Error;
 use serde_json::Value;
@@ -19,6 +20,7 @@ pub(crate) enum MetadataEdit<'a> {
     },
     RelatedList(&'a [String]),
     References(&'a [ExternalReference]),
+    Attach(&'a Attachment),
     AddTag(&'a str),
     ChangeTag {
         index: usize,
@@ -34,6 +36,7 @@ impl MetadataEdit<'_> {
             Self::Description(_) => "description",
             Self::Related { .. } | Self::RelatedList(_) => "related",
             Self::References(_) => "references",
+            Self::Attach(_) => "attachments",
             Self::AddTag(_) | Self::ChangeTag { .. } => "tags",
         }
     }
@@ -60,6 +63,7 @@ impl Document {
         let mut expected_metadata = None;
         let mut expected_property = None;
         let mut expected_references = None;
+        let mut expected_attachments = None;
         match edit {
             MetadataEdit::RelatedList(ids) => {
                 let mut before = meta()?;
@@ -174,6 +178,25 @@ impl Document {
                 mapping.set(field, value_node(&literal));
                 expected_references = Some(values);
             }
+            MetadataEdit::Attach(attachment) => {
+                if self
+                    .attachments
+                    .iter()
+                    .any(|entry| entry.as_ref() == Ok(attachment))
+                {
+                    return Ok(None);
+                }
+                let literal = json_literal(&serde_json::json!(attachment));
+                let mut expected = self.attachments.clone();
+                expected.push(Ok(attachment.clone()));
+                let old_entries = attachment_values(mapping.get(field).as_ref());
+                if let Some(YamlNode::Sequence(entries)) = mapping.get(field) {
+                    entries.push(value_node(&literal));
+                } else {
+                    mapping.set(field, value_node(&format!("[{literal}]")));
+                }
+                expected_attachments = Some((expected, old_entries));
+            }
             MetadataEdit::AddTag(tag) => {
                 let mut before = meta()?;
                 let key = name_key(tag).map_err(invalid)?;
@@ -278,6 +301,13 @@ impl Document {
             && edited.references.as_deref() != Ok(values)
         {
             return Err(invalid("references edit failed round-trip validation"));
+        }
+        if let Some((expected, raw_entries)) = expected_attachments {
+            let (_, fields) = edited.metadata_fields();
+            let actual_entries = attachment_values(fields.get(field));
+            if expected != edited.attachments || !actual_entries.starts_with(&raw_entries) {
+                return Err(invalid("attachment edit failed round-trip validation"));
+            }
         }
         if self.source == edited.source {
             return Ok(None);

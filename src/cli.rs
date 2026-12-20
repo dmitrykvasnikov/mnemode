@@ -41,6 +41,7 @@ pub(crate) fn run() -> ExitCode {
         .subcommand(references::command())
         .subcommand(relationships::related_command())
         .subcommand(relationships::reference_command())
+        .subcommand(attachments::command())
         .subcommand(index_command())
         .subcommand(find::command())
         .subcommand(tasks::command())
@@ -155,6 +156,7 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "property" => metadata::run_property(&open()?, args, &mut output)?,
         "tag" => metadata::run_tag(&open()?, args, &mut output)?,
         "related" => relationships::run_related(&open()?, args, &mut output)?,
+        "attachment" => attachments::run(&open()?, args, &mut output)?,
         "reference" => relationships::run_reference(&open()?, args, &mut output)?,
         "link" => references::run(path, open, args, &mut output)?,
         "doctor" => index_report(&index::doctor(path)?, &mut output)?,
@@ -529,6 +531,7 @@ impl From<io::Error> for Failure {
         }
     }
 }
+mod attachments;
 mod capture;
 mod discovery;
 mod find;

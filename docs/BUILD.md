@@ -517,9 +517,10 @@ Search uses complete Unicode words with NFC normalization and full case folding.
 | Property names | Reserved filters take precedence. Use `prop.title:Draft` to select the declared property called `title`, or `prop."день выпуска":2028-02-29` for a name with spaces. Property names preserve exact spelling and case. |
 | Relationships | `links-to:a7f3k9m2` finds inline referrers, `linked-from:t2j7v4p6` finds inline destinations and `related:a7f3k9m2` finds sources with that curated entry. `references:ID` also searches typed note properties. Use a full ID, a unique prefix or an unambiguous exact title or alias. A full ID can find references to a missing target. |
 | Tasks | `has:tasks` finds notes with any explicit task. `has:open-tasks` and `has:completed-tasks` select notes with a matching task state. `task:open`, `task:completed` and `task:all` express the same choices. Use Tab in the terminal search form to complete these filters. |
+| Attachments | `has:attachments`, `has:managed-attachments` and `has:external-attachments` select notes by authored attachment kind. `attachment:pdf` and `attachment:"данные опыта"` match a case-folded substring in a basename, title or description. A missing file still matches its metadata. |
 | Note state | `has:links`, `has:related`, `has:broken-links`, `is:bookmarked`, `is:overview` and `is:inbox` select those features. `status:` accepts the same values as `is:`, including `active`. |
 
-Attachment predicates such as `has:attachments` give a diagnostic until their data is available in [Task 29](../tasks/29.md). Malformed operators return exit 2 with a suggested fix. The stderr span `query characters A..B` counts Unicode scalars in the submitted query starting at zero and excludes the endpoint. Use AND, OR or NOT in place of symbolic Boolean operators, and put numeric comparisons after the field colon. Parenthesized groups and wildcard searches are outside this grammar.
+Malformed operators return exit 2 with a suggested fix. The stderr span `query characters A..B` counts Unicode scalars in the submitted query starting at zero and excludes the endpoint. Use AND, OR or NOT in place of symbolic Boolean operators, and put numeric comparisons after the field colon. Parenthesized groups and wildcard searches are outside this grammar.
 
 Plain output gives note IDs, virtual folders, source paths and titles, with one-based line and column numbers for snippets. `--json` returns an array in note ID order. Each hit includes the relative path, source SHA-256 digest and up to three passages. Each `span` addresses the original file with zero-based UTF-8 bytes and an exclusive end. `line` and Unicode scalar `column` also start at zero. Matches in decoded Markdown can cover the construct that produced the text. Metadata-only text is shown in `metadata_matches`, and `preview` is available for field-only matches. An empty successful search prints zero plain rows or `[]` with `--json`. Incomplete index coverage is reported on stderr.
 
@@ -678,6 +679,27 @@ mnemode --library PATH reference set NOTE '[{"url":"https://example.test/guide",
 ```
 
 URLs are stored as text. Reference edits validate absolute URLs and reject exact duplicate entries. Each set replaces the selected list, including any comments and formatting within that YAML field. Use `history` to inspect or undo the replacement.
+
+## Attach and open files
+
+```sh
+mnemode --library PATH attachment import NOTE ./data.bin --title 'Measurements' --description 'March run'
+mnemode --library PATH attachment link NOTE '/media/research/Data sheet.pdf'
+mnemode --library PATH attachment paste-image NOTE --title 'Screenshot'
+mnemode --library PATH attachment list NOTE --json
+mnemode --library PATH attachment open NOTE 1
+mnemode --library PATH find 'has:managed-attachments attachment:measurements'
+```
+
+Use a note ID or unique prefix. Each import accepts any regular file with a UTF-8 basename. Mnemode copies the bytes and stores one live object for identical content in the library. Different names, titles and descriptions can identify attachments that share those bytes. Retrying the same entry leaves it in place. The original can be edited, moved or deleted independently. `link` records an absolute path, resolving a relative input against the working directory. Listing and opening check the current external target. A missing target remains listed. A link can be recorded while its drive is unavailable.
+
+In an open note, choose **Attachments** in F1 for the list and actions. Choose **Import attachment file**, **Link external file** or **Paste image from clipboard**. Tab moves between fields, Enter saves and Esc cancels. To open a file, choose its **Open** row. The inspector's **Attachments** tab also offers the actions and shows the note's saved entries. In the CLI, `attachment list` gives current one-based numbers for `attachment open`. Refresh the list after changing note metadata.
+
+Opening is explicit and uses the Linux desktop's `xdg-open`. An external link opens the original path. A managed file opens as a verified copy with its suggested name in the library's private `attachment-opens` directory under XDG state. Copies remain available after the opener returns so desktop applications can read them. Clear these private copies after closing their applications. The CLI waits for the opener's status. [Desktop opener options](https://man.archlinux.org/man/xdg-open.1.en)
+
+Image capture reads PNG data up to 32 MiB when explicitly invoked. It uses `wl-paste` on Wayland or `xclip` on X11. When clipboard data or the helper is unavailable, the action reports the failure and the same image can be imported from a file. File import, links and search work headlessly. [Wayland clipboard options](https://man.archlinux.org/man/wl-paste.1.en) · [X11 clipboard options](https://man.archlinux.org/man/xclip.1)
+
+File matches come from the attachment records in Markdown and are rebuilt with the index. Use `doctor` to check managed object integrity and `attachment list` to check external paths. Run the keyboard check with `python3 tests/attachments_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"`. [Task 30](../tasks/30.md) covers detachment, Trash and attachment restoration.
 
 ## Move notes to Trash, restore or purge
 

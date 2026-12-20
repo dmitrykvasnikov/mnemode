@@ -816,7 +816,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
     assert_eq!(search("записать выводы"), results);
     assert_eq!(projection(study_path), study);
 
-    for version in [1, 2, 3, 4, 5] {
+    for version in [1, 2, 3, 4, 5, 6] {
         let old = rusqlite::Connection::open(&database).unwrap();
         old.pragma_update(None, "user_version", version).unwrap();
         drop(old);
@@ -825,7 +825,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
         let current: u32 = upgraded
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(current, 6);
+        assert_eq!(current, 7);
         assert_eq!(projection(study_path), study);
     }
     assert_eq!(
@@ -2490,9 +2490,8 @@ fn find_combines_roadmap_queries_on_controlled_sources() {
         ("created:2026-12-16..2026-12-15", "earlier date first"),
         ("modified:0d", "positive duration"),
         ("modified:999999999d", "duration is too large"),
-        ("backup OR has:attachments", "pending Task 29"),
         ("task:waiting", "choose open, completed or all"),
-        ("attachment:pdf", "pending Task 29"),
+        ("attachment:>pdf", "remove the comparison operator"),
         ("typo:value", "unknown field"),
         ("", "enter a word"),
     ] {
@@ -3330,4 +3329,254 @@ fn w6_tasks_require_an_explicit_cli_choice_for_early_completion() {
     success(edit("reopen", &list()[0], &[]));
     assert_eq!(success(run(&["show", note])), ready);
     assert!(!fs::read_to_string(path).unwrap().contains('%'));
+}
+
+#[test]
+fn attachment_import_links_and_search_are_source_backed() {
+    use serde_json::{Value, json};
+
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let make = |title: &str| {
+        success(run(&["note", "new", title, "--text=Тело\n"]))
+            .trim()
+            .to_owned()
+    };
+    let first = make("Первая");
+    let second = make("Вторая");
+    let root = sandbox.0.join("primary");
+    let one = "Отчёт.part";
+    let two = "Копия.bin";
+    let original = b"\x00\xffidentical bytes\n";
+    fs::write(sandbox.0.join(one), original).unwrap();
+    fs::write(sandbox.0.join(two), original).unwrap();
+    success(run(&[
+        "attachment",
+        "import",
+        &first,
+        one,
+        "--title",
+        "Снимок",
+        "--description",
+        "Данные опыта",
+    ]));
+    success(run(&["attachment", "import", &second, two]));
+    success(run(&[
+        "attachment",
+        "link",
+        &first,
+        two,
+        "--title",
+        "Живой путь",
+    ]));
+    let list = |id: &str| -> Vec<Value> {
+        serde_json::from_str(&success(run(&["attachment", "list", id, "--json"]))).unwrap()
+    };
+    let rows = list(&first);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["attachment"]["name"], one);
+    assert_eq!(rows[0]["attachment"]["title"], "Снимок");
+    assert_eq!(rows[0]["attachment"]["description"], "Данные опыта");
+    assert_eq!(list(&second)[0]["attachment"]["name"], two);
+    let digest = rows[0]["attachment"]["sha256"].as_str().unwrap();
+    assert_eq!(
+        rows[0]["attachment"]["sha256"],
+        list(&second)[0]["attachment"]["sha256"]
+    );
+    assert_eq!(fs::read_dir(root.join("files")).unwrap().count(), 1);
+    fs::write(sandbox.0.join(one), b"new data").unwrap();
+    assert_eq!(fs::read(root.join("files").join(digest)).unwrap(), original);
+    assert_eq!(fs::read(sandbox.0.join(two)).unwrap(), original);
+    fs::rename(sandbox.0.join(two), sandbox.0.join("moved.bin")).unwrap();
+    assert_eq!(list(&first)[1]["status"], "missing");
+    let missing = run(&["attachment", "open", &first, "2"]);
+    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
+    assert!(!sandbox.0.join(two).exists());
+    let clipboard = run(&["attachment", "paste-image", &first]);
+    assert!(!clipboard.status.success());
+    assert!(String::from_utf8_lossy(&clipboard.stderr).contains("clipboard"));
+    assert_eq!(list(&first).len(), 2);
+    let find = |query: &str| -> Value {
+        let data: Vec<Value> =
+            serde_json::from_str(&success(run(&["find", "--json", query]))).unwrap();
+        json!(
+            data.iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>()
+        )
+    };
+    assert_eq!(
+        find("has:attachments has:external-attachments"),
+        json!([first])
+    );
+    assert_eq!(
+        find("has:managed-attachments -has:external-attachments"),
+        json!([second])
+    );
+    assert_eq!(find("attachment:СНИМОК"), json!([first]));
+    assert_eq!(find("attachment:\"данные опыта\""), json!([first]));
+    assert_eq!(find("attachment:bin"), find("has:attachments"));
+    let rebuilt = run(&["index", "rebuild"]);
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    assert!(String::from_utf8_lossy(&rebuilt.stdout).contains("index\tcurrent"));
+    assert_eq!(find("attachment:отчёт"), json!([first]));
+}
+
+#[test]
+fn attachment_append_preserves_old_yaml_and_refuses_damaged_copies() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "lib");
+    let note = root.join("notes/monad--a7f3k9m2.md");
+    let original = fs::read_to_string(&note)
+        .unwrap()
+        .replace(
+            "    title: \"Three laws\"\n",
+            "    title: \"Three laws\" # keep title comment\n    x-label: 'особый' # extension\n",
+        )
+        .replace('\n', "\r\n");
+    fs::write(&note, &original).unwrap();
+    let file = fs::read_dir(root.join("files"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bytes = fs::read(&file).unwrap();
+    fs::write(sandbox.0.join("новый.txt"), &bytes).unwrap();
+    let import = || {
+        sandbox.invoke(
+            &[
+                "--library",
+                "lib",
+                "attachment",
+                "import",
+                "a7f3k9m2",
+                "новый.txt",
+            ],
+            None,
+        )
+    };
+
+    fs::write(&file, b"damaged bytes").unwrap();
+    let rejected = import();
+    assert_eq!(rejected.status.code(), Some(4), "{rejected:?}");
+    assert_eq!(fs::read_to_string(&note).unwrap(), original);
+    assert_eq!(fs::read(&file).unwrap(), b"damaged bytes");
+    assert_eq!(fs::read_dir(root.join("files")).unwrap().count(), 1);
+
+    fs::write(&file, &bytes).unwrap();
+    success(import());
+    let published = fs::read_to_string(&note).unwrap();
+    let old_range =
+        &original[original.find("attachments:").unwrap()..original.find("x-reader:").unwrap()];
+    assert!(published.contains(old_range), "{published}");
+    assert!(published.ends_with(&original[original.find("x-reader:").unwrap()..]));
+    assert_eq!(published.lines().count(), published.matches("\r\n").count());
+    success(import());
+    assert_eq!(fs::read_to_string(&note).unwrap(), published);
+    assert_eq!(fs::read_dir(root.join("files")).unwrap().count(), 1);
+}
+
+#[test]
+fn attachment_desktop_helpers_use_literal_paths_and_keep_managed_bytes() {
+    use serde_json::Value;
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "lib"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let note = success(run(&["capture", "тест"]));
+    let note = note.trim();
+    let helpers = sandbox.0.join("helpers");
+    fs::create_dir(&helpers).unwrap();
+    let script = |name: &str, body: &str| {
+        let path = helpers.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let marker = sandbox.0.join("opened");
+    let filename = "файл $(literal).dat";
+    let input = sandbox.0.join(filename);
+    fs::write(&input, b"user file").unwrap();
+    script(
+        "xdg-open",
+        r#"[ "$#" = 1 ] || exit 4
+printf '%s' "$1" > "$OPENED"
+case "$1" in */attachment-opens/*) printf 'changed copy' > "$1" ;; esac"#,
+    );
+    script(
+        "wl-paste",
+        r#"[ "$*" = '--no-newline --type image/png' ] || exit 4
+/bin/cat "$PNG""#,
+    );
+    script(
+        "xclip",
+        r#"[ "$*" = '-selection clipboard -out -target image/png' ] || exit 4
+/bin/cat "$PNG""#,
+    );
+    let png = sandbox.0.join("image");
+    let image = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\
+                  \x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90\x77\x53\
+                  \xde\x00\x00\x00\x0cIDAT\x78\x9c\x63\x10\x34\x0e\x05\
+                  \x00\x00\xf2\x00\x9a\x8a\x08\xe5\x19\x00\x00\x00\x00IEND\xae\x42\x60\x82";
+    fs::write(&png, image).unwrap();
+    let desktop = |args: &[&str], wayland| {
+        let mut command = vec!["--library", "lib", "attachment"];
+        command.extend_from_slice(args);
+        sandbox
+            .command(&command)
+            .env(
+                if wayland {
+                    "WAYLAND_DISPLAY"
+                } else {
+                    "DISPLAY"
+                },
+                "fixture",
+            )
+            .env("PATH", &helpers)
+            .env("PNG", &png)
+            .env("OPENED", &marker)
+            .output()
+            .unwrap()
+    };
+    success(desktop(&["import", note, filename], true));
+    success(desktop(&["link", note, filename], true));
+    success(desktop(&["paste-image", note], true));
+    success(desktop(&["paste-image", note, "--title", "X11"], false));
+    assert!(!marker.exists());
+    let rows: Vec<Value> =
+        serde_json::from_str(&success(run(&["attachment", "list", note, "--json"]))).unwrap();
+    assert_eq!(rows.len(), 4);
+    let files = sandbox.0.join("lib/files");
+    assert_eq!(fs::read_dir(&files).unwrap().count(), 2);
+    let stored = |row: usize| {
+        fs::read(files.join(rows[row]["attachment"]["sha256"].as_str().unwrap())).unwrap()
+    };
+    assert_eq!(stored(2), image);
+    assert_eq!(stored(3), image);
+    success(desktop(&["open", note, "2"], true));
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap(),
+        input.to_str().unwrap()
+    );
+    success(desktop(&["open", note, "1"], true));
+    let passed = PathBuf::from(fs::read_to_string(&marker).unwrap());
+    assert_eq!(passed.file_name().unwrap(), filename);
+    assert!(passed.starts_with(sandbox.0.join("state")));
+    assert_eq!(fs::read(passed).unwrap(), b"changed copy");
+    assert_eq!(stored(0), b"user file");
+    assert_eq!(fs::read(input).unwrap(), b"user file");
+    fs::write(&png, "текст").unwrap();
+    let bad_image = desktop(&["paste-image", note], true);
+    assert!(!bad_image.status.success());
+    assert_eq!(fs::read_dir(&files).unwrap().count(), 2);
 }

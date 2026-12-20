@@ -33,6 +33,16 @@ fn writer() {
     }
     let library = Library::open("library").unwrap();
     match std::env::var("MN_TEST_ACTION").unwrap().as_str() {
+        "attach" => {
+            library
+                .add_attachment(
+                    &library.inbox().unwrap(),
+                    crate::AttachmentInput::Import(std::path::Path::new("файл.bin")),
+                    None,
+                    None,
+                )
+                .unwrap();
+        }
         "capture" => {
             library.capture("Предложение").unwrap();
         }
@@ -452,6 +462,54 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn interrupted_attachment_publishes_bytes_before_its_reference_and_retries_once() {
+    use crate::{AttachmentInput, AttachmentTarget, domain::checksum};
+
+    for (point, committed) in [
+        ("attachment-ready", false),
+        ("published", false),
+        ("committed", true),
+    ] {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("library");
+        let source = fixture.0.join("файл.bin");
+        let bytes = b"attachment\x00\xff";
+        fs::write(&source, bytes).unwrap();
+        fixture.kill("attach", point);
+        for _ in 0..2 {
+            let recovered = Library::open(&root).unwrap();
+            assert_eq!(
+                recovered.inbox().unwrap().attachments().len(),
+                usize::from(committed)
+            );
+            assert_eq!(
+                fs::read(root.join("files").join(checksum(bytes))).unwrap(),
+                bytes
+            );
+        }
+        let library = Library::open(&root).unwrap();
+        for _ in 0..2 {
+            let note = library
+                .add_attachment(
+                    &library.inbox().unwrap(),
+                    AttachmentInput::Import(&source),
+                    None,
+                    None,
+                )
+                .unwrap();
+            let [Ok(attachment)] = note.attachments() else {
+                panic!("expected one reference")
+            };
+            assert!(
+                matches!(&attachment.target, AttachmentTarget::Managed { sha256, .. } if sha256 == &checksum(bytes))
+            );
+        }
+        assert_eq!(fs::read_dir(root.join("files")).unwrap().count(), 1);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
     }
 }
 

@@ -1,3 +1,4 @@
+mod attachments;
 mod links;
 mod manage;
 mod search;
@@ -19,6 +20,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
+pub(in crate::tui) use attachments::attachment_inspector_rows;
 pub(in crate::tui) use links::{backlink_rows, broken_rows, missing_rows};
 pub(in crate::tui) use manage::{
     metadata_rows, reference_rows, related_rows, tag_actions, trash_row,
@@ -37,6 +39,7 @@ pub(in crate::tui) enum Command {
     Related,
     Backlinks,
     References,
+    Attachments,
     TrashNote,
     SearchOptions,
     Bookmark,
@@ -61,6 +64,7 @@ impl Command {
                 | Related
                 | Backlinks
                 | References
+                | Attachments
                 | TrashNote
                 | Refile
                 | ExtractSelection
@@ -103,6 +107,7 @@ pub(super) const COMMANDS: &[(views::Command, &str)] = {
         (views::Command::Knowledge(Related), "Related notes"),
         (views::Command::Knowledge(Backlinks), "Backlinks"),
         (views::Command::Knowledge(References), "References"),
+        (views::Command::Knowledge(Attachments), "Attachments"),
         (views::Command::Knowledge(TrashNote), "Move note to Trash"),
         (views::Command::Knowledge(SearchOptions), "Search options"),
         (views::Command::Knowledge(Bookmark), "Toggle bookmark"),
@@ -120,6 +125,7 @@ pub(in crate::tui) struct Jump {
 #[derive(Clone)]
 pub(in crate::tui) enum Action {
     SearchOptions,
+    Attachment(attachments::Action),
     Search(search::Action),
     Link(links::Action),
     Manage(manage::Action),
@@ -129,6 +135,7 @@ pub(in crate::tui) enum Action {
 }
 
 enum Submit {
+    Attachment(attachments::Submit),
     Search(search::Submit),
     Link(links::Submit),
     Manage(manage::Submit),
@@ -238,6 +245,7 @@ impl Workspace {
             }
             FollowLink | InsertLink | EditLink => self.link_command(command),
             SearchOptions => self.search_options(),
+            Attachments => self.attachments_menu(),
             Refile | ExtractSelection | ExtractSection | PromoteNote | MergeNote | UndoTransfer => {
                 self.transfer_command(command)
             }
@@ -250,6 +258,7 @@ impl Workspace {
         self.message.clear();
         let result = match action {
             Action::SearchOptions => self.search_options(),
+            Action::Attachment(choice) => self.attachment_action(choice),
             Action::Search(action) => self.search_action(action),
             Action::Link(action) => self.link_action(action),
             Action::Manage(action) => self.manage_action(action),
@@ -412,6 +421,7 @@ impl Workspace {
                         Submit::Manage(submit) => self.submit_manage(submit, &values),
                         Submit::Search(submit) => self.submit_search(submit, &values),
                         Submit::Link(submit) => self.submit_link(submit, &values),
+                        Submit::Attachment(choice) => self.submit_attachment(choice, &values),
                         Submit::TaskFilters => self.submit_task_filters(&values),
                     };
                     if let Err(error) = result {

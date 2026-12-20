@@ -539,12 +539,7 @@ pub(super) fn inspector(
         2 => knowledge::related_rows(library, id)?,
         3 => knowledge::backlink_rows(library, id)?,
         4 => knowledge::reference_rows(library, id)?,
-        5 => library
-            .inspect_metadata(id, 0)?
-            .managed
-            .into_iter()
-            .map(Row::text)
-            .collect(),
+        5 => knowledge::attachment_inspector_rows(&note.base),
         _ => unreachable!("inspector tab"),
     };
     Ok(View::new(INSPECTOR_TABS[tab], rows))

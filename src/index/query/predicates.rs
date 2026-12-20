@@ -4,7 +4,7 @@ use super::{
     syntax::{decode, diagnostic},
 };
 use crate::{
-    Error,
+    AttachmentTarget, Error,
     domain::name_key,
     format::companion::Companion,
     index::{IndexedNote, LinkTarget, NoteKind, Snapshot, TaskState},
@@ -27,7 +27,6 @@ enum Has {
     Indexed(fn(&IndexedNote) -> bool),
     BrokenLinks,
     Tasks(TaskState),
-    Pending(&'static str),
 }
 
 const HAS: &[(&str, Has)] = &[
@@ -40,14 +39,32 @@ const HAS: &[(&str, Has)] = &[
     ("tasks", Has::Tasks(TaskState::All)),
     ("open-tasks", Has::Tasks(TaskState::Open)),
     ("completed-tasks", Has::Tasks(TaskState::Completed)),
-    ("attachments", Has::Pending("29")),
-    ("managed-attachments", Has::Pending("29")),
-    ("external-attachments", Has::Pending("29")),
+    (
+        "attachments",
+        Has::Indexed(|note| !note.data.attachments.is_empty()),
+    ),
+    (
+        "managed-attachments",
+        Has::Indexed(|note| {
+            note.data
+                .attachments
+                .iter()
+                .any(|entry| matches!(entry.target, AttachmentTarget::Managed { .. }))
+        }),
+    ),
+    (
+        "external-attachments",
+        Has::Indexed(|note| {
+            note.data
+                .attachments
+                .iter()
+                .any(|entry| matches!(entry.target, AttachmentTarget::External { .. }))
+        }),
+    ),
 ];
 
 pub fn has_predicates() -> impl Iterator<Item = &'static str> {
-    HAS.iter()
-        .filter_map(|(name, kind)| (!matches!(kind, Has::Pending(_))).then_some(*name))
+    HAS.iter().map(|(name, _)| *name)
 }
 
 fn tasks(state: TaskState) -> Predicate<'static> {
@@ -160,13 +177,6 @@ impl<'a> Scope<'a> {
                             .collect();
                         Box::new(move |note| broken.contains(note.data.id.as_str()))
                     }
-                    Has::Pending(task) => {
-                        return Err(diagnostic(
-                            self.query,
-                            value_span,
-                            format!("has:{value} is pending Task {task}"),
-                        ));
-                    }
                 }
             }
             "is" | "status" => match value.to_ascii_lowercase().as_str() {
@@ -234,11 +244,18 @@ impl<'a> Scope<'a> {
             }
             "task" | "tasks" => tasks(value.parse().map_err(problem)?),
             "attachment" | "attachments" => {
-                return Err(diagnostic(
-                    self.query,
-                    span,
-                    format!("{field}: is pending Task 29"),
-                ));
+                let key = attachment_key(&value).map_err(problem)?;
+                Box::new(move |note| {
+                    note.data.attachments.iter().any(|entry| {
+                        std::iter::once(entry.target.name())
+                            .chain(entry.title.as_deref())
+                            .chain(entry.description.as_deref())
+                            .any(|value| {
+                                attachment_key(value)
+                                    .is_ok_and(|candidate| candidate.contains(&key))
+                            })
+                    })
+                })
             }
             _ => {
                 let property = if field.starts_with("prop.") {
@@ -329,4 +346,8 @@ fn links_to(note: &IndexedNote, target: &str) -> bool {
         .links
         .iter()
         .any(|link| matches!(&link.target, LinkTarget::Note { id, .. } if id == target))
+}
+
+fn attachment_key(value: &str) -> Result<String, &'static str> {
+    name_key(&value.split_whitespace().collect::<Vec<_>>().join(" "))
 }

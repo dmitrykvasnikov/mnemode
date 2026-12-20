@@ -70,9 +70,13 @@ pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
 }
 
 pub(crate) fn checksum(bytes: &[u8]) -> String {
+    hex_digest(&digest(bytes))
+}
+
+pub(crate) fn hex_digest(bytes: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut result = String::with_capacity(64);
-    for byte in digest(bytes) {
+    for &byte in bytes {
         result.push(char::from(HEX[usize::from(byte >> 4)]));
         result.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }

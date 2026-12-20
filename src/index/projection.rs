@@ -1,6 +1,6 @@
 use super::query::indexed_words;
 use crate::{
-    PropertyType, PropertyValue,
+    Attachment, PropertyType, PropertyValue,
     format::note::Document,
     markdown::{
         DiagnosticKind, Markdown, NativeTarget, NodeKind, SourceMap, Span, TaskKind, TaskProgress,
@@ -77,6 +77,7 @@ pub struct NoteData {
     pub links: Vec<Link>,
     pub tasks: Vec<Task>,
     pub managed: Vec<String>,
+    pub attachments: Vec<Attachment>,
     pub(super) prose: Vec<Prose>,
     pub(crate) problems: Vec<String>,
     pub(crate) metadata_complete: bool,
@@ -112,6 +113,17 @@ impl NoteData {
             problem(&detail);
             Vec::new()
         });
+        let attachments = doc
+            .attachments
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Ok(attachment) => Some(attachment),
+                Err(detail) => {
+                    problem(&detail);
+                    None
+                }
+            })
+            .collect();
         for diagnostic in &markdown.diagnostics {
             let kind = match diagnostic.kind {
                 DiagnosticKind::DuplicateAnchor => "duplicate anchor",
@@ -232,6 +244,7 @@ impl NoteData {
                 links,
                 tasks,
                 managed,
+                attachments,
                 prose: prose_regions,
                 problems,
                 metadata_complete,
