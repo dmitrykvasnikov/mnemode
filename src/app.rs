@@ -1,5 +1,10 @@
 mod attachments;
+mod managed;
 pub use attachments::{AttachmentInput, AttachmentRow, AttachmentStatus};
+pub use managed::{AttachmentAction, AttachmentPreview};
+pub(crate) use managed::{
+    check_removals, group_pins, revision_moves, validate_revision_moves, validate_trash_moves,
+};
 mod capture;
 mod discovery;
 pub use capture::{

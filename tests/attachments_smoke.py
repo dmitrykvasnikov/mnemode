@@ -74,9 +74,78 @@ def attachments(args):
     assert not second.exists()
     assert cli(args, "show", note).endswith(body.encode())
 
+    key = rows[0]["attachment"]["sha256"]
+    cli(args, "attachment", "detach", other, "1")
+    with editor(args) as term:
+        command(term, "Attachments")
+        select(term, "Detach 1. Таблица.data")
+        select(term, "Confirm detach")
+        term.expect_screen("Attachment detached")
+        assert (root / "trash" / "files" / key).read_bytes() == first.read_bytes()
+        assert not files[0].exists()
+        select(term, "File Trash")
+        select(term, key[:24])
+        select(term, "Restore to this note")
+        term.expect_screen("> Basename")
+        term.paste("Восстановлено.data")
+        term.send(ENTER)
+        term.expect_screen("Attachment restored")
+        term.expect_screen("Восстановлено.data [managed]")
+        term.send(ESCAPE)
+        term.expect_screen("F1 Commands")
+        term.send(QUIT)
+        term.finish()
+    assert files[0].read_bytes() == first.read_bytes()
+    assert not (root / "trash" / "files" / key).exists()
+    assert not second.exists()
+
+
+def removal(args):
+    root = Path(args[-1])
+    cli(args, "library", "create")
+    note = cli(args, "capture", "Проверка").decode().strip()
+    path = root.parent / "Источник"
+    path.write_bytes(b"original")
+    cli(args, "attachment", "import", note, str(path))
+    op = cli(args, "attachment", "detach", note, "1", "--revision-limit", "1").decode().strip()
+    key = json.loads(cli(args, "attachment", "trash"))[0]["sha256"]
+    trash = root / "trash" / "files" / key
+    with editor(args) as term:
+        command(term, "Attachments")
+        for stage in ("expire", "purge"):
+            select(term, "File Trash")
+            select(term, key[:24])
+            select(term, "Review permanent removal")
+            term.expect_screen("Permanently delete the file")
+            if stage == "expire":
+                term.expect_screen("Blocked until")
+                select(term, "Review expiry of " + op)
+                term.expect_screen("Permanently lose undo and restore")
+                term.expect_screen("Revision note " + note)
+            select(term, "Continue to confirmation")
+            term.expect_screen("> Type ID above")
+            term.send(ENTER)
+            term.expect_screen("Type the full displayed ID")
+            assert trash.read_bytes() == path.read_bytes()
+            term.paste(op if stage == "expire" else key)
+            term.send(ENTER)
+            if stage == "expire":
+                term.expect_screen("Revision expired")
+                assert trash.is_file()
+            else:
+                term.expect_screen("File permanently removed")
+                assert not trash.exists()
+        term.send(ESCAPE)
+        term.expect_screen("F1 Commands")
+        term.send(QUIT)
+        term.finish()
+    assert path.read_bytes() == b"original"
+
 
 if __name__ == "__main__":
     binary = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory(prefix="mnemode-attachments-") as directory:
         attachments([binary, "--library", str(Path(directory) / "library")])
+    with tempfile.TemporaryDirectory(prefix="mnemode-removal-") as directory:
+        removal([binary, "--library", str(Path(directory) / "library")])
     print("Attachment keyboard smoke passed")

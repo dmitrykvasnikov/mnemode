@@ -8,15 +8,15 @@ mod local;
 mod store;
 
 pub use app::{
-    AppliedTransfer, AttachmentInput, AttachmentRow, AttachmentStatus, Bookmark, BranchEdit,
-    BranchPreview, CaptureDestination, CapturePreview, CaptureRequest, Captured, ChangeSet,
-    FallbackChange, FallbackPreview, FolderView, HeadingSelection, Library, LinkChoice, LinkEdit,
-    LinkSelection, ManagedUsage, MergeChoices, MergeConflict, MergeNote, MergeOverview,
-    MergePreview, MergeSide, NavigationImpact, Note, NoteCandidate, NoteEdit, RelatedAction,
-    RelatedEdit, Revision, RevisionCompanion, RevisionEntry, RevisionPreview, SwitchMatch,
-    TagAction, TagPreview, TaskChange, TaskEdit, TaskSelection, TemplateChoice, TemplateInfo,
-    Transfer, TransferPreview, TransferRange, TrashAction, TrashImpact, TrashNote, TrashPreview,
-    TrashRestore, TrashSource, early_message,
+    AppliedTransfer, AttachmentAction, AttachmentInput, AttachmentPreview, AttachmentRow,
+    AttachmentStatus, Bookmark, BranchEdit, BranchPreview, CaptureDestination, CapturePreview,
+    CaptureRequest, Captured, ChangeSet, FallbackChange, FallbackPreview, FolderView,
+    HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, ManagedUsage, MergeChoices,
+    MergeConflict, MergeNote, MergeOverview, MergePreview, MergeSide, NavigationImpact, Note,
+    NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion,
+    RevisionEntry, RevisionPreview, SwitchMatch, TagAction, TagPreview, TaskChange, TaskEdit,
+    TaskSelection, TemplateChoice, TemplateInfo, Transfer, TransferPreview, TransferRange,
+    TrashAction, TrashImpact, TrashNote, TrashPreview, TrashRestore, TrashSource, early_message,
 };
 pub use error::Error;
 pub use format::companion::SavedSearch;

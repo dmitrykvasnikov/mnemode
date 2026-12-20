@@ -44,6 +44,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | `library open` | Opens the selected library's Inbox in a terminal. |
 | `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox or the configured quick capture note. Prints the full note ID. An omitted argument reads stdin through EOF. |
 | [Capture variants and templates](#capture-and-template-preview) | Capture tasks and notes, append to a chosen note and make new copies from templates. |
+| [`attachment`](#attach-and-open-files) | Import, link, list, open, detach and [recover files](RECOVERY.md). |
 | [`tasks`](#find-and-edit-tasks) | List explicit tasks and complete or reopen a reviewed task in its source note. |
 | `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
@@ -409,7 +410,7 @@ Create `/Теория` and `/Практика` in a disposable library. Create a
 
 The [knowledge smoke test](../tests/knowledge_smoke.py) runs these workflows and checks CLI parity. If a passage's source changes after a results or reference view opens, rerun the query or reopen the reference list before jumping again.
 
-Use the CLI for bulk fallback refresh previews, unlinked mention discovery and binding, explicit saved-query rewrites during folder moves, or purging all of Trash. The TUI resolves one reviewed occurrence at a time. Reference entries open for editing inside Mnemode. Use [section actions](#navigate-and-restructure-sections) to reorganize headings within a note. Use [merge and demotion](#merge-notes-and-demote-folders) to combine colliding notes or turn an overview back into a regular note. [Task 38](../tasks/38.md) covers smart-folder placement. See the [Task 20 handoff](../sessions/20.md) for remaining limits.
+Use the CLI for bulk fallback refresh previews, unlinked mention discovery and binding, explicit saved-query rewrites during folder moves, or purging all trashed notes. The TUI resolves one reviewed occurrence at a time. Reference entries open for editing inside Mnemode. Use [section actions](#navigate-and-restructure-sections) to reorganize headings within a note. Use [merge and demotion](#merge-notes-and-demote-folders) to combine colliding notes or turn an overview back into a regular note. [Task 38](../tasks/38.md) covers smart-folder placement. See the [Task 20 handoff](../sessions/20.md) for remaining limits.
 
 ## Recover an interrupted edit
 
@@ -449,9 +450,9 @@ The shared Rust API lives in `src/lib.rs`. `Library::create` takes a fresh path 
 
 Pass a slice of snapshot and `NoteEdit` pairs to `Library::edit_notes`. The returned `ChangeSet` contains snapshots in input order and one operation ID, or no ID for a no-op. Use `revisions`, `preview_revision`, `undo_revision`, `restore_revision` and `restore_before` for the same operations as the CLI. Configure a handle with `with_revision_limit`. The editor calls `autosave` only for idle saves.
 
-`revision_pins` reports managed digests on either side of retained revisions after pending recovery. It never follows external paths or deletes files. Treat any error as an incomplete inventory. Managed-file purge must recheck references under its own write lock, including active notes, Trash and any new pending work.
+`revision_pins` reports managed digests on either side of retained revisions after pending recovery. It never follows external paths or deletes files. Treat any error as an incomplete inventory. Use `detach_attachment`, `attachment_trash` and `restore_attachment` for file recovery. Pair `preview_attachment` with `apply_attachment` after confirmation to expire a revision or purge a file. The store recovers pending work first and rechecks active notes, Trash and history under the write lock.
 
-Run these checks using disposable libraries. The kill barriers exist only in the unit-test build. The store requires Linux no-replace rename, atomic exchange, file locking and directory sync. Keep history and the journal on the same filesystem.
+Run these checks using disposable libraries. The kill barriers exist only in the unit-test build. The store requires Linux no-replace rename, atomic exchange, file locking and directory sync. Keep history, managed files, Trash and the journal on the same filesystem.
 
 ```sh
 cargo test --frozen --lib store::crash_tests
@@ -699,7 +700,21 @@ Opening is explicit and uses the Linux desktop's `xdg-open`. An external link op
 
 Image capture reads PNG data up to 32 MiB when explicitly invoked. It uses `wl-paste` on Wayland or `xclip` on X11. When clipboard data or the helper is unavailable, the action reports the failure and the same image can be imported from a file. File import, links and search work headlessly. [Wayland clipboard options](https://man.archlinux.org/man/wl-paste.1.en) · [X11 clipboard options](https://man.archlinux.org/man/xclip.1)
 
-File matches come from the attachment records in Markdown and are rebuilt with the index. Use `doctor` to check managed object integrity and `attachment list` to check external paths. Run the keyboard check with `python3 tests/attachments_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"`. [Task 30](../tasks/30.md) covers detachment, Trash and attachment restoration.
+File matches come from the attachment records in Markdown and are rebuilt with the index. Use `doctor` to check managed object integrity and `attachment list` to check external paths. Run the keyboard check with `python3 tests/attachments_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"`. See [attachment recovery](RECOVERY.md) for all lifecycle commands and failure cases.
+
+### Detach and recover files
+
+Run `attachment detach NOTE NUMBER` with the one-based number from `attachment list NOTE --json`. Pass `--expect NOTE_SHA256` to bind the number to that listing. Detach prints a revision ID. The last active reference moves managed bytes to file Trash. External originals stay untouched. In the terminal use **Attachments → Detach**.
+
+Use `attachment trash` to inspect counts and `attachment restore NOTE SHA256` to recover a file for an existing entry. Add `--name BASENAME` to attach it to a new destination. **Attachments → File Trash** offers individual recovery and permanent removal. Retained history blocks file purge. Read [expiry and backup consequences](RECOVERY.md#undo-expiry-and-permanent-removal) before removing any history.
+
+Run W7 and the interruption checks with disposable libraries.
+
+```sh
+cargo test --frozen --test cli attachment_
+cargo test --frozen --lib store::crash_tests
+python3 tests/attachments_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
+```
 
 ## Move notes to Trash, restore or purge
 
@@ -720,4 +735,4 @@ In a terminal, `trash move NOTE` and `trash purge NOTE` show the preview and ask
 
 Moving a note clears its overview and default-template assignments. The Inbox note is required. Restore preserves the body, creation time, anchors and unknown fields. Restore into an available home without changing the title to recover the exact source bytes. Set folder roles again explicitly if needed. Links to the restored ID resolve again. After purge, `link broken` lists affected inline links and `link backlinks ID` can still inspect metadata references. Title-only links stay in `link missing` until explicitly resolved. Purge reserves removed IDs, leaves retained revisions readable and covers note Trash only.
 
-Managed-file counts describe the current library. `active_notes` includes templates, `trashed_notes` counts restorable sources and `retained_revisions` counts each group once if either image references the digest. The note commands preserve managed and external bytes. Restore reports referenced bytes in `trash/files/` for individual recovery and flags missing bytes. [Task 30](../tasks/30.md) integrates managed-file moves, individual restore and purge with these counts.
+Managed-file counts describe the current library. `active_notes` includes templates, `trashed_notes` counts restorable sources and `retained_revisions` counts each group once if either image references the digest. The move preview lists files losing their last active reference in `move_to_trash`. Restore reports referenced bytes in `trash/files/` for [individual recovery](RECOVERY.md) and flags missing or damaged bytes. Purging a note preserves managed bytes and retained revisions.

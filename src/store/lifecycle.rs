@@ -193,6 +193,7 @@ impl Directory {
         &self,
         library: &str,
         kind: Lifecycle,
+        moves: Vec<super::managed::ManagedMove>,
         files: Vec<LifecycleFile<'_>>,
         companion: Option<CompanionVersion>,
     ) -> Result<String, Error> {
@@ -228,7 +229,7 @@ impl Directory {
             &operation,
             &changes,
             &data,
-            Publication::Lifecycle(kind),
+            Publication::Lifecycle(kind, moves),
         )?;
         Ok(operation)
     }

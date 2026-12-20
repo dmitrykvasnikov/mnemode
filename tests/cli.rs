@@ -3580,3 +3580,387 @@ case "$1" in */attachment-opens/*) printf 'changed copy' > "$1" ;; esac"#,
     assert!(!bad_image.status.success());
     assert_eq!(fs::read_dir(&files).unwrap().count(), 2);
 }
+
+#[test]
+fn attachment_w7_shared_bytes_survive_detach_restore_history_and_rebuild() {
+    use serde_json::Value;
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let ok = |args: &[&str]| success(run(args)).trim().to_owned();
+    let read = |args: &[&str]| serde_json::from_str::<Value>(&ok(args)).unwrap();
+    ok(&["library", "create"]);
+    let a = ok(&["note", "new", "Один", "--text=Раз"]);
+    let b = ok(&["note", "new", "Два", "--text=Два"]);
+    let original = b"\0\xffshared\n";
+    for (id, name) in [(&a, "Книга.pdf"), (&b, "Другой.pdf")] {
+        fs::write(sandbox.0.join(name), original).unwrap();
+        ok(&["attachment", "import", id, name]);
+    }
+    ok(&["attachment", "link", &a, "Книга.pdf"]);
+    let list = |id: &str| read(&["attachment", "list", id, "--json"]);
+    let rows = list(&a);
+    let key = rows[0]["attachment"]["sha256"].as_str().unwrap();
+    let root = sandbox.0.join("primary");
+    let live = root.join("files").join(key);
+    let trash = root.join("trash/files").join(key);
+    assert_eq!(fs::read_dir(root.join("files")).unwrap().count(), 1);
+    let shared = read(&["trash", "preview", "move", &a]);
+    assert_eq!(shared["managed_files"][0]["active_notes"], 2);
+    assert_eq!(shared["move_to_trash"], serde_json::json!([]));
+    assert!(run(&["index", "rebuild"]).status.success());
+    assert_eq!(read(&["trash", "preview", "move", &a]), shared);
+    assert_eq!(
+        read(&["find", "--json", "has:managed-attachments"])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let first_detach = ok(&["attachment", "detach", &a, "1"]);
+    fs::write(&live, b"corrupt").unwrap();
+    assert_eq!(
+        run(&["history", "undo", &first_detach]).status.code(),
+        Some(4)
+    );
+    assert_eq!(fs::read(&live).unwrap(), b"corrupt");
+    fs::write(&live, original).unwrap();
+
+    assert_eq!(list(&a)[0]["attachment"]["kind"], "external");
+    assert_eq!(list(&b)[0]["status"], "available");
+    assert_eq!(fs::read(&live).unwrap(), original);
+    assert!(!trash.exists());
+    ok(&["attachment", "detach", &a, "1"]);
+    let op = ok(&["attachment", "detach", &b, "1"]);
+    assert!(list(&b).as_array().unwrap().is_empty());
+    assert!(!live.exists());
+    assert_eq!(fs::read(&trash).unwrap(), original);
+    let usage = || read(&["attachment", "trash"]);
+    let counts = usage();
+    assert_eq!(counts[0]["sha256"], key);
+    assert_eq!(counts[0]["active_notes"], 0);
+    assert_eq!(counts[0]["retained_revisions"], 5);
+    fs::write(&trash, b"corrupt").unwrap();
+    let report = run(&["doctor"]);
+    assert!(
+        String::from_utf8_lossy(&report.stderr)
+            .contains(&format!("missing or damaged managed attachment {key}"))
+    );
+    assert_eq!(
+        run(&["attachment", "import", &b, "Книга.pdf"])
+            .status
+            .code(),
+        Some(4)
+    );
+    assert_eq!(fs::read(&trash).unwrap(), b"corrupt");
+    assert!(!live.exists());
+    fs::write(&trash, original).unwrap();
+    let rebuilt = run(&["index", "rebuild"]);
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    assert!(String::from_utf8_lossy(&rebuilt.stdout).contains("index\tcurrent"));
+    assert_eq!(usage(), counts);
+    assert_eq!(
+        read(&["find", "--json", "has:attachments"]),
+        serde_json::json!([])
+    );
+    let undo = ok(&["history", "undo", &op]);
+    assert_eq!(list(&b)[0]["status"], "available");
+    assert_eq!(fs::read(&live).unwrap(), original);
+    assert!(!trash.exists());
+    ok(&["history", "undo", &undo]);
+    assert!(!live.exists());
+    ok(&[
+        "attachment",
+        "restore",
+        &a,
+        key,
+        "--name",
+        "Восстановлено.pdf",
+    ]);
+    assert_eq!(list(&a)[0]["attachment"]["name"], "Восстановлено.pdf");
+    assert!(!trash.exists());
+    ok(&["attachment", "detach", &a, "1"]);
+    ok(&["attachment", "import", &b, "Книга.pdf"]);
+    assert_eq!(fs::read(&live).unwrap(), original);
+    assert!(!trash.exists());
+    assert_eq!(list(&b)[0]["status"], "available");
+    for name in ["Книга.pdf", "Другой.pdf"] {
+        assert_eq!(fs::read(sandbox.0.join(name)).unwrap(), original);
+    }
+}
+
+#[test]
+fn attachment_note_trash_restores_one_verified_file_at_a_time() {
+    use serde_json::Value;
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "lib"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let ok = |args: &[&str]| success(run(args)).trim().to_owned();
+    let read = |args: &[&str]| serde_json::from_str::<Value>(&ok(args)).unwrap();
+    ok(&["library", "create"]);
+    let id = ok(&["note", "new", "Заметка", "--text=Тело"]);
+    for name in ["А", "Б"] {
+        fs::write(sandbox.0.join(name), name).unwrap();
+        ok(&["attachment", "import", &id, name]);
+    }
+    let list = || read(&["attachment", "list", &id, "--json"]);
+    let rows = list();
+    let key = rows[0]["attachment"]["sha256"].as_str().unwrap();
+    let plan = read(&["trash", "preview", "move", &id]);
+    ok(&[
+        "trash",
+        "move",
+        &id,
+        "--expect",
+        plan["expected"].as_str().unwrap(),
+    ]);
+    let trash = sandbox.0.join("lib/trash/files").join(key);
+    assert!(trash.exists());
+    let restored = run(&["trash", "restore", &id]);
+    assert!(restored.status.success());
+    assert!(
+        String::from_utf8_lossy(&restored.stderr)
+            .contains(&format!("attachment restore {id} {key}"))
+    );
+    assert_eq!(list()[0]["status"], "trashed");
+    let doctor = run(&["doctor"]);
+    assert!(
+        String::from_utf8_lossy(&doctor.stderr).contains(&format!("attachment restore {id} {key}"))
+    );
+    fs::write(&trash, "изменено").unwrap();
+    assert_eq!(list()[0]["status"], "unavailable");
+    assert_eq!(
+        run(&["attachment", "restore", &id, key]).status.code(),
+        Some(4)
+    );
+    assert_eq!(fs::read_to_string(&trash).unwrap(), "изменено");
+    fs::write(&trash, "А").unwrap();
+    ok(&["attachment", "restore", &id, key]);
+    assert_eq!(list()[0], rows[0]);
+    assert_eq!(list()[1]["status"], "trashed");
+    assert!(!trash.exists());
+    let second_key = rows[1]["attachment"]["sha256"].as_str().unwrap();
+    // An identical import can repair the existing reference without adding a row.
+    ok(&["attachment", "import", &id, "Б"]);
+    assert_eq!(list(), rows);
+    assert!(!sandbox.0.join("lib/trash/files").join(second_key).exists());
+    for action in ["move", "purge"] {
+        let plan = read(&["trash", "preview", action, &id]);
+        let mut args = vec![
+            "trash",
+            action,
+            &id,
+            "--expect",
+            plan["expected"].as_str().unwrap(),
+        ];
+        if action == "purge" {
+            args.push("--confirm");
+        }
+        ok(&args);
+    }
+    let protected = read(&["attachment", "preview", "purge", key]);
+    assert_eq!(protected["trashed_notes"], serde_json::json!([]));
+    assert!(protected["blocked"].is_string());
+    assert_eq!(fs::read_to_string(&trash).unwrap(), "А");
+}
+
+#[test]
+fn attachment_purge_requires_explicit_history_expiry_and_fresh_review() {
+    use serde_json::Value;
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "lib"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let ok = |args: &[&str]| success(run(args)).trim().to_owned();
+    let preview = |action: &str, id: &str| {
+        serde_json::from_str::<Value>(&ok(&["attachment", "preview", action, id])).unwrap()
+    };
+    ok(&["library", "create"]);
+    let id = ok(&["note", "new", "История", "--text=Тело"]);
+    fs::write(sandbox.0.join("тест"), "Содержимое").unwrap();
+    ok(&["attachment", "import", &id, "тест"]);
+    let key = fs::read_dir(sandbox.0.join("lib/files"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .into_string()
+        .unwrap();
+    let move_plan: Value = serde_json::from_str(&ok(&["trash", "preview", "move", &id])).unwrap();
+    ok(&[
+        "trash",
+        "move",
+        &id,
+        "--expect",
+        move_plan["expected"].as_str().unwrap(),
+    ]);
+    let trash = sandbox.0.join("lib/trash/files").join(&key);
+    let pinned = preview("purge", &key);
+    assert_eq!(pinned["trashed_notes"][0], id);
+    let op = pinned["revisions"][0].as_str().unwrap();
+    let token = pinned["expected"].as_str().unwrap();
+    let purge = |token, backup| {
+        run(&[
+            "attachment",
+            "purge",
+            &key,
+            "--expect",
+            token,
+            "--confirm",
+            "--backup",
+            backup,
+        ])
+    };
+    assert_eq!(purge(token, "blocked").status.code(), Some(4));
+    assert!(!sandbox.0.join("blocked").exists());
+    let expiry = preview("expire", op);
+    assert_eq!(expiry["revision_notes"][0], id);
+    assert_eq!(expiry["managed_files"][0]["sha256"], key);
+    assert!(expiry["warning"].as_str().unwrap().contains("undo"));
+    let expiry_token = expiry["expected"].as_str().unwrap();
+    assert_eq!(
+        run(&["attachment", "expire", op, "--expect", expiry_token])
+            .status
+            .code(),
+        Some(2)
+    );
+    ok(&[
+        "attachment",
+        "expire",
+        op,
+        "--expect",
+        expiry_token,
+        "--confirm",
+        "--backup",
+        "revision-copy",
+    ]);
+    assert!(
+        sandbox
+            .0
+            .join("revision-copy/revision/revision.json")
+            .exists()
+    );
+    assert_eq!(run(&["history", "preview", op]).status.code(), Some(3));
+    assert!(trash.exists());
+    assert_eq!(purge(token, "stale").status.code(), Some(4));
+    let plan = preview("purge", &key);
+    let token = plan["expected"].as_str().unwrap();
+    assert_eq!(
+        run(&["attachment", "purge", &key, "--expect", token])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(!purge(token, "lib/invalid").status.success());
+    assert!(trash.exists());
+    let restored = run(&["trash", "restore", &id]);
+    assert!(restored.status.success());
+    let active = preview("purge", &key);
+    assert_eq!(active["active_notes"][0], id);
+    assert_eq!(
+        purge(active["expected"].as_str().unwrap(), "blocked")
+            .status
+            .code(),
+        Some(4)
+    );
+    let plan = serde_json::from_str::<Value>(&ok(&["trash", "preview", "move", &id])).unwrap();
+    ok(&[
+        "trash",
+        "move",
+        &id,
+        "--expect",
+        plan["expected"].as_str().unwrap(),
+    ]);
+    let plan = preview("purge", &key);
+    success(purge(plan["expected"].as_str().unwrap(), "copy"));
+    assert!(!trash.exists());
+    assert_eq!(
+        fs::read_to_string(sandbox.0.join("copy").join(&key)).unwrap(),
+        "Содержимое"
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.0.join("тест")).unwrap(),
+        "Содержимое"
+    );
+    assert!(String::from_utf8_lossy(&run(&["trash", "restore", &id]).stderr).contains("missing"));
+}
+
+#[test]
+fn attachment_detach_preserves_other_entries_and_counts_templates_and_same_note_aliases() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "primary");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let ok = |args: &[&str]| success(run(args)).trim().to_owned();
+    let template = "d1t2p3l4";
+    let key = "e3ac43b23572483155878923a9eb092f3a7c296d622a84b00cfc57ddee183302";
+    let live = root.join("files").join(key);
+    let bytes = fs::read(&live).unwrap();
+    for name in ["новый.txt", "старый.txt"] {
+        fs::write(sandbox.0.join(name), &bytes).unwrap();
+        ok(&["attachment", "import", template, name]);
+    }
+    let path = root.join("notes/study-log--t2j7v4p6.md");
+    let original = fs::read_to_string(&path)
+        .unwrap()
+        .replace(
+            "  - kind: external",
+            "  - kind: external\n    x-note: 'Пример' # keep",
+        )
+        .replace('\n', "\r\n");
+    fs::write(&path, &original).unwrap();
+    let rows: serde_json::Value =
+        serde_json::from_str(&ok(&["attachment", "list", "t2j", "--json"])).unwrap();
+    let token = rows[0]["note_sha256"].as_str().unwrap();
+    ok(&["attachment", "detach", "t2j", "1", "--expect", token]);
+    assert_eq!(
+        run(&["attachment", "detach", "t2j", "1", "--expect", token])
+            .status
+            .code(),
+        Some(4)
+    );
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.ends_with(&original[original.find("  - kind: external").unwrap()..]),
+        "{after}"
+    );
+    ok(&["attachment", "detach", "a7f", "1"]);
+    ok(&["attachment", "detach", template, "1"]);
+    assert_eq!(fs::read(&live).unwrap(), bytes);
+    let malformed = after.replace("kind: external", "kind: unknown");
+    fs::write(&path, malformed).unwrap();
+    assert_eq!(
+        run(&["attachment", "detach", template, "1"]).status.code(),
+        Some(4)
+    );
+    assert_eq!(fs::read(&live).unwrap(), bytes);
+    fs::write(&path, after).unwrap();
+    let last = ok(&["attachment", "detach", template, "1"]);
+    let trash = root.join("trash/files").join(key);
+    assert_eq!(fs::read(&trash).unwrap(), bytes);
+    assert!(!live.exists());
+    let preview = ok(&["history", "preview", &last]);
+    ok(&[
+        "history",
+        "restore",
+        &last,
+        "--before",
+        "--expect",
+        preview.lines().next().unwrap(),
+    ]);
+    assert_eq!(fs::read(&live).unwrap(), bytes);
+    assert!(!trash.exists());
+    assert!(ok(&["attachment", "list", template]).contains("старый.txt"));
+}

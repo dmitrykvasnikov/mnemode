@@ -1,11 +1,14 @@
-use super::{Entry, Inventory, Library, Note, now};
+use super::{
+    AttachmentStatus, Entry, Inventory, Library, Note,
+    managed::{group_pins, pins},
+    now,
+};
 use crate::{
     Error,
     domain::{checksum, name_key, slug, valid_short_id},
     format::{
         companion::Companion,
         markdown::{Markdown, NativeTarget},
-        note::Document,
     },
     store::{
         Directory,
@@ -63,6 +66,7 @@ pub struct ManagedUsage {
     pub retained_revisions: usize,
     pub in_files: bool,
     pub in_trash: bool,
+    pub status: AttachmentStatus,
 }
 
 #[derive(Serialize)]
@@ -75,6 +79,7 @@ pub struct TrashPreview {
     pub backup_option: Option<&'static str>,
     pub notes: Vec<TrashImpact>,
     pub managed_files: Vec<ManagedUsage>,
+    pub move_to_trash: Vec<String>,
 }
 
 pub struct TrashRestore {
@@ -159,7 +164,13 @@ impl Library {
                 ));
             }
         }
-        root.publish_lifecycle(self.id(), plan.kind, files, companion)
+        let moves = plan
+            .preview
+            .move_to_trash
+            .into_iter()
+            .map(crate::store::managed::ManagedMove::Trash)
+            .collect();
+        root.publish_lifecycle(self.id(), plan.kind, moves, files, companion)
     }
 
     pub fn restore_trashed(
@@ -201,13 +212,14 @@ impl Library {
             )?
         };
         let unavailable_files =
-            managed_usage(&root, &inventory, &root.history(self.id())?, &[entry])?
+            managed_usage(&root, &inventory, &root.all_groups(self.id())?, &[entry])?
                 .into_iter()
-                .filter(|file| !file.in_files)
+                .filter(|file| file.status != AttachmentStatus::Available)
                 .collect();
         let operation = root.publish_lifecycle(
             self.id(),
             Lifecycle::Restore,
+            vec![],
             vec![
                 LifecycleFile::Remove(trash_path(&entry.doc.id), entry.doc.source.as_bytes()),
                 LifecycleFile::Create(note_path(&path)?, doc.source.as_bytes()),
@@ -247,7 +259,7 @@ impl Library {
                 (Lifecycle::Purge, entries)
             }
         };
-        let history = root.history(self.id())?;
+        let history = root.all_groups(self.id())?;
         let managed_files = managed_usage(root, inventory, &history, &selected)?;
         let ids = selected.iter().map(|e| e.doc.id.as_str()).collect();
         let mut incoming = incoming_sources(inventory, companion, &ids)?;
@@ -286,6 +298,9 @@ impl Library {
             ),
             backup_option: (kind == Lifecycle::Purge).then_some("--backup NEW_DIRECTORY"),
             notes,
+            move_to_trash: managed_files.iter()
+                .filter(|file| kind == Lifecycle::Trash && file.active_notes == 1 && file.in_files)
+                .map(|file| file.sha256.clone()).collect(),
             managed_files,
         };
         // Include source paths and identities so equal-looking plans in copied
@@ -314,7 +329,7 @@ impl Library {
 }
 
 impl Inventory {
-    fn trash_entries(&self) -> Result<Vec<&Entry>, Error> {
+    pub(super) fn trash_entries(&self) -> Result<Vec<&Entry>, Error> {
         let mut entries = self.trash.iter().collect::<Vec<_>>();
         entries.sort_by_key(|entry| &entry.doc.id);
         for entry in &entries {
@@ -461,40 +476,40 @@ fn managed_usage(
     history: &[Group],
     selected: &[&Entry],
 ) -> Result<Vec<ManagedUsage>, Error> {
-    fn add(doc: &Document, mut count: impl FnMut(&str)) -> Result<(), Error> {
-        let digests = doc.managed.as_ref().map_err(|detail| {
-            Error::conflict(format!(
-                "cannot count managed references for {}. {detail}",
-                doc.id,
-            ))
-        })?;
-        for digest in digests.iter().map(String::as_str).collect::<BTreeSet<_>>() {
-            count(digest);
-        }
-        Ok(())
-    }
-
-    let mut usage = BTreeMap::new();
+    let mut keys = BTreeSet::new();
     for entry in selected {
-        add(&entry.doc, |digest| {
-            usage
-                .entry(digest.to_owned())
-                .or_insert_with(|| ManagedUsage {
-                    sha256: digest.to_owned(),
-                    active_notes: 0,
-                    trashed_notes: 0,
-                    retained_revisions: 0,
-                    in_files: false,
-                    in_trash: false,
-                });
-        })?;
+        keys.extend(pins(&entry.doc)?.iter().cloned());
+    }
+    usage_for_keys(root, inventory, history, keys)
+}
+
+pub(super) fn usage_for_keys(
+    root: &Directory,
+    inventory: &Inventory,
+    history: &[Group],
+    keys: BTreeSet<String>,
+) -> Result<Vec<ManagedUsage>, Error> {
+    let mut usage = BTreeMap::new();
+    for sha256 in keys {
+        usage.insert(
+            sha256.clone(),
+            ManagedUsage {
+                sha256,
+                active_notes: 0,
+                trashed_notes: 0,
+                retained_revisions: 0,
+                in_files: false,
+                in_trash: false,
+                status: AttachmentStatus::Missing,
+            },
+        );
     }
     if usage.is_empty() {
         return Ok(Vec::new());
     }
     for (entries, is_trash) in [(&inventory.active, false), (&inventory.trash, true)] {
         for entry in entries {
-            add(&entry.doc, |digest| {
+            for digest in pins(&entry.doc)?.iter().collect::<BTreeSet<_>>() {
                 if let Some(file) = usage.get_mut(digest) {
                     if is_trash {
                         file.trashed_notes += 1;
@@ -502,37 +517,19 @@ fn managed_usage(
                         file.active_notes += 1;
                     }
                 }
-            })?;
+            }
         }
     }
     for group in history {
-        let mut pinned = BTreeSet::new();
-        for version in &group.versions {
-            for doc in version.before.iter().chain([&version.after]) {
-                add(doc, |digest| {
-                    pinned.insert(digest.to_owned());
-                })?;
-            }
-        }
-        for digest in pinned {
-            if let Some(file) = usage.get_mut(&digest) {
+        for digest in group_pins(group)? {
+            if let Some(file) = usage.get_mut(digest) {
                 file.retained_revisions += 1;
             }
         }
     }
-    let live = root.optional_child("files")?;
-    let trash = root
-        .optional_child("trash")?
-        .map(|dir| dir.optional_child("files"))
-        .transpose()?
-        .flatten();
     for file in usage.values_mut() {
-        let present = |dir: &Option<Directory>| -> Result<bool, Error> {
-            dir.as_ref()
-                .map_or(Ok(false), |dir| dir.exists(file.sha256.as_ref()))
-        };
-        file.in_files = present(&live)?;
-        file.in_trash = present(&trash)?;
+        (file.in_files, file.in_trash) = root.managed_locations(&file.sha256)?;
+        file.status = AttachmentStatus::managed(root, &file.sha256);
     }
     Ok(usage.into_values().collect())
 }
@@ -562,6 +559,29 @@ fn companion_change(companion: Companion, after: Vec<u8>) -> Option<CompanionVer
 }
 
 fn write_backup(root: &Directory, path: &Path, plan: &Plan<'_>) -> Result<(), Error> {
+    let (parent, backup) = backup_directory(root, path)?;
+    for entry in &plan.selected {
+        backup.write_new(
+            format!("{}.md", entry.doc.id).as_ref(),
+            entry.doc.source.as_bytes(),
+            None,
+        )?;
+    }
+    for entry in &plan.selected {
+        let name = format!("{}.md", entry.doc.id);
+        if backup.read(name.as_ref())? != entry.doc.source.as_bytes() {
+            return Err(Error::conflict(format!(
+                "backup copy {name} changed during verification"
+            )));
+        }
+    }
+    finish_backup(path, &parent, &backup, &plan.preview)
+}
+
+pub(super) fn backup_directory(
+    root: &Directory,
+    path: &Path,
+) -> Result<(Directory, Directory), Error> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -578,22 +598,16 @@ fn write_backup(root: &Directory, path: &Path, plan: &Plan<'_>) -> Result<(), Er
         ));
     }
     let backup = parent.mkdir(name)?;
-    for entry in &plan.selected {
-        backup.write_new(
-            format!("{}.md", entry.doc.id).as_ref(),
-            entry.doc.source.as_bytes(),
-            None,
-        )?;
-    }
-    for entry in &plan.selected {
-        let name = format!("{}.md", entry.doc.id);
-        if backup.read(name.as_ref())? != entry.doc.source.as_bytes() {
-            return Err(Error::conflict(format!(
-                "backup copy {name} changed during verification"
-            )));
-        }
-    }
-    let manifest = serde_json::to_vec_pretty(&plan.preview).map_err(|error| {
+    Ok((parent, backup))
+}
+
+pub(super) fn finish_backup(
+    path: &Path,
+    parent: &Directory,
+    backup: &Directory,
+    preview: &impl Serialize,
+) -> Result<(), Error> {
+    let manifest = serde_json::to_vec_pretty(preview).map_err(|error| {
         Error::invalid(
             Some(path),
             format!("cannot encode backup manifest: {error}"),

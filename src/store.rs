@@ -1,6 +1,7 @@
 pub(crate) mod attachments;
 pub(crate) mod history;
 pub(crate) mod lifecycle;
+pub(crate) mod managed;
 mod transaction;
 
 use crate::{Error, domain::digest};

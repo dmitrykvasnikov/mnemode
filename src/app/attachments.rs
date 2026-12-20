@@ -2,12 +2,16 @@ use super::{Entry, Library, Note, now};
 use crate::{
     Error,
     domain::digest,
-    format::note::{Attachment, AttachmentTarget, MetadataEdit, valid_basename},
+    format::{
+        companion::Companion,
+        note::{Attachment, AttachmentTarget, Document, MetadataEdit, valid_basename},
+    },
     local::preference_scope,
     store::{
         Directory,
         attachments::StagedAttachment,
         history::{Version, note_path},
+        managed::ManagedMove,
     },
 };
 use rustix::fs::OFlags;
@@ -23,18 +27,44 @@ pub enum AttachmentInput<'a> {
     Bytes { name: &'a str, bytes: &'a [u8] },
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum AttachmentStatus {
     Available,
+    Trashed,
     Missing,
     Unavailable,
 }
 
 impl AttachmentStatus {
+    pub(crate) fn managed(root: &Directory, key: &str) -> Self {
+        match root.managed_locations(key) {
+            Ok((true, false))
+                if root
+                    .child("files")
+                    .and_then(|d| d.verify_attachment(key))
+                    .is_ok() =>
+            {
+                Self::Available
+            }
+            Ok((false, true))
+                if root
+                    .child("trash")
+                    .and_then(|d| d.child("files"))
+                    .and_then(|d| d.verify_attachment(key))
+                    .is_ok() =>
+            {
+                Self::Trashed
+            }
+            Ok((false, false)) => Self::Missing,
+            _ => Self::Unavailable,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Available => "available",
+            Self::Trashed => "trashed",
             Self::Missing => "missing",
             Self::Unavailable => "unavailable",
         }
@@ -43,6 +73,7 @@ impl AttachmentStatus {
 
 #[derive(Serialize)]
 pub struct AttachmentRow {
+    pub note_sha256: String,
     pub number: usize,
     pub attachment: Attachment,
     pub status: AttachmentStatus,
@@ -56,18 +87,7 @@ impl Library {
         title: Option<String>,
         description: Option<String>,
     ) -> Result<Note, Error> {
-        if base.scope != self.scope {
-            return Err(Error::conflict(
-                "note snapshot belongs to another local library",
-            ));
-        }
-        let (root, _guard, companion, mut inventory) = self.scan(true)?;
-        let current = inventory.lookup(base.id(), &companion)?;
-        if digest(current.doc.source.as_bytes()) != base.digest {
-            return Err(Error::conflict(
-                "the note changed before the attachment could be added",
-            ));
-        }
+        let (root, _guard, companion, current) = self.attachment_target(base, true)?;
         let (target, staged) = match source {
             AttachmentInput::Import(path) => {
                 let name = path
@@ -100,14 +120,125 @@ impl Library {
             &companion.property_types,
             &now()?,
         )?;
-        // Publish the complete immutable object before committing any reference.
-        // An interruption can leave an unreferenced object which an identical retry reuses.
-        if let Some(staged) = staged {
-            staged.publish(&root)?;
-        }
+        // A new import is durable before publishing its reference. When
+        // reusing Trash, a changed note shares the move with its revision.
+        let restore = staged
+            .map(|file| file.publish(&root))
+            .transpose()?
+            .flatten();
         let Some(after) = after else {
+            if let Some(key) = restore {
+                root.publish_file(self.id(), ManagedMove::Restore(key))?;
+            }
             return Ok(self.snapshot(current));
         };
+        self.publish_attachment(&root, current, after)
+    }
+
+    fn attachment_target(
+        &self,
+        base: &Note,
+        write: bool,
+    ) -> Result<(Directory, fs::File, Companion, Entry), Error> {
+        let (root, guard, companion, mut inventory) = self.scan(write)?;
+        let current = inventory.lookup(base.id(), &companion)?;
+        if base.scope != self.scope
+            || base.path != current.path
+            || digest(current.doc.source.as_bytes()) != base.digest
+        {
+            return Err(Error::conflict(
+                "the note changed; reopen its attachment list",
+            ));
+        }
+        Ok((root, guard, companion, current))
+    }
+
+    /// Remove one one-based entry from a checked snapshot. Return the revision ID.
+    pub fn detach_attachment(&self, base: &Note, number: usize) -> Result<String, Error> {
+        let (root, _guard, companion, current) = self.attachment_target(base, true)?;
+        let index = number
+            .checked_sub(1)
+            .filter(|i| *i < current.doc.attachments.len())
+            .ok_or_else(|| Error::missing(format!("no attachment number {number}")))?;
+        let after = current
+            .doc
+            .edit_metadata(
+                &root.path.join(&current.path),
+                MetadataEdit::Detach(index),
+                &companion.property_types,
+                &now()?,
+            )?
+            .ok_or_else(|| Error::conflict("attachment unchanged"))?;
+        root.publish(
+            self.id(),
+            vec![Version {
+                path: note_path(&current.path)?,
+                before: Some(current.doc),
+                after,
+            }],
+            false,
+            self.revision_limit,
+        )
+    }
+
+    /// Reuse an existing entry or attach the recovered digest under a new basename.
+    pub fn restore_attachment(
+        &self,
+        base: &Note,
+        key: &str,
+        name: Option<&str>,
+    ) -> Result<Note, Error> {
+        let (root, _guard, companion, current) = self.attachment_target(base, true)?;
+        match root.managed_locations(key)? {
+            (false, true) => (),
+            (true, true) => {
+                return Err(Error::conflict(
+                    "duplicate managed object in files and Trash",
+                ));
+            }
+            _ => {
+                return Err(Error::missing(format!(
+                    "no such managed file in Trash: {key}"
+                )));
+            }
+        }
+        let keys = current.doc.managed.as_ref().map_err(Error::conflict)?;
+        if keys.iter().any(|k| k == key) {
+            root.publish_file(self.id(), ManagedMove::Restore(key.into()))?;
+            return Ok(self.snapshot(current));
+        }
+        let name = name.filter(|name| valid_basename(name)).ok_or_else(|| {
+            Error::invalid(
+                None,
+                "choose --name BASENAME to attach the restored file to this note",
+            )
+        })?;
+        let attachment = Attachment {
+            target: AttachmentTarget::Managed {
+                sha256: key.into(),
+                name: name.into(),
+            },
+            title: None,
+            description: None,
+        };
+        let after = current
+            .doc
+            .edit_metadata(
+                &root.path.join(&current.path),
+                MetadataEdit::Attach(&attachment),
+                &companion.property_types,
+                &now()?,
+            )?
+            .ok_or_else(|| Error::conflict("attachment unchanged"))?;
+        self.publish_attachment(&root, current, after)
+    }
+
+    fn publish_attachment(
+        &self,
+        root: &Directory,
+        current: Entry,
+        after: Document,
+    ) -> Result<Note, Error> {
         root.publish(
             self.id(),
             vec![Version {
@@ -126,7 +257,7 @@ impl Library {
 
     /// Check attachment paths on explicit inspection. Search uses only authored metadata.
     pub fn attachment_rows(&self, base: &Note) -> Result<Vec<AttachmentRow>, Error> {
-        let (root, _guard, note) = self.review_attachments(base)?;
+        let (root, _guard, _, note) = self.attachment_target(base, false)?;
         note.doc
             .attachments
             .into_iter()
@@ -136,18 +267,19 @@ impl Library {
                     entry.map_err(|detail| Error::invalid(Some(&note.path), detail))?;
                 let status = match &attachment.target {
                     AttachmentTarget::Managed { sha256, .. } => {
-                        managed_file(&root, sha256).map(drop)
+                        AttachmentStatus::managed(&root, sha256)
                     }
-                    AttachmentTarget::External { path } => check_external(Path::new(path)),
-                };
-                Ok(AttachmentRow {
-                    number: index + 1,
-                    attachment,
-                    status: match status {
+                    AttachmentTarget::External { path } => match check_external(Path::new(path)) {
                         Ok(()) => AttachmentStatus::Available,
                         Err(Error::Missing { .. }) => AttachmentStatus::Missing,
                         Err(_) => AttachmentStatus::Unavailable,
                     },
+                };
+                Ok(AttachmentRow {
+                    note_sha256: crate::domain::hex_digest(&base.digest),
+                    number: index + 1,
+                    attachment,
+                    status,
                 })
             })
             .collect()
@@ -155,7 +287,7 @@ impl Library {
 
     /// Give an external path or a verified, private named copy to a client opener.
     pub fn attachment_open_path(&self, base: &Note, number: usize) -> Result<PathBuf, Error> {
-        let (root, _guard, note) = self.review_attachments(base)?;
+        let (root, _guard, _, note) = self.attachment_target(base, false)?;
         let attachment = number
             .checked_sub(1)
             .and_then(|index| note.doc.attachments.get(index))
@@ -176,22 +308,6 @@ impl Library {
                     .attachment_open_copy(name, sha256, source)
             }
         }
-    }
-
-    fn review_attachments(&self, base: &Note) -> Result<(Directory, fs::File, Entry), Error> {
-        if base.scope != self.scope {
-            return Err(Error::conflict(
-                "note snapshot belongs to another local library",
-            ));
-        }
-        let (root, guard, companion, mut inventory) = self.scan(false)?;
-        let current = inventory.lookup(base.id(), &companion)?;
-        if digest(current.doc.source.as_bytes()) != base.digest {
-            return Err(Error::conflict(
-                "the note changed; reopen its attachment list",
-            ));
-        }
-        Ok((root, guard, current))
     }
 }
 

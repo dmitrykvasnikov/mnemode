@@ -21,6 +21,7 @@ pub(crate) enum MetadataEdit<'a> {
     RelatedList(&'a [String]),
     References(&'a [ExternalReference]),
     Attach(&'a Attachment),
+    Detach(usize),
     AddTag(&'a str),
     ChangeTag {
         index: usize,
@@ -36,7 +37,7 @@ impl MetadataEdit<'_> {
             Self::Description(_) => "description",
             Self::Related { .. } | Self::RelatedList(_) => "related",
             Self::References(_) => "references",
-            Self::Attach(_) => "attachments",
+            Self::Attach(_) | Self::Detach(_) => "attachments",
             Self::AddTag(_) | Self::ChangeTag { .. } => "tags",
         }
     }
@@ -177,6 +178,24 @@ impl Document {
                 let literal = json_literal(&serde_json::json!(values));
                 mapping.set(field, value_node(&literal));
                 expected_references = Some(values);
+            }
+            MetadataEdit::Detach(index) => {
+                let Some(YamlNode::Sequence(entries)) = mapping.get(field) else {
+                    return Err(invalid("cannot locate attachments"));
+                };
+                let mut expected = self.attachments.clone();
+                let mut raw = attachment_values(mapping.get(field).as_ref());
+                if index >= expected.len() || raw.len() != expected.len() {
+                    return Err(invalid("cannot locate the selected attachment"));
+                }
+                expected.remove(index).map_err(|detail| invalid(&detail))?;
+                raw.remove(index);
+                if expected.is_empty() {
+                    mapping.set(field, value_node("[]"));
+                } else {
+                    entries.remove(index);
+                }
+                expected_attachments = Some((expected, raw));
             }
             MetadataEdit::Attach(attachment) => {
                 if self

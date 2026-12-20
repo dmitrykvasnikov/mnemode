@@ -499,7 +499,7 @@ impl Workspace {
                     "Restored note".into()
                 } else {
                     format!(
-                        "Restored note. {} managed files unavailable.",
+                        "Restored note. {} unavailable. Check Attachments for recovery.",
                         restored.unavailable_files.len()
                     )
                 };
@@ -681,6 +681,9 @@ impl Workspace {
             impact.retained_revisions.len(),
             preview.managed_files.len()
         )));
+        for digest in preview.move_to_trash {
+            rows.push(Row::text(format!("To Trash · {digest}")));
+        }
         self.menu(title, rows);
         Ok(())
     }

@@ -5,6 +5,7 @@ use super::{
     history::{Change, CompanionVersion, Group, TransferGuard, Version, content_paths, images},
     io_error,
     lifecycle::Lifecycle,
+    managed::{ManagedMove, ManagedSlot},
 };
 use crate::{
     Error,
@@ -271,7 +272,8 @@ impl RevisionSlot<'_> {
 
 pub(super) enum Publication<'a> {
     Revision(&'a Group),
-    Lifecycle(Lifecycle),
+    Lifecycle(Lifecycle, Vec<ManagedMove>),
+    File(ManagedMove),
 }
 
 impl Directory {
@@ -376,6 +378,22 @@ impl Directory {
         Ok(operation)
     }
 
+    pub(crate) fn publish_file(
+        &self,
+        library: &str,
+        movement: ManagedMove,
+    ) -> Result<String, Error> {
+        let operation = random_hex_id()?;
+        self.publish_prepared(
+            library,
+            &operation,
+            &[],
+            &BTreeMap::new(),
+            Publication::File(movement),
+        )?;
+        Ok(operation)
+    }
+
     pub(super) fn publish_prepared(
         &self,
         library: &str,
@@ -384,6 +402,11 @@ impl Directory {
         data: &BTreeMap<String, Vec<u8>>,
         publication: Publication<'_>,
     ) -> Result<(), Error> {
+        let moves = match &publication {
+            Publication::Revision(group) => crate::app::revision_moves(self, group)?,
+            Publication::Lifecycle(_, moves) => moves.clone(),
+            Publication::File(movement) => vec![movement.clone()],
+        };
         let state = self.child(".mnemode")?;
         let pending = state.ensure_child("transactions")?;
         let building = format!("{operation}.building");
@@ -391,7 +414,8 @@ impl Directory {
         let objects = journal.mkdir("objects")?;
         let mut plan = json!({
             "format": 1, "library_id": library, "operation": operation,
-            "changes": changes.iter().map(Change::json).collect::<Vec<_>>(),
+            "changes": changes.iter().map(Change::json)
+                .chain(moves.iter().flat_map(ManagedMove::changes).map(|c| c.json())).collect::<Vec<_>>(),
         });
         for (key, bytes) in data {
             objects.write_new(key.as_ref(), bytes, None)?;
@@ -420,12 +444,20 @@ impl Directory {
                     }),
                 )
             }
-            Publication::Lifecycle(kind) => {
+            Publication::File(_) => (0, None),
+            Publication::Lifecycle(kind, _) => {
                 plan["lifecycle"] = json!(kind.name());
                 kind.validate(self, changes, &objects, library)?;
                 (changes.len(), None)
             }
         };
+        let slots = moves
+            .iter()
+            .map(|m| m.open(self, &journal, true))
+            .collect::<Result<Vec<_>, _>>()?;
+        for slot in &slots {
+            slot.verify(false, false)?;
+        }
         let plan = plan.to_string();
         let targets = changes[..count]
             .iter()
@@ -436,6 +468,12 @@ impl Directory {
             target.stage(target.change.after.as_ref().map(|key| data[key].as_slice()))?;
             #[cfg(test)]
             super::crash_tests::barrier("staging");
+        }
+        let marker = format!("{}\n", checksum(plan.as_bytes()));
+        // The revision manifest contains only authored changes. Protect the
+        // move suffix independently, even before a commit marker exists.
+        if !moves.is_empty() {
+            journal.write_new("managed.sha256".as_ref(), marker.as_bytes(), None)?;
         }
         journal.write_new("prepared.json".as_ref(), plan.as_bytes(), None)?;
         journal.sync()?;
@@ -475,6 +513,9 @@ impl Directory {
             #[cfg(test)]
             super::crash_tests::barrier("published");
         }
+        for slot in &slots {
+            slot.select(true, false)?;
+        }
         if let Some(revision) = &revision {
             revision.select(false, true)?;
             #[cfg(test)]
@@ -486,7 +527,9 @@ impl Directory {
         for target in &targets {
             target.verify(true)?;
         }
-        if journal.read("prepared.json".as_ref())? != plan.as_bytes() {
+        if journal.read("prepared.json".as_ref())? != plan.as_bytes()
+            || (!moves.is_empty() && journal.read("managed.sha256".as_ref())? != marker.as_bytes())
+        {
             return Err(Error::conflict("prepared plan changed during publication"));
         }
         for (key, bytes) in data {
@@ -496,7 +539,10 @@ impl Directory {
                 )));
             }
         }
-        let marker = format!("{}\n", checksum(plan.as_bytes()));
+        crate::app::check_removals(self, library, &moves)?;
+        for slot in &slots {
+            slot.verify(true, false)?;
+        }
         journal.write_new("marker.tmp".as_ref(), marker.as_bytes(), None)?;
         #[cfg(test)]
         super::crash_tests::barrier("marker");
@@ -512,6 +558,9 @@ impl Directory {
             for target in &targets {
                 target.reclaim_removal()?;
             }
+        }
+        for slot in &slots {
+            slot.reclaim()?;
         }
         #[cfg(test)]
         super::crash_tests::barrier("reclaimed");
@@ -551,18 +600,64 @@ impl Directory {
         let raw = journal.read("prepared.json".as_ref())?;
         let CheckedJson(plan) = serde_json::from_slice(&raw)
             .map_err(|_| Error::conflict("invalid transaction JSON"))?;
-        let changes = Change::parse(&plan, library, operation)?;
+        let all = Change::parse(&plan, library, operation)?;
+        let (changes, moves) = ManagedMove::split(&all)?;
+        let marker = format!("{}\n", checksum(&raw));
+        if (!moves.is_empty() || journal.exists("managed.sha256".as_ref())?)
+            && journal.read("managed.sha256".as_ref())? != marker.as_bytes()
+        {
+            return Err(Error::conflict("damaged managed file plan"));
+        }
+        let committed = journal.exists("committed".as_ref())?;
+        if committed && journal.read("committed".as_ref())? != marker.as_bytes() {
+            return Err(Error::conflict("damaged commit marker"));
+        }
+        let slots = moves
+            .iter()
+            .map(|m| m.open(self, &journal, false))
+            .collect::<Result<Vec<_>, _>>()?;
+        for slot in &slots {
+            slot.inspect(committed)?;
+        }
+        if committed {
+            crate::app::check_removals(self, library, &moves)?;
+        }
         if let Some(kind) = plan.get("lifecycle") {
-            return self.recover_lifecycle(
-                pending,
-                &journal,
-                &raw,
-                &changes,
-                Lifecycle::parse(kind)?,
-                (library, operation),
+            let kind = Lifecycle::parse(kind)?;
+            let objects = journal.child("objects")?;
+            let keys = kind.validate(self, changes, &objects, library)?;
+            if !moves.is_empty() {
+                if kind != Lifecycle::Trash {
+                    return Err(Error::conflict("unexpected managed moves"));
+                }
+                let note = Version::read(&changes[..1], &objects)?.remove(0).after;
+                crate::app::validate_trash_moves(&note, &moves)?;
+            }
+            if committed {
+                journal.sync()?;
+            }
+            self.recover_lifecycle(changes, &slots, committed, operation)?;
+            return pending.retire(
+                &self.child(".mnemode")?,
+                operation,
+                &keys.iter().collect::<Vec<_>>(),
+                None,
             );
         }
-        let (notes, count) = content_paths(&changes);
+        if changes.is_empty() {
+            if !journal.child("objects")?.entries()?.is_empty()
+                || journal.exists("revision".as_ref())?
+            {
+                return Err(Error::conflict("unexpected file recovery inputs"));
+            }
+            slots[0].select(committed, committed)?;
+            if committed {
+                journal.sync()?;
+                slots[0].reclaim()?;
+            }
+            return pending.retire(&self.child(".mnemode")?, operation, &[], None);
+        }
+        let (notes, count) = content_paths(changes);
         if count == 0 {
             return Err(Error::conflict("missing authored changes"));
         }
@@ -578,12 +673,6 @@ impl Directory {
             .enumerate()
             .map(|(i, c)| Target::open(self, c, operation, i))
             .collect::<Result<Vec<_>, _>>()?;
-        let committed = journal.exists("committed".as_ref())?;
-        if committed
-            && journal.read("committed".as_ref())? != format!("{}\n", checksum(&raw)).as_bytes()
-        {
-            return Err(Error::conflict("damaged commit marker"));
-        }
         let mut keys = images(&versions).into_keys().collect::<Vec<_>>();
         if let Some(companion) = &companion {
             keys.extend([checksum(&companion.before), checksum(&companion.after)]);
@@ -597,6 +686,7 @@ impl Directory {
                 changes: &changes[count..],
             };
             let (live, group, manifest) = slot.inspect(&changes[..count])?;
+            crate::app::validate_revision_moves(&group, &moves)?;
             let mut required = group.images();
             required.insert(checksum(&manifest), &manifest);
             for (key, bytes) in required {
@@ -608,7 +698,8 @@ impl Directory {
             Some((slot, live, group))
         } else {
             // Task 07 journals have no revision directory.
-            if companion.is_some()
+            if !moves.is_empty()
+                || companion.is_some()
                 || changes
                     .iter()
                     .any(|c| c.path.starts_with("trash/") || c.after.is_none())
@@ -637,6 +728,9 @@ impl Directory {
             target.select(committed)?;
             #[cfg(test)]
             super::crash_tests::barrier("selected");
+        }
+        for slot in &slots {
+            slot.select(committed, committed)?;
         }
         if let Some((slot, live, _)) = &revision {
             slot.select(*live, committed)?;
@@ -669,21 +763,11 @@ impl Directory {
 
     fn recover_lifecycle(
         &self,
-        pending: &Self,
-        journal: &Self,
-        raw: &[u8],
         changes: &[Change],
-        kind: Lifecycle,
-        (library, operation): (&str, &str),
+        slots: &[ManagedSlot<'_>],
+        committed: bool,
+        operation: &str,
     ) -> Result<(), Error> {
-        let objects = journal.child("objects")?;
-        let keys = kind.validate(self, changes, &objects, library)?;
-        let committed = journal.exists("committed".as_ref())?;
-        if committed
-            && journal.read("committed".as_ref())? != format!("{}\n", checksum(raw)).as_bytes()
-        {
-            return Err(Error::conflict("damaged commit marker"));
-        }
         let targets = changes
             .iter()
             .enumerate()
@@ -708,18 +792,15 @@ impl Directory {
                 target.verify(committed)?;
             }
         }
+        for slot in slots {
+            slot.select(committed, committed)?;
+        }
         if committed {
-            journal.sync()?;
             for target in &targets {
                 target.reclaim_removal()?;
             }
         }
-        pending.retire(
-            &self.child(".mnemode")?,
-            operation,
-            &keys.iter().collect::<Vec<_>>(),
-            None,
-        )
+        Ok(())
     }
 
     pub(super) fn move_to(&self, name: &str, destination: &Self, to: &str) -> Result<(), Error> {
@@ -772,7 +853,7 @@ impl Directory {
             objects.remove(key, false)?;
         }
         journal.remove("objects", true)?;
-        for file in ["prepared.json", "committed", "marker.tmp"] {
+        for file in ["prepared.json", "committed", "marker.tmp", "managed.sha256"] {
             if journal.exists(file.as_ref())? {
                 journal.remove(file, false)?;
             }

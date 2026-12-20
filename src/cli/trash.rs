@@ -99,10 +99,18 @@ pub(super) fn run(
                 args.get_one::<String>("title").map(String::as_str),
             )?;
             for file in restored.unavailable_files {
-                if file.in_trash {
+                if file.status == mnemode::AttachmentStatus::Unavailable {
                     eprintln!(
-                        "Managed file {} is recoverable individually from trash/files/{}. Keep those bytes for attachment recovery.",
-                        file.sha256, file.sha256,
+                        "Managed file {} is damaged, duplicated or inaccessible. Run doctor before recovery.",
+                        file.sha256
+                    );
+                } else if file.in_trash {
+                    eprintln!(
+                        "Managed file {} is recoverable individually from trash/files/{}. Run attachment restore {} {}.",
+                        file.sha256,
+                        file.sha256,
+                        restored.note.id(),
+                        file.sha256,
                     );
                 } else {
                     eprintln!(

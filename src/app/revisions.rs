@@ -385,17 +385,12 @@ impl Library {
     pub fn revision_pins(&self) -> Result<BTreeSet<String>, Error> {
         let (root, _guard, _, _) = self.scan(false)?;
         let mut pins = BTreeSet::new();
-        for group in root.history(self.id())? {
-            for version in group.versions {
-                for doc in version.before.into_iter().chain([version.after]) {
-                    pins.extend(doc.managed.map_err(|detail| {
-                        Error::conflict(format!(
-                            "cannot determine attachment pins for {} in {}: {detail}",
-                            doc.id, group.operation
-                        ))
-                    })?);
-                }
-            }
+        for group in root.all_groups(self.id())? {
+            pins.extend(
+                super::managed::group_pins(&group)?
+                    .into_iter()
+                    .map(str::to_owned),
+            );
         }
         Ok(pins)
     }

@@ -33,6 +33,25 @@ fn writer() {
     }
     let library = Library::open("library").unwrap();
     match std::env::var("MN_TEST_ACTION").unwrap().as_str() {
+        "detach" => {
+            library
+                .detach_attachment(&library.inbox().unwrap(), 1)
+                .unwrap();
+        }
+        "purge-file" | "restore-file" => {
+            let key = &library.attachment_trash().unwrap()[0].sha256;
+            if std::env::var("MN_TEST_ACTION").unwrap() == "purge-file" {
+                let action = crate::AttachmentAction::Purge(key);
+                let preview = library.preview_attachment(action).unwrap();
+                library
+                    .apply_attachment(action, &preview.expected, None)
+                    .unwrap();
+            } else {
+                library
+                    .restore_attachment(&library.inbox().unwrap(), key, Some("Копия"))
+                    .unwrap();
+            }
+        }
         "attach" => {
             library
                 .add_attachment(
@@ -990,4 +1009,163 @@ fn interrupted_withdrawal_restores_the_extraction_or_its_exact_inverse() {
             }
         }
     }
+}
+
+#[test]
+fn interrupted_attachment_moves_recover_one_verified_copy_with_the_note_and_history() {
+    use crate::{AttachmentInput, domain::checksum};
+    for (action, point, committed) in [
+        ("detach", "published", false),
+        ("detach", "managed-moved", false),
+        ("detach", "history", false),
+        ("detach", "committed", true),
+        ("attach", "managed-moved", false),
+        ("attach", "marked", true),
+        ("restore-file", "managed-moved", false),
+        ("restore-file", "committed", true),
+        ("purge-file", "managed-moved", false),
+        ("purge-file", "marked", true),
+        ("purge-file", "reclaimed", true),
+        ("trash", "managed-moved", false),
+        ("trash", "committed", true),
+    ] {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("library");
+        let source = fixture.0.join("файл.bin");
+        let bytes = b"\0\xfforiginal";
+        fs::write(&source, bytes).unwrap();
+        let key = checksum(bytes);
+        let live = root.join("files").join(&key);
+        let trash = root.join("trash/files").join(&key);
+        let library = Library::open(&root)
+            .unwrap()
+            .with_revision_limit(1.try_into().unwrap());
+        let target = if action == "trash" {
+            library.create_note("Обзор", None, "Тело").unwrap()
+        } else {
+            library.inbox().unwrap()
+        };
+        let attached = library
+            .add_attachment(&target, AttachmentInput::Import(&source), None, None)
+            .unwrap();
+        let starts_live = matches!(action, "detach" | "trash");
+        if !starts_live {
+            library.detach_attachment(&attached, 1).unwrap();
+            if action == "purge-file" {
+                library.capture("Другой текст").unwrap();
+                assert!(library.revision_pins().unwrap().is_empty());
+                assert_eq!(fs::read(&trash).unwrap(), bytes);
+            }
+        }
+        let count = library.revisions().unwrap().len();
+        fixture.kill(action, point);
+        if point == "managed-moved" {
+            fixture.kill("recover", "managed-moved");
+        }
+        let gone = action == "purge-file" && committed;
+        let active = !gone && (starts_live != committed);
+        for _ in 0..2 {
+            let reopened = Library::open(&root).unwrap();
+            assert_eq!(live.exists(), active, "{action} {point}");
+            assert_eq!(trash.exists(), !active && !gone);
+            if !gone {
+                assert_eq!(
+                    fs::read(if active { &live } else { &trash }).unwrap(),
+                    bytes
+                );
+            }
+            if action == "trash" && committed {
+                assert_eq!(reopened.trashed_notes().unwrap()[0].id, target.id());
+            } else {
+                assert_eq!(
+                    reopened.read_note(target.id()).unwrap().attachments().len(),
+                    usize::from(active)
+                );
+            }
+            let new_revision = committed && !matches!(action, "purge-file" | "trash");
+            assert_eq!(
+                reopened.revisions().unwrap().len(),
+                count + usize::from(new_revision)
+            );
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn damaged_attachment_stops_recovery_before_replacing_any_note() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("library");
+    let library = Library::open(&root).unwrap();
+    let source = fixture.0.join("файл.bin");
+    fs::write(&source, b"original").unwrap();
+    let note = library
+        .add_attachment(
+            &library.inbox().unwrap(),
+            crate::AttachmentInput::Import(&source),
+            None,
+            None,
+        )
+        .unwrap();
+    fixture.kill("detach", "managed-moved");
+    let path = root.join(note.relative_path());
+    let partial = fs::read(&path).unwrap();
+    let key = crate::domain::checksum(b"original");
+    let trash = root.join("trash/files").join(&key);
+    fs::write(&trash, b"changed").unwrap();
+    assert!(matches!(Library::open(&root), Err(Error::Conflict { .. })));
+    assert_eq!(fs::read(&path).unwrap(), partial);
+    assert_eq!(fs::read(&trash).unwrap(), b"changed");
+    fs::write(&trash, b"original").unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            Library::open(&root).unwrap().inbox().unwrap().source(),
+            note.source()
+        );
+        assert_eq!(
+            fs::read(root.join("files").join(&key)).unwrap(),
+            b"original"
+        );
+    }
+}
+
+#[test]
+fn incomplete_managed_plan_cannot_separate_file_and_note_recovery() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("library");
+    let library = Library::open(&root).unwrap();
+    let note = library
+        .add_attachment(
+            &library.inbox().unwrap(),
+            crate::AttachmentInput::Bytes {
+                name: "данные",
+                bytes: b"original",
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    fixture.kill("detach", "managed-moved");
+    let journal = fixture.journal().join("prepared.json");
+    let complete = fs::read(&journal).unwrap();
+    let mut plan: serde_json::Value = serde_json::from_slice(&complete).unwrap();
+    let changes = plan["changes"].as_array_mut().unwrap();
+    changes.truncate(changes.len() - 2);
+    fs::write(&journal, plan.to_string()).unwrap();
+    let partial = fs::read(root.join(note.relative_path())).unwrap();
+    assert!(matches!(Library::open(&root), Err(Error::Conflict { .. })));
+    assert_eq!(fs::read(root.join(note.relative_path())).unwrap(), partial);
+    fs::write(journal, complete).unwrap();
+    assert_eq!(
+        Library::open(&root).unwrap().inbox().unwrap().source(),
+        note.source()
+    );
+    assert_eq!(
+        fs::read(
+            root.join("files")
+                .join(crate::domain::checksum(b"original"))
+        )
+        .unwrap(),
+        b"original"
+    );
 }

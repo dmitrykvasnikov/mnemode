@@ -483,7 +483,22 @@ impl Group {
         changes
     }
 
-    fn expire(&self, root: &Directory, history: &Directory, library: &str) -> Result<(), Error> {
+    pub(crate) fn backup(&self, destination: &Directory, library: &str) -> Result<(), Error> {
+        let manifest = self.manifest(library);
+        self.stage(destination, &manifest)?;
+        let copy = Self::read(&destination.child("revision")?, library, &self.operation)?;
+        if copy.manifest(library) != manifest {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expire(
+        &self,
+        root: &Directory,
+        history: &Directory,
+        library: &str,
+    ) -> Result<(), Error> {
         let state = root.child(".mnemode")?;
         let name = format!("{}.expired", self.operation);
         history.move_to(&self.operation, &state, &name)?;
@@ -503,7 +518,7 @@ impl Group {
 }
 
 impl Directory {
-    fn all_groups(&self, library: &str) -> Result<Vec<Group>, Error> {
+    pub(crate) fn all_groups(&self, library: &str) -> Result<Vec<Group>, Error> {
         let Some(history) = self.optional_child("history")? else {
             return Ok(Vec::new());
         };

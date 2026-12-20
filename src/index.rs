@@ -792,7 +792,6 @@ impl Report {
 
 fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
     let targets = references::Targets::new(&snapshot.notes, &snapshot.report.conflicted_ids);
-    let mut assets = HashSet::new();
     for note in &snapshot.notes {
         let inline = note
             .data
@@ -834,41 +833,66 @@ fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
                 });
             }
         }
+    }
+    diagnose_attachments(sources, snapshot);
+}
 
+fn diagnose_attachments(sources: &Sources, snapshot: &mut Snapshot) {
+    use crate::AttachmentStatus;
+    let mut assets = BTreeMap::new();
+    let mut reported = HashSet::new();
+    let mut status = |key: &str| {
+        *assets
+            .entry(key.to_owned())
+            .or_insert_with(|| AttachmentStatus::managed(&sources.root, key))
+    };
+    for note in &snapshot.notes {
         for digest in &note.data.managed {
-            let scope = if note.kind == NoteKind::Trash {
-                "trash/files"
-            } else {
-                "files"
-            };
-            if !assets.insert((scope, digest)) {
-                continue;
+            match status(digest) {
+                AttachmentStatus::Available => (),
+                AttachmentStatus::Trashed if note.kind == NoteKind::Trash => (),
+                AttachmentStatus::Trashed => snapshot.report.issue(
+                    &note.path,
+                    format!(
+                        "managed file in Trash. Run attachment restore {} {digest}",
+                        note.data.id
+                    ),
+                ),
+                _ if reported.insert(digest.clone()) => snapshot.report.issue(
+                    &note.path,
+                    format!("missing or damaged managed attachment {digest}"),
+                ),
+                _ => (),
             }
-            let actual = if scope == "files" {
-                sources
-                    .root
-                    .child("files")
-                    .and_then(|dir| dir.file_checksum(digest))
-            } else {
-                // A trashed note may still share live bytes with an active one.
-                sources
-                    .root
-                    .child("files")
-                    .and_then(|dir| dir.file_checksum(digest))
-                    .or_else(|_| {
-                        sources
-                            .root
-                            .child("trash")?
-                            .child("files")?
-                            .file_checksum(digest)
-                    })
-            };
-            if !matches!(actual, Ok(actual) if actual == *digest) {
-                snapshot.report.issues.push(Issue {
-                    path: note.path.clone(),
-                    detail: format!("missing or damaged managed attachment {digest}"),
-                });
-            }
+        }
+    }
+    // A detached object may be reachable only from one side of a revision.
+    // Doctor never replays or judges a partially published history group.
+    if !sources.pending {
+        let result = sources
+            .root
+            .all_groups(&sources.companion.id)
+            .and_then(|groups| {
+                for group in &groups {
+                    for key in crate::app::group_pins(group)? {
+                        if matches!(
+                            status(key),
+                            AttachmentStatus::Unavailable | AttachmentStatus::Missing
+                        ) && reported.insert(key.to_owned())
+                        {
+                            snapshot.report.issue(
+                                format!("history/{}", group.operation),
+                                format!("missing or damaged managed attachment {key}"),
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            });
+        if let Err(error) = result {
+            snapshot
+                .report
+                .issue("history", format!("cannot verify attachment pins. {error}"));
         }
     }
 }

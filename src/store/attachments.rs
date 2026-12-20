@@ -89,7 +89,8 @@ impl StagedAttachment {
         Ok(staged)
     }
 
-    pub fn publish(&self, root: &Directory) -> Result<(), Error> {
+    /// Install new bytes or return the digest to recover from Trash.
+    pub fn publish(self, root: &Directory) -> Result<Option<String>, Error> {
         let exists = self.files.exists(self.digest.as_ref())?;
         if exists {
             self.compare(&self.files)?;
@@ -99,6 +100,13 @@ impl StagedAttachment {
             && files.exists(self.digest.as_ref())?
         {
             self.compare(&files)?;
+            if exists {
+                return Err(Error::conflict(
+                    "duplicate managed object in files and Trash",
+                ));
+            }
+            // The note transaction returns the verified Trash object to live storage.
+            return Ok(Some(self.digest.clone()));
         }
         if !exists {
             self.files
@@ -107,7 +115,7 @@ impl StagedAttachment {
         self.files.sync()?;
         #[cfg(test)]
         super::crash_tests::barrier("attachment-ready");
-        Ok(())
+        Ok(None)
     }
 
     fn compare(&self, dir: &Directory) -> Result<(), Error> {
@@ -221,5 +229,48 @@ fn file_checksum(file: File, path: &Path) -> Result<String, Error> {
         hash.update(bytes);
         let count = bytes.len();
         reader.consume(count);
+    }
+}
+
+impl Directory {
+    pub(crate) fn managed_locations(&self, key: &str) -> Result<(bool, bool), Error> {
+        if !crate::domain::valid_digest(key) {
+            return Err(Error::invalid(
+                None,
+                "expected a full lowercase SHA-256 digest",
+            ));
+        }
+        let present = |dir: &Self| {
+            dir.optional_child("files")?
+                .map_or(Ok(false), |d| d.exists(key.as_ref()))
+        };
+        Ok((
+            present(self)?,
+            self.optional_child("trash")?
+                .as_ref()
+                .map_or(Ok(false), present)?,
+        ))
+    }
+
+    pub(crate) fn verify_attachment(&self, key: &str) -> Result<(), Error> {
+        if self.file_checksum(key)? != key {
+            return Err(Error::conflict(format!(
+                "damaged managed file {}",
+                self.path.join(key).display()
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn backup_attachment(&self, key: &str, backup: &Directory) -> Result<(), Error> {
+        let (mut original, _) = self.open_regular(key.as_ref(), OFlags::RDONLY)?;
+        let (mut copy, _) =
+            backup.open_regular(key.as_ref(), OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY)?;
+        let path = backup.path.join(key);
+        io::copy(&mut original, &mut copy)
+            .map_err(|e| io_error("back up managed file", &path, e))?;
+        copy.sync_all()
+            .map_err(|e| io_error("sync file backup", &path, e))?;
+        backup.verify_attachment(key)
     }
 }
