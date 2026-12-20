@@ -33,6 +33,17 @@ fn writer() {
     }
     let library = Library::open("library").unwrap();
     match std::env::var("MN_TEST_ACTION").unwrap().as_str() {
+        "import-tree" => {
+            let source = std::path::Path::new("source");
+            let options = crate::ImportOptions {
+                assets: ["файл.bin".into()].into(),
+                ..Default::default()
+            };
+            let preview = library.preview_import(source, &options).unwrap();
+            library
+                .apply_import(source, &options, &preview.expected)
+                .unwrap();
+        }
         "detach" => {
             library
                 .detach_attachment(&library.inbox().unwrap(), 1)
@@ -1168,4 +1179,98 @@ fn incomplete_managed_plan_cannot_separate_file_and_note_recovery() {
         .unwrap(),
         b"original"
     );
+}
+
+#[test]
+fn interrupted_markdown_import_recovers_notes_folders_assets_and_history_as_one_group() {
+    for (point, committed) in [
+        ("building", false),
+        ("published:1", false),
+        ("managed-moved", false),
+        ("history", false),
+        ("marker", false),
+        ("marked", true),
+        ("committed", true),
+    ] {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("library");
+        let source = fixture.0.join("source");
+        fs::create_dir_all(source.join("Подборка")).unwrap();
+        let source_note = source.join("Подборка/Начало.md");
+        let original = "[[Подборка/Цель#Раздел|ссылка]]\n![файл](../файл.bin)\n";
+        fs::write(&source_note, original).unwrap();
+        fs::write(source.join("Подборка/Цель.md"), "# Раздел\nПодробности\n").unwrap();
+        let bytes = b"\0\xfforiginal";
+        fs::write(source.join("файл.bin"), bytes).unwrap();
+        let file = root.join("files").join(crate::domain::checksum(bytes));
+        let initial_companion = fs::read(root.join("library.json")).unwrap();
+        fixture.kill("import-tree", point);
+        if point == "managed-moved" {
+            fs::write(&file, b"damaged").unwrap();
+            let companion_before = fs::read(root.join("library.json")).unwrap();
+            assert!(Library::open(&root).is_err());
+            assert_eq!(
+                fs::read(root.join("library.json")).unwrap(),
+                companion_before
+            );
+            assert_eq!(fs::read(&file).unwrap(), b"damaged");
+            fs::write(&file, bytes).unwrap();
+            fixture.kill("recover", "managed-moved");
+        }
+        for _ in 0..2 {
+            let library = Library::open(&root).unwrap();
+            assert_eq!(
+                library.list_notes().unwrap().len(),
+                if committed { 3 } else { 1 },
+                "{point}"
+            );
+            assert_eq!(library.revisions().unwrap().len(), usize::from(committed));
+            assert_eq!(file.exists(), committed);
+            assert_eq!(
+                fs::read(root.join("library.json")).unwrap() != initial_companion,
+                committed
+            );
+            assert!(
+                fs::read_dir(root.join(".mnemode/transactions"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
+            assert_eq!(fs::read(&source_note).unwrap(), original.as_bytes());
+            assert_eq!(fs::read(source.join("файл.bin")).unwrap(), bytes);
+            if committed {
+                assert_eq!(fs::read(&file).unwrap(), bytes);
+                let notes = library.list_notes().unwrap();
+                let start = notes.iter().find(|n| n.title() == "Начало").unwrap();
+                let target = notes.iter().find(|n| n.title() == "Цель").unwrap();
+                assert!(
+                    start
+                        .body()
+                        .contains(&format!("[[{}#i000|ссылка]]", target.id()))
+                );
+                assert!(target.body().contains("{#i000}"));
+            }
+        }
+        if point == "building" {
+            let report = crate::index::doctor(&root).unwrap();
+            assert!(
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.path.to_string_lossy().ends_with(".building"))
+            );
+        }
+        if !committed {
+            let library = Library::open(&root).unwrap();
+            let options = crate::ImportOptions {
+                assets: ["файл.bin".into()].into(),
+                ..Default::default()
+            };
+            let preview = library.preview_import(&source, &options).unwrap();
+            let result = library
+                .apply_import(&source, &options, &preview.expected)
+                .unwrap();
+            assert_eq!((result.notes, result.installed_assets), (2, 1));
+        }
+    }
 }

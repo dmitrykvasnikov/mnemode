@@ -12,6 +12,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use yaml_edit::{Mapping, SyntaxKind, YamlFile, YamlNode, lex};
 
 mod attachment;
+mod import;
+pub(crate) use import::ImportSource;
 mod metadata_edit;
 pub(crate) use attachment::valid_basename;
 pub use attachment::{Attachment, AttachmentTarget};
@@ -179,49 +181,7 @@ impl Document {
         }
         let closing = closing.ok_or_else(|| invalid("missing closing front matter delimiter"))?;
         let header = &source[header_start..header_end];
-        if u32::try_from(header.len()).is_err() {
-            return Err(invalid("front matter is too large"));
-        }
-        let mut offset = header_start;
-        for (kind, token) in lex(header) {
-            if matches!(
-                kind,
-                SyntaxKind::ANCHOR
-                    | SyntaxKind::REFERENCE
-                    | SyntaxKind::MERGE_KEY
-                    | SyntaxKind::DIRECTIVE
-                    | SyntaxKind::TAG
-                    | SyntaxKind::DOC_START
-                    | SyntaxKind::DOC_END
-                    | SyntaxKind::UNTERMINATED_STRING
-            ) || (kind == SyntaxKind::STRING
-                && token.starts_with('"')
-                && !valid_quoted_escapes(token))
-            {
-                return Err(invalid(&format!(
-                    "unsupported or malformed YAML at bytes {offset}..{}",
-                    offset + token.len()
-                )));
-            }
-            offset += token.len();
-        }
-        let yaml = YamlFile::parse(header).to_result().map_err(|error| {
-            invalid(&format!(
-                "invalid YAML in bytes {header_start}..{header_end}: {error}"
-            ))
-        })?;
-        if yaml.to_string() != header {
-            return Err(invalid("YAML parser did not retain the complete header"));
-        }
-        let mut documents = yaml.documents();
-        let mapping = documents
-            .next()
-            .and_then(|doc| doc.as_mapping())
-            .ok_or_else(|| invalid("front matter must be a YAML mapping"))?;
-        if documents.next().is_some() {
-            return Err(invalid("expected one YAML mapping"));
-        }
-        let fields = mapping_fields(&mapping).map_err(|detail| {
+        let fields = checked_header(header).map_err(|detail| {
             invalid(&format!(
                 "{detail} in front matter bytes {header_start}..{header_end}"
             ))
@@ -536,6 +496,49 @@ fn managed_digests(node: Option<&YamlNode>) -> Result<Vec<String>, String> {
         }
     }
     Ok(pins)
+}
+
+fn checked_header(header: &str) -> Result<HashMap<String, YamlNode>, String> {
+    if u32::try_from(header.len()).is_err() {
+        return Err("front matter is too large".into());
+    }
+    let mut offset = 0;
+    for (kind, token) in lex(header) {
+        if matches!(
+            kind,
+            SyntaxKind::ANCHOR
+                | SyntaxKind::REFERENCE
+                | SyntaxKind::MERGE_KEY
+                | SyntaxKind::DIRECTIVE
+                | SyntaxKind::TAG
+                | SyntaxKind::DOC_START
+                | SyntaxKind::DOC_END
+                | SyntaxKind::UNTERMINATED_STRING
+        ) || (kind == SyntaxKind::STRING
+            && token.starts_with('"')
+            && !valid_quoted_escapes(token))
+        {
+            return Err(format!(
+                "unsupported or malformed YAML at header offset {offset}"
+            ));
+        }
+        offset += token.len();
+    }
+    let yaml = YamlFile::parse(header)
+        .to_result()
+        .map_err(|error| error.to_string())?;
+    if yaml.to_string() != header {
+        return Err("YAML parser did not retain the complete header".into());
+    }
+    let mut documents = yaml.documents();
+    let mapping = documents
+        .next()
+        .and_then(|doc| doc.as_mapping())
+        .ok_or("front matter must be a YAML mapping")?;
+    if documents.next().is_some() {
+        return Err("expected one YAML mapping".into());
+    }
+    mapping_fields(&mapping)
 }
 
 fn mapping_fields(mapping: &Mapping) -> Result<HashMap<String, YamlNode>, String> {

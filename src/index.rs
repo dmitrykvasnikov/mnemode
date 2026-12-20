@@ -791,6 +791,31 @@ impl Report {
 }
 
 fn diagnostics(sources: &Sources, snapshot: &mut Snapshot) {
+    let staging = (|| -> Result<(), Error> {
+        let Some(state) = sources.root.optional_child(".mnemode")? else {
+            return Ok(());
+        };
+        for (name, _) in state.entries()? {
+            let Some(name) = name.to_str() else { continue };
+            if let Some((id, suffix)) = name.split_once('.')
+                && crate::domain::valid_library_id(id)
+                && matches!(suffix, "building" | "retired")
+            {
+                snapshot.report.issue(
+                    format!(".mnemode/{name}"),
+                    "preserved transaction staging. See the interrupted-write recovery guide.",
+                );
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = staging {
+        snapshot.report.issue(
+            ".mnemode",
+            format!("cannot inspect transaction staging: {error}"),
+        );
+    }
+
     let targets = references::Targets::new(&snapshot.notes, &snapshot.report.conflicted_ids);
     for note in &snapshot.notes {
         let inline = note

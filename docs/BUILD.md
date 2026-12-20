@@ -45,6 +45,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox or the configured quick capture note. Prints the full note ID. An omitted argument reads stdin through EOF. |
 | [Capture variants and templates](#capture-and-template-preview) | Capture tasks and notes, append to a chosen note and make new copies from templates. |
 | [`attachment`](#attach-and-open-files) | Import, link, list, open, detach and [recover files](RECOVERY.md). |
+| [`import`](#import-a-markdown-directory) | Preview selected Markdown and asset copies, then apply the reviewed plan. |
 | [`tasks`](#find-and-edit-tasks) | List explicit tasks and complete or reopen a reviewed task in its source note. |
 | `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
@@ -433,10 +434,10 @@ Run `mnemode --library PATH list` to resume recovery. Normal opens and subsequen
 
 | Evidence on disk | What survives reopening |
 |---|---|
-| Only `.mnemode/<operation>.building/` and sibling `.part` files | The original notes, companion and history remain active. Unclaimed staging stays available for inspection. |
+| Only `.mnemode/<operation>.building/` and sibling `.part` files | The original notes, companion and history remain active. Unclaimed staging stays available for inspection and appears in `doctor`. |
 | `.mnemode/transactions/<operation>/prepared.json` without `committed` | The complete previous set, including absence for a new note. The proposed revision is withdrawn. A `marker.tmp` file alone has no authority. |
 | A matching `committed` marker | The complete new set and its one revision group. The marker contains the SHA-256 of `prepared.json` followed by a line feed. |
-| Retired or expired directories under `.mnemode/` | The selected state has already been published. An interrupted cleanup can leave `<operation>.retired` or `<operation>.expired`. Neither authorizes replay. |
+| Retired or expired directories under `.mnemode/` | The selected state has already been published. An interrupted cleanup can leave `<operation>.retired` or `<operation>.expired`. Neither authorizes replay. `doctor` lists retired staging. |
 | An unknown version, unrelated digest, missing object or ambiguous slot | Recovery stops. Batch commands report the conflict on stderr and return 4. Preserve all versions. |
 
 - A prepared journal contains synchronized `objects/<sha256>` images and ordered changes. Note paths, including any checked Trash referrers, come first, followed by `library.json` when changed. Each zero-based ordinal selects its sibling `.mn-<operation>-<ordinal>.part`, `.new` or `.old` slot. A replacement keeps the actual displaced file or rolled-back proposal in `.old`. Earlier saves may use a note ID in the slot name. These hidden files can receive late writes through an external handle and are outside history expiry.
@@ -715,6 +716,30 @@ cargo test --frozen --test cli attachment_
 cargo test --frozen --lib store::crash_tests
 python3 tests/attachments_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 ```
+
+## Import a Markdown directory
+
+Choose a source tree separate from the destination library. A single `.md` or `.markdown` file also works. In that case the parent directory is the asset root. Run the preview and review its folder and file destinations, collision decisions, links, asset choices and warnings. Apply the printed token with the same selections.
+
+```sh
+mnemode --library ./library import ./source --dry-run \
+  --note A/Обзор.md --note B/Цель.md --asset assets/Выбран.svg
+
+mnemode --library ./library import ./source --expect TOKEN \
+  --note A/Обзор.md --note B/Цель.md --asset assets/Выбран.svg
+```
+
+Omit `--note` to include all discovered Markdown. Repeat either selection flag to include more paths. Only selected assets referenced by included notes can be copied. Assets default to excluded. Add `--rename` to review incoming title collisions with numeric suffixes. Without that choice, the preview skips colliding titles. Use `--json` on either invocation for structured output. An unchanged source path and byte digest are reported as a duplicate when the fingerprint is found in active notes or Trash. Duplicates are skipped. Changed content needs a fresh review.
+
+In the terminal, open F1 and choose **Import Markdown**. Enter the source path, then use Tab to enter optional note and asset selections. Enter one relative path or a JSON array such as `["A/Обзор.md","B/Цель.md"]` in each field. Type `yes` in the last field to review automatic title suffixes. Enter opens the preview. Scroll through the report and choose **Apply reviewed import** at the end. Esc cancels the form or preview.
+
+A declared folder maps to an existing folder ID or path when it resolves. Remaining notes follow their source directories, with root-level notes in Inbox. Valid, unreserved source IDs are kept. Duplicate or reserved IDs receive new IDs. The importer interprets safe title, aliases, tags and description fields and preserves the exact original fenced header in `imported_front_matter`. This includes malformed YAML, unknown fields and source timestamps. An unterminated header remains in the Markdown body. Fields that could imply application behavior, including templates, related IDs, typed properties and external files, stay in the archived header for inspection.
+
+The second pass resolves unambiguous `[[title]]`, `[[path/name|label]]` and `[[path/name#heading|label]]` within the source set. Unique headings in newly imported notes get stable anchors. Markdown file links, unsupported embeds, unresolved wiki links, code and literal HTML remain in source. An unresolved native ID that could bind in the destination receives a shared dangling ID and a report entry. Selected compatible local Markdown asset references and path-based wiki embeds become references to managed copies. Existing identical managed bytes can be reused or restored from Trash. Paths escaping the source root, symlinks, special files and hidden tree entries are skipped. The importer never launches content.
+
+An import publishes its new notes, companion folders, assets and one revision under the same journal. A stale token requires a fresh preview. After an interrupted apply, [reopen twice and check the report](#recover-an-interrupted-library-write) before retrying. Before the marker, recovery withdraws all new live files and restores the original companion. After the marker, it retains the full import. The live library may have empty support directories and hidden staging or retained copies after an interruption, as described in the recovery guide. Use Trash for later removal of imported notes.
+
+Run the import half of W8 with `python3 tests/import_smoke.py target/09/release/mnemode` using a release binary built in that target directory. The smoke copies the fixture tree, compares the source bytes, selects notes and assets, checks link and metadata preservation, previews duplicates and exercises terminal cancellation. The export half follows in Task 32.
 
 ## Move notes to Trash, restore or purge
 

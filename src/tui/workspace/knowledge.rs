@@ -1,4 +1,5 @@
 mod attachments;
+mod import;
 mod links;
 mod manage;
 mod search;
@@ -40,6 +41,7 @@ pub(in crate::tui) enum Command {
     Backlinks,
     References,
     Attachments,
+    ImportMarkdown,
     TrashNote,
     SearchOptions,
     Bookmark,
@@ -108,6 +110,7 @@ pub(super) const COMMANDS: &[(views::Command, &str)] = {
         (views::Command::Knowledge(Backlinks), "Backlinks"),
         (views::Command::Knowledge(References), "References"),
         (views::Command::Knowledge(Attachments), "Attachments"),
+        (views::Command::Knowledge(ImportMarkdown), "Import Markdown"),
         (views::Command::Knowledge(TrashNote), "Move note to Trash"),
         (views::Command::Knowledge(SearchOptions), "Search options"),
         (views::Command::Knowledge(Bookmark), "Toggle bookmark"),
@@ -126,6 +129,7 @@ pub(in crate::tui) struct Jump {
 pub(in crate::tui) enum Action {
     SearchOptions,
     Attachment(attachments::Action),
+    Import(std::rc::Rc<import::Reviewed>),
     Search(search::Action),
     Link(links::Action),
     Manage(manage::Action),
@@ -136,6 +140,7 @@ pub(in crate::tui) enum Action {
 
 enum Submit {
     Attachment(attachments::Submit),
+    Import,
     Search(search::Submit),
     Link(links::Submit),
     Manage(manage::Submit),
@@ -246,6 +251,10 @@ impl Workspace {
             FollowLink | InsertLink | EditLink => self.link_command(command),
             SearchOptions => self.search_options(),
             Attachments => self.attachments_menu(),
+            ImportMarkdown => {
+                self.import_form();
+                Ok(())
+            }
             Refile | ExtractSelection | ExtractSection | PromoteNote | MergeNote | UndoTransfer => {
                 self.transfer_command(command)
             }
@@ -259,6 +268,7 @@ impl Workspace {
         let result = match action {
             Action::SearchOptions => self.search_options(),
             Action::Attachment(choice) => self.attachment_action(choice),
+            Action::Import(reviewed) => self.confirm_import(&reviewed),
             Action::Search(action) => self.search_action(action),
             Action::Link(action) => self.link_action(action),
             Action::Manage(action) => self.manage_action(action),
@@ -422,6 +432,7 @@ impl Workspace {
                         Submit::Search(submit) => self.submit_search(submit, &values),
                         Submit::Link(submit) => self.submit_link(submit, &values),
                         Submit::Attachment(choice) => self.submit_attachment(choice, &values),
+                        Submit::Import => self.submit_import(&values),
                         Submit::TaskFilters => self.submit_task_filters(&values),
                     };
                     if let Err(error) = result {
@@ -491,6 +502,9 @@ impl Dialog {
             Pane::Menu(_) => "Up/Down Select   Enter Confirm   Esc Return",
             Pane::Form(form) if matches!(form.submit, Submit::TaskFilters) => {
                 "Tab/Shift+Tab Field   Ctrl+U Clear   Enter Apply   Esc Return"
+            }
+            Pane::Form(form) if matches!(form.submit, Submit::Import) => {
+                "Tab/Shift+Tab Field   Ctrl+U Clear   Enter Preview   Esc Cancel"
             }
             Pane::Form(_) => "Tab/Shift+Tab Field   Ctrl+U Clear   Enter Save   Esc Return",
             Pane::Search(_) => "Tab Complete   Enter Search   Ctrl+U Clear   Esc Return",

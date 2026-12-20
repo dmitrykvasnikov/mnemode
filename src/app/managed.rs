@@ -77,7 +77,11 @@ impl<'a> Delta<'a> {
     }
 }
 
-pub(crate) fn revision_moves(root: &Directory, group: &Group) -> Result<Vec<ManagedMove>, Error> {
+pub(crate) fn revision_moves(
+    root: &Directory,
+    group: &Group,
+    installs: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<ManagedMove>, Error> {
     let delta = Delta::for_group(group)?;
     let mut moves = Vec::new();
     if !delta.removed.is_empty() {
@@ -109,6 +113,9 @@ pub(crate) fn revision_moves(root: &Directory, group: &Group) -> Result<Vec<Mana
     }
     for key in delta.added {
         match root.managed_locations(key)? {
+            (false, false) if installs.contains_key(key) => {
+                moves.push(ManagedMove::Install(key.into()))
+            }
             (false, true) => moves.push(ManagedMove::Restore(key.into())),
             (true, false) => root.child("files")?.verify_attachment(key)?,
             _ => {
@@ -130,6 +137,13 @@ pub(crate) fn validate_revision_moves(group: &Group, moves: &[ManagedMove]) -> R
         match movement {
             ManagedMove::Trash(k) if delta.removed.contains(k.as_str()) => (),
             ManagedMove::Restore(k) if delta.added.contains(k.as_str()) => (),
+            ManagedMove::Install(k)
+                if delta.added.contains(k.as_str())
+                    && group
+                        .versions
+                        .iter()
+                        .all(|v| v.before.is_none() && v.path.starts_with("notes/"))
+                    && group.transfer.is_none() => {}
             _ => return Err(Error::conflict("file move disagrees with revision")),
         }
     }
@@ -156,7 +170,7 @@ pub(crate) fn check_removals(
 ) -> Result<(), Error> {
     let removed = moves
         .iter()
-        .filter(|m| !matches!(m, ManagedMove::Restore(_)))
+        .filter(|m| matches!(m, ManagedMove::Trash(_) | ManagedMove::Purge(_)))
         .map(ManagedMove::key)
         .collect::<BTreeSet<_>>();
     if removed.is_empty() {

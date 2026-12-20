@@ -10,6 +10,8 @@ mod discovery;
 pub use capture::{
     CaptureDestination, CapturePreview, CaptureRequest, Captured, TemplateChoice, TemplateInfo,
 };
+mod import;
+pub use import::{ImportDestination, ImportNote, ImportOptions, ImportPreview, Imported};
 mod metadata;
 mod navigation;
 mod references;

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ManagedMove {
+    Install(String),
     Trash(String),
     Restore(String),
     Purge(String),
@@ -14,7 +15,7 @@ pub(crate) enum ManagedMove {
 impl ManagedMove {
     pub fn key(&self) -> &str {
         match self {
-            Self::Trash(key) | Self::Restore(key) | Self::Purge(key) => key,
+            Self::Install(key) | Self::Trash(key) | Self::Restore(key) | Self::Purge(key) => key,
         }
     }
 
@@ -23,6 +24,13 @@ impl ManagedMove {
         let live = format!("files/{key}");
         let trash = format!("trash/files/{key}");
         let (from, to) = match self {
+            Self::Install(_) => {
+                return vec![Change {
+                    path: live,
+                    before: None,
+                    after: Some(key.into()),
+                }];
+            }
             Self::Trash(_) => (live, Some(trash)),
             Self::Restore(_) => (trash, Some(live)),
             Self::Purge(_) => (trash, None),
@@ -54,11 +62,17 @@ impl ManagedMove {
         let mut moves = Vec::new();
         let mut seen = BTreeSet::new();
         while let Some(first) = tail.first() {
-            let key = first.before.as_ref().ok_or_else(invalid)?;
+            let key = first
+                .before
+                .as_ref()
+                .or(first.after.as_ref())
+                .ok_or_else(invalid)?;
             if !seen.insert(key) || !valid_digest(key) {
                 return Err(invalid());
             }
-            let movement = if changes.len() == 1 {
+            let movement = if first.before.is_none() {
+                Self::Install(key.clone())
+            } else if changes.len() == 1 {
                 Self::Purge(key.clone())
             } else if first.path.starts_with("files/") {
                 Self::Trash(key.clone())
@@ -88,6 +102,14 @@ impl ManagedMove {
         }
         let trash = || root.child("trash")?.child("files");
         let (from, to) = match self {
+            Self::Install(_) => (
+                journal.child(".")?,
+                if create {
+                    root.ensure_child("files")?
+                } else {
+                    root.child("files")?
+                },
+            ),
             Self::Trash(_) => (
                 root.child("files")?,
                 if create {

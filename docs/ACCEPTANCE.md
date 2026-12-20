@@ -17,4 +17,6 @@ Use a fresh throwaway library per scenario. The examples describe expected behav
 | W11 · Concurrent access | Open the same note in two processes, dirty both, save both and interrupt a multi-file edit. Restart twice. | Both users’ changes remain recoverable. No partial cross-file changes after recovery. No duplicate replay. |
 | W12 · Scale | Use fixed-seed synthetic libraries at 1k and 10k notes. Vary text length and language, include repeated titles across folders, tags, anchors, 5 links per note and one long document. | Report cold start, time to first usable result, warm p50/p95 over at least 100 queries after warm-up, rebuild time, peak memory, cancellation and environment. Compare with #59. Label any 100k trial separately. |
 
+W8 is split across Tasks [31](../tasks/31.md) and [32](../tasks/32.md). Verify the import preview, source integrity, selection, duplicates, cancellation and recovery in 31. Verify portable output and transfer in 32.
+
 Do not report a planned scenario as passed. For a limitation, record what was tested, what remains unverified, who can resolve it and the exact next step.

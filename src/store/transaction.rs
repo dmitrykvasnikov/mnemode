@@ -271,7 +271,7 @@ impl RevisionSlot<'_> {
 }
 
 pub(super) enum Publication<'a> {
-    Revision(&'a Group),
+    Revision(&'a Group, &'a BTreeMap<String, Vec<u8>>),
     Lifecycle(Lifecycle, Vec<ManagedMove>),
     File(ManagedMove),
 }
@@ -315,7 +315,7 @@ impl Directory {
                 })?,
         };
         let group = Group::new(operation, saved, versions, companion, autosave)?;
-        self.publish_group(library, group, limit)
+        self.publish_group(library, group, limit, &BTreeMap::new())
     }
 
     pub(crate) fn publish_transfer(
@@ -334,7 +334,20 @@ impl Directory {
             })?;
         let mut group = Group::new(random_hex_id()?, saved, versions, companion, false)?;
         group.transfer = Some(guard);
-        self.publish_group(library, group, limit)
+        self.publish_group(library, group, limit, &BTreeMap::new())
+    }
+
+    pub(crate) fn publish_import(
+        &self,
+        library: &str,
+        versions: Vec<Version>,
+        companion: Option<CompanionVersion>,
+        limit: usize,
+        installs: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<String, Error> {
+        let saved = versions[0].after.modified.clone();
+        let group = Group::new(random_hex_id()?, saved, versions, companion, false)?;
+        self.publish_group(library, group, limit, installs)
     }
 
     fn publish_group(
@@ -342,6 +355,7 @@ impl Directory {
         library: &str,
         mut group: Group,
         limit: usize,
+        installs: &BTreeMap<String, Vec<u8>>,
     ) -> Result<String, Error> {
         let operation = group.operation.clone();
         let prior = self.history(library)?;
@@ -371,7 +385,7 @@ impl Directory {
             &operation,
             &changes,
             &data,
-            Publication::Revision(&group),
+            Publication::Revision(&group, installs),
         )?;
         // A cleanup error must never make a committed append look retryable.
         let _ = self.prune(library, limit, &operation);
@@ -403,7 +417,9 @@ impl Directory {
         publication: Publication<'_>,
     ) -> Result<(), Error> {
         let moves = match &publication {
-            Publication::Revision(group) => crate::app::revision_moves(self, group)?,
+            Publication::Revision(group, installs) => {
+                crate::app::revision_moves(self, group, installs)?
+            }
             Publication::Lifecycle(_, moves) => moves.clone(),
             Publication::File(movement) => vec![movement.clone()],
         };
@@ -422,7 +438,27 @@ impl Directory {
         }
         objects.sync()?;
         let (count, revision) = match publication {
-            Publication::Revision(group) => {
+            Publication::Revision(group, installs) => {
+                crate::app::validate_revision_moves(group, &moves)?;
+                let installed = moves
+                    .iter()
+                    .filter_map(|m| match m {
+                        ManagedMove::Install(key) => Some(key),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if installed.len() != installs.len() {
+                    return Err(Error::conflict(
+                        "import assets no longer match their reviewed destinations",
+                    ));
+                }
+                for key in installed {
+                    let bytes = &installs[key];
+                    if checksum(bytes) != *key {
+                        return Err(Error::conflict("import asset bytes changed"));
+                    }
+                    journal.write_new(key.as_ref(), bytes, None)?;
+                }
                 let history = self.ensure_child("history")?;
                 if history.exists(operation.as_ref())? {
                     return Err(Error::conflict("revision ID already exists"));
@@ -564,7 +600,13 @@ impl Directory {
         }
         #[cfg(test)]
         super::crash_tests::barrier("reclaimed");
-        pending.retire(&state, operation, &data.keys().collect::<Vec<_>>(), None)
+        pending.retire(
+            &state,
+            operation,
+            &data.keys().collect::<Vec<_>>(),
+            None,
+            &[],
+        )
     }
 
     pub fn recover(&self, library: &str) -> Result<(), Error> {
@@ -642,6 +684,7 @@ impl Directory {
                 operation,
                 &keys.iter().collect::<Vec<_>>(),
                 None,
+                &[],
             );
         }
         if changes.is_empty() {
@@ -655,7 +698,7 @@ impl Directory {
                 journal.sync()?;
                 slots[0].reclaim()?;
             }
-            return pending.retire(&self.child(".mnemode")?, operation, &[], None);
+            return pending.retire(&self.child(".mnemode")?, operation, &[], None, &[]);
         }
         let (notes, count) = content_paths(changes);
         if count == 0 {
@@ -747,11 +790,19 @@ impl Directory {
             .as_ref()
             .filter(|_| !committed)
             .map(|(_, _, group)| group);
+        let aborted_assets = moves
+            .iter()
+            .filter_map(|movement| match movement {
+                ManagedMove::Install(key) if !committed => Some(key),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         pending.retire(
             &self.child(".mnemode")?,
             operation,
             &keys.iter().collect::<Vec<_>>(),
             aborted,
+            &aborted_assets,
         )?;
         if committed && revision.is_some() {
             // Complete coalescing without assuming the interrupted writer's
@@ -822,12 +873,13 @@ impl Directory {
         operation: &str,
         keys: &[&String],
         aborted: Option<&Group>,
+        assets: &[&String],
     ) -> Result<(), Error> {
         let retired = format!("{operation}.retired");
         self.move_to(operation, state, &retired)?;
         #[cfg(test)]
         super::crash_tests::barrier("retired");
-        let _ = state.clean_retired(&retired, keys, aborted);
+        let _ = state.clean_retired(&retired, keys, aborted, assets);
         Ok(())
     }
 
@@ -836,8 +888,12 @@ impl Directory {
         name: &str,
         keys: &[&String],
         aborted: Option<&Group>,
+        assets: &[&String],
     ) -> Result<(), Error> {
         let journal = self.child(name)?;
+        for key in assets {
+            journal.remove(key, false)?;
+        }
         if let Some(group) = aborted {
             let revision = journal.child("revision")?;
             let objects = revision.child("objects")?;
