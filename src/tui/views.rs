@@ -1,6 +1,6 @@
 use mnemode::{
     Error, Library,
-    index::{self, FindResult, NoteKind},
+    index::{self, FindResult},
 };
 use ratatui::{
     Frame,
@@ -16,7 +16,7 @@ use super::{
     note::EditorCommand,
     workspace::{
         capture,
-        knowledge::{self, Action, Jump},
+        knowledge::{self, Action, Jump, TaskOptions},
     },
 };
 
@@ -271,6 +271,7 @@ pub(super) enum ViewContext {
     Folder(String),
     Management(Command, String),
     Topic(String),
+    Tasks(TaskOptions),
     Search {
         query: String,
         saved: Option<String>,
@@ -456,28 +457,6 @@ pub(super) fn library_view(library: &Library, command: Command) -> Result<View, 
                     )
                 })
                 .chain(knowledge::tag_actions())
-                .collect(),
-        ),
-        Tasks => (
-            "Tasks",
-            index::refresh(library.path())?
-                .notes
-                .into_iter()
-                .filter(|note| note.kind == NoteKind::Active && !note.data.tasks.is_empty())
-                .map(|note| {
-                    Row::new(
-                        format!(
-                            "{}  ({} open)",
-                            note.data.title,
-                            note.data
-                                .tasks
-                                .iter()
-                                .filter(|task| !task.completed)
-                                .count()
-                        ),
-                        Target::Note(note.data.id),
-                    )
-                })
                 .collect(),
         ),
         Missing => ("Missing notes", knowledge::missing_rows(library)?),

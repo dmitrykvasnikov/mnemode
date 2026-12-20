@@ -7,7 +7,7 @@ use crate::{
     Error,
     domain::name_key,
     format::companion::Companion,
-    index::{IndexedNote, LinkTarget, NoteKind, Snapshot},
+    index::{IndexedNote, LinkTarget, NoteKind, Snapshot, TaskState},
     markdown::Span,
 };
 use jiff::{Timestamp, tz::TimeZone};
@@ -26,10 +26,10 @@ pub(super) struct Scope<'a> {
 enum Has {
     Indexed(fn(&IndexedNote) -> bool),
     BrokenLinks,
+    Tasks(TaskState),
     Pending(&'static str),
 }
 
-// Tasks 27 and 29 can supply indexed predicates here as their projections mature.
 const HAS: &[(&str, Has)] = &[
     ("links", Has::Indexed(|note| !note.data.links.is_empty())),
     (
@@ -37,13 +37,27 @@ const HAS: &[(&str, Has)] = &[
         Has::Indexed(|note| !note.data.metadata.related.is_empty()),
     ),
     ("broken-links", Has::BrokenLinks),
-    ("tasks", Has::Pending("27")),
-    ("open-tasks", Has::Pending("27")),
-    ("completed-tasks", Has::Pending("27")),
+    ("tasks", Has::Tasks(TaskState::All)),
+    ("open-tasks", Has::Tasks(TaskState::Open)),
+    ("completed-tasks", Has::Tasks(TaskState::Completed)),
     ("attachments", Has::Pending("29")),
     ("managed-attachments", Has::Pending("29")),
     ("external-attachments", Has::Pending("29")),
 ];
+
+pub fn has_predicates() -> impl Iterator<Item = &'static str> {
+    HAS.iter()
+        .filter_map(|(name, kind)| (!matches!(kind, Has::Pending(_))).then_some(*name))
+}
+
+fn tasks(state: TaskState) -> Predicate<'static> {
+    Box::new(move |note| {
+        note.data
+            .tasks
+            .iter()
+            .any(|task| state.matches(task.completed))
+    })
+}
 
 impl<'a> Scope<'a> {
     pub fn field(
@@ -128,12 +142,14 @@ impl<'a> Scope<'a> {
             "has" => {
                 let value = value.to_ascii_lowercase();
                 let Some((_, entry)) = HAS.iter().find(|(name, _)| *name == value) else {
-                    return Err(problem(
-                        "unknown has: predicate; use links, related or broken-links",
-                    ));
+                    return Err(problem(&format!(
+                        "unknown has: predicate; choose {}",
+                        has_predicates().collect::<Vec<_>>().join(", ")
+                    )));
                 };
                 match entry {
                     Has::Indexed(test) => Box::new(test),
+                    Has::Tasks(state) => tasks(*state),
                     Has::BrokenLinks => {
                         let broken: BTreeSet<_> = self
                             .snapshot
@@ -216,16 +232,12 @@ impl<'a> Scope<'a> {
                     }),
                 }
             }
-            "task" | "tasks" | "attachment" | "attachments" => {
-                let task = if field.starts_with("task") {
-                    "27"
-                } else {
-                    "29"
-                };
+            "task" | "tasks" => tasks(value.parse().map_err(problem)?),
+            "attachment" | "attachments" => {
                 return Err(diagnostic(
                     self.query,
                     span,
-                    format!("{field}: is pending Task {task}"),
+                    format!("{field}: is pending Task 29"),
                 ));
             }
             _ => {

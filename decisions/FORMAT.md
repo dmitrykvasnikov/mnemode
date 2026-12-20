@@ -99,6 +99,8 @@ Use parsed Markdown list items and headings. A leading checkbox followed by the 
 
 Each explicit task counts once. Assign checklist steps to their nearest task and count immediate explicit children separately. Offer parent completion only after all steps and subordinate tasks finish. Warn before early completion and leave children untouched. Progress, percentages, task rows and source positions are projections.
 
+Task 27 keeps marker ranges, labels and source line numbers in disposable index schema 5. A task action checks the full note ID, full-file digest and parsed marker start in an ordinary note. Completion changes only the checkbox state character or the heading keyword in the body and uses normal revision publication.
+
 ## Attachments, Trash and private state
 
 A managed entry has `kind: managed`, `sha256` (64 lowercase hex digits over the exact bytes) and `name` (suggested basename only). An external entry has `kind: external` and `path` (literal UTF-8 absolute path). Both allow optional string `title` and `description`. Never use display names as trusted paths. External paths may disclose personal information. Never expand, copy, delete or launch external targets on open, import or rebuild. Report inaccessible paths when checked explicitly.

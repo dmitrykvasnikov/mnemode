@@ -43,6 +43,7 @@ pub(crate) fn run() -> ExitCode {
         .subcommand(relationships::reference_command())
         .subcommand(index_command())
         .subcommand(find::command())
+        .subcommand(tasks::command())
         .subcommand(discovery::switch_command())
         .subcommand(discovery::bookmark_command())
         .subcommand(discovery::search_command())
@@ -159,6 +160,7 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "doctor" => index_report(&index::doctor(path)?, &mut output)?,
         "index" => run_index(path, args, &mut output)?,
         "find" => find::run(path, args, &mut output)?,
+        "tasks" => tasks::run(&open()?, args, &mut output)?,
         "switch" => discovery::run_switch(&open()?, args, &mut output)?,
         "bookmark" => discovery::run_bookmark(&open()?, args, &mut output)?,
         "search" => discovery::run_search(&open()?, args, &mut output)?,
@@ -535,4 +537,5 @@ mod navigation;
 mod preferences;
 mod references;
 mod relationships;
+mod tasks;
 mod trash;

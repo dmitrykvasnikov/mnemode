@@ -1,4 +1,5 @@
 use super::{Content, Focus, Overlay, Pending, VimMode, Workspace};
+use crate::tui::views::ViewContext;
 use mnemode::settings::Profile;
 use ratatui::{
     Frame,
@@ -92,6 +93,7 @@ impl Workspace {
             } else {
                 "Scratch clean"
             }),
+            Content::View(view) if matches!(view.context, ViewContext::Tasks(_)) => Line::default(),
             Content::View(_) => Line::from("Read only"),
         };
         if !self.message.is_empty() {
@@ -206,6 +208,12 @@ impl Workspace {
                 }
                 Content::Scratch(_) => {
                     "F1 Commands  F2 Buffers  F6 Focus  Ctrl+S Save  Ctrl+Q Quit"
+                }
+                Content::View(view)
+                    if self.focus == Focus::Main
+                        && matches!(view.context, ViewContext::Tasks(_)) =>
+                {
+                    "Enter Source  Space Toggle  c Completed  f Filters  r Refresh"
                 }
                 _ => "Enter Open  F1 Commands  F2 Buffers  F6 Focus  Ctrl+Q Quit",
             },

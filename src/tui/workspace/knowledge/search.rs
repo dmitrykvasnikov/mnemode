@@ -88,6 +88,17 @@ impl Workspace {
             .ok_or_else(|| invalid("Saved search is unavailable."))
     }
 
+    pub(super) fn refresh_saved_results(&self, id: &str) -> Result<View, Error> {
+        let query = self.saved_query(id)?;
+        let result = self.library().search(&query, Default::default())?;
+        Ok(views::search(
+            "Saved search",
+            query,
+            Some(id.into()),
+            result,
+        ))
+    }
+
     fn run_query(&mut self, query: &str, saved: Option<&str>) -> Result<(), Error> {
         if !self.flush() {
             return Ok(());
@@ -319,7 +330,10 @@ impl Workspace {
                 )
                 .map(|path| (path, None))
                 .collect(),
-            "has:" => values(["links", "related", "broken-links"]),
+            "has:" => index::has_predicates()
+                .map(|name| (name.into(), None))
+                .collect(),
+            "task:" | "tasks:" => values(["open", "completed", "all"]),
             "is:" | "status:" => values([
                 "active",
                 "inbox",
@@ -340,6 +354,7 @@ impl Workspace {
                     "created:",
                     "modified:",
                     "has:",
+                    "task:",
                     "is:",
                     "bookmark:",
                     "related:",

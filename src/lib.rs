@@ -13,9 +13,9 @@ pub use app::{
     HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, ManagedUsage, MergeChoices,
     MergeConflict, MergeNote, MergeOverview, MergePreview, MergeSide, NavigationImpact, Note,
     NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision, RevisionCompanion,
-    RevisionEntry, RevisionPreview, SwitchMatch, TagAction, TagPreview, TemplateChoice,
-    TemplateInfo, Transfer, TransferPreview, TransferRange, TrashAction, TrashImpact, TrashNote,
-    TrashPreview, TrashRestore, TrashSource,
+    RevisionEntry, RevisionPreview, SwitchMatch, TagAction, TagPreview, TaskSelection,
+    TemplateChoice, TemplateInfo, Transfer, TransferPreview, TransferRange, TrashAction,
+    TrashImpact, TrashNote, TrashPreview, TrashRestore, TrashSource,
 };
 pub use error::Error;
 pub use format::companion::SavedSearch;

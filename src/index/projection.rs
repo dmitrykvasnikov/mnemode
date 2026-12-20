@@ -55,6 +55,9 @@ pub struct Task {
     pub marker: Span,
     pub section: bool,
     pub completed: bool,
+    pub label: String,
+    /// Zero-based physical line containing the state marker.
+    pub line: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -176,6 +179,8 @@ impl NoteData {
                     marker: task.marker.clone(),
                     section,
                     completed: task.completed,
+                    label: doc.source[task.label.clone()].trim().to_owned(),
+                    line: map.position(task.marker.start).expect("parsed marker").line,
                 }
             })
             .collect();

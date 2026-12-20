@@ -577,7 +577,7 @@ impl Library {
     }
 }
 
-fn check_digest(entry: &Entry, expected: &str) -> Result<(), Error> {
+pub(super) fn check_digest(entry: &Entry, expected: &str) -> Result<(), Error> {
     if !valid_digest(expected) {
         return Err(Error::invalid(
             None,

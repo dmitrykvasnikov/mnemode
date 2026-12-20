@@ -65,12 +65,13 @@ impl Workspace {
                 Ok(note) => self.open_note(note),
                 Err(error) => self.message = format!("Open failed. {error}"),
             },
-            Recent | Saved | Bookmarks | Tags | Missing | Broken | Trash | Tasks => {
+            Recent | Saved | Bookmarks | Tags | Missing | Broken | Trash => {
                 if self.flush() {
                     let result = views::library_view(self.library(), command);
                     self.show_view(result);
                 }
             }
+            Tasks => self.open_tasks(),
             NewNote => self.prompt(command, "Note title"),
             Capture(command) => self.capture_command(command),
             Search => self.search_dialog(String::new(), None),
@@ -659,6 +660,9 @@ impl Workspace {
     }
 
     fn list_key(&mut self, key: KeyCode) -> bool {
+        if self.focus == Focus::Main && self.task_key(key) {
+            return false;
+        }
         if self.focus == Focus::Inspector && matches!(key, KeyCode::Left | KeyCode::Right) {
             let count = INSPECTOR_TABS.len();
             self.inspector_tab =

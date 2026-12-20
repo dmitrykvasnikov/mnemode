@@ -65,14 +65,14 @@ Tested Mnemode 0.1.0 from `7d6744f`, format v1, Linux 7.3.8-arch1-1 x86_64, Rust
 | [Integrated demo](../tests/preview_smoke.py) | Two new roots, A → B → A at 80×24. The saved source matched the original with only the target ID and allowed modification timestamp change. B stayed byte-identical. After cache loss the query output matched byte for byte, the new target resolved, the topic remained missing and every file in A matched its pre-rebuild bytes. |
 | [W1](../tests/terminal_smoke.py) | Cyrillic find, edit, save and reopen retained identity and exact body bytes. Copied libraries with matching IDs kept results separate. |
 | [W2 and W3](../tests/knowledge_smoke.py) | Rename changed one target file. Dynamic, fixed and section references survived restore. Purge produced three broken links separate from the missing topic. Duplicate aliases showed different paths and search opened the selected passage. |
-| [W4 capture paths](../tests/capture_smoke.py) | Separate template instances, literal TODO, clipboard opt-in and rejected ambiguous append with unchanged source and history. Global task aggregation remains pending. |
+| [W4 capture paths](../tests/capture_smoke.py) | Separate template instances, literal TODO, clipboard opt-in and rejected ambiguous append with unchanged source and history. [Task 27 verification](../sessions/27.md) adds global task aggregation. |
 | [Recovery](../tests/recovery_smoke.py) and [CLI](../tests/cli.rs) | Competing drafts, interrupted editing, cancelled rebuild and cache reconstruction passed their regression cases. |
 
 Run `python3 tests/preview_smoke.py "${CARGO_TARGET_DIR:-target}/release/mnemode"` after building. The [session record](../sessions/23.md) lists the full verification commands and results. No reproducible integration defect surfaced in these runs.
 
 ## Remaining limits
 
-- Tasks 24–26 cover outline restructuring, extraction, refile and merge. Tasks 27–28 cover global task controls and assisted completion. Home task counts and TODO capture cover only part of that workflow.
+- Tasks 24–26 cover outline restructuring, extraction, refile and merge. Task 27 covers global task controls. Task 28 covers progress and assisted completion.
 - Tasks 29–33 cover managed attachment workflows, import, export, transfer and verified backup and restore. Rebuilding the cache cannot replace lost Markdown. W5–W9 remain open as complete scenarios.
 - Tasks 34–37 still need to audit command parity, run full W10–W12 including scale and recovery, check packaging and review release readiness. Search and rendering are synchronous. Repeat the clipboard and editor checks on real desktops and terminals during that audit. This review used controlled helpers. The demo time is a guide, without a timed human trial.
 - Smart-folder shortcuts follow in Task 38. GUI and sync remain future work.

@@ -76,6 +76,174 @@ fn success(output: Output) -> String {
 }
 
 #[test]
+fn tasks_filter_and_edit_only_the_reviewed_source() {
+    use serde_json::Value;
+
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "primary"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let list = |args: &[&str]| {
+        let mut command = vec!["tasks", "list", "--json"];
+        command.extend_from_slice(args);
+        serde_json::from_str::<Vec<Value>>(&success(run(&command))).unwrap()
+    };
+    assert!(list(&[]).is_empty());
+    success(run(&["folder", "create", "Работа"]));
+    success(run(&["folder", "create", "Архив", "--parent", "/Работа"]));
+    let body = concat!(
+        "Начало\r\n\r\n",
+        "- [ ] TODO Повтор\r\n",
+        "- [ ] локальная галочка\r\n",
+        "- [X] TODO Повтор\r\n",
+        "- [ ] TODOish образец\r\n\r\n",
+        "```markdown\r\n## TODO Образец\r\n- [ ] TODO Образец\r\n```\r\n\r\n",
+        "## TODO Повтор {#a123}\r\n\r\n",
+        "`- [ ] TODO inline`\r\n",
+    );
+    let create = |title: &str, folder: &str, text: &str| {
+        success(run(&[
+            "note",
+            "new",
+            title,
+            "--folder",
+            folder,
+            &format!("--text={text}"),
+        ]))
+        .trim()
+        .to_owned()
+    };
+    let note = create("План", "/Работа/Архив", body);
+    let other = create("Список", "/Inbox", "- [ ] локальная галочка\n");
+    let template = create("Шаблон", "/Templates", "# TODO В шаблоне\n");
+    let trashed = create("Удалено", "/Inbox", "# TODO В корзине\n");
+    let plan: Value =
+        serde_json::from_str(&success(run(&["trash", "preview", "move", &trashed]))).unwrap();
+    success(run(&[
+        "trash",
+        "move",
+        &trashed,
+        "--expect",
+        plan["expected"].as_str().unwrap(),
+    ]));
+    success(run(&["tag", "add", &note, "Срочно"]));
+    let captured = success(run(&["capture", "--task", "Новая мысль"]));
+    let inbox = captured.trim();
+    let open = list(&[]);
+    assert_eq!(open.len(), 3);
+    assert!(
+        open.iter()
+            .any(|row| row["note_id"] == inbox && row["label"] == "Новая мысль")
+    );
+    let all = list(&["--folder", "/работа", "--tag", "срочно", "--state", "all"]);
+    assert_eq!(all.len(), 3);
+    assert!(
+        all.iter()
+            .all(|row| row["note_id"] == note && row["label"] == "Повтор")
+    );
+    assert_eq!(
+        list(&["--note", &note, "--state", "completed"]),
+        [all[1].clone()]
+    );
+    assert_eq!(all[0]["completed"], false);
+    assert_eq!(all[2]["section"], true);
+    let hits = |query: &str| {
+        serde_json::from_str::<Vec<Value>>(&success(run(&["find", "--json", query]))).unwrap()
+    };
+    assert_eq!(hits("has:tasks").len(), 2);
+    assert_eq!(hits("task:done")[0]["id"], note);
+    assert_eq!(hits("has:completed-tasks")[0]["id"], note);
+    assert_eq!(hits("has:open-tasks #срочно")[0]["id"], note);
+    success(run(&[
+        "search",
+        "save",
+        "В работе",
+        "folder:Работа has:open-tasks",
+    ]));
+    let saved = || success(run(&["search", "run", "В работе", "--json"]));
+    assert!(saved().contains(&note));
+
+    let edit = |action: &str, row: &Value| {
+        run(&[
+            "tasks",
+            action,
+            &note,
+            &row["marker"]["start"].to_string(),
+            "--expect",
+            row["digest"].as_str().unwrap(),
+        ])
+    };
+    let source = only_note_path(&sandbox, &note);
+    let original = fs::read_to_string(&source).unwrap();
+    fs::write(
+        &source,
+        original.replace("Начало", "Изменение перед задачами"),
+    )
+    .unwrap();
+    let changed = fs::read(&source).unwrap();
+    assert_eq!(edit("complete", &all[0]).status.code(), Some(4));
+    assert_eq!(fs::read(&source).unwrap(), changed);
+    let fresh = list(&["--note", &note]);
+    let local = std::str::from_utf8(&changed)
+        .unwrap()
+        .find("[ ] локальная")
+        .unwrap();
+    for byte in [
+        fresh[0]["marker"]["start"].as_u64().unwrap() + 1,
+        (local + 1) as u64,
+    ] {
+        let mut wrong = fresh[0].clone();
+        wrong["marker"]["start"] = byte.into();
+        assert_eq!(edit("complete", &wrong).status.code(), Some(4));
+        assert_eq!(fs::read(&source).unwrap(), changed);
+    }
+    let other_bytes = fs::read(only_note_path(&sandbox, &other)).unwrap();
+    let template_bytes = fs::read(only_note_path(&sandbox, &template)).unwrap();
+    success(edit("complete", &fresh[0]));
+    let one_done = body.replace("Начало", "Изменение перед задачами").replacen(
+        "- [ ] TODO Повтор",
+        "- [x] TODO Повтор",
+        1,
+    );
+    assert_eq!(success(run(&["show", &note])), one_done);
+    assert!(saved().contains(&note));
+    let last = list(&["--note", &note]);
+    success(edit("complete", &last[0]));
+    let closed = one_done.replace("## TODO Повтор", "## DONE Повтор");
+    assert_eq!(success(run(&["show", &note])), closed);
+    assert_eq!(saved(), "[]\n");
+    assert_eq!(hits("has:tasks -has:open-tasks")[0]["id"], note);
+    let complete = list(&["--note", &note, "--state", "completed"]);
+    let history = success(run(&["history", "list"]));
+    let before_noop = fs::read(&source).unwrap();
+    success(edit("complete", &complete[1]));
+    assert_eq!(fs::read(&source).unwrap(), before_noop);
+    assert_eq!(success(run(&["history", "list"])), history);
+    success(edit("reopen", &complete[1]));
+    assert_eq!(
+        success(run(&["show", &note])),
+        closed.replace("- [X] TODO", "- [ ] TODO")
+    );
+    assert!(saved().contains(&note));
+    assert_eq!(
+        fs::read(only_note_path(&sandbox, &other)).unwrap(),
+        other_bytes
+    );
+    assert_eq!(
+        fs::read(only_note_path(&sandbox, &template)).unwrap(),
+        template_bytes
+    );
+    let before_rebuild = list(&["--state", "all"]);
+    let rebuild = run(&["index", "rebuild"]);
+    assert!(rebuild.status.success(), "{rebuild:?}");
+    assert!(String::from_utf8_lossy(&rebuild.stdout).contains("coverage\tcomplete"));
+    assert_eq!(list(&["--state", "all"]), before_rebuild);
+}
+
+#[test]
 fn metadata_rejects_a_wrong_typed_edit_with_its_location() {
     let sandbox = Sandbox::new();
     success(sandbox.invoke(&["--library", "primary", "library", "create"], None));
@@ -648,7 +816,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
     assert_eq!(search("записать выводы"), results);
     assert_eq!(projection(study_path), study);
 
-    for version in [1, 2, 3] {
+    for version in [1, 2, 3, 4] {
         let old = rusqlite::Connection::open(&database).unwrap();
         old.pragma_update(None, "user_version", version).unwrap();
         drop(old);
@@ -657,7 +825,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
         let current: u32 = upgraded
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(current, 4);
+        assert_eq!(current, 5);
         assert_eq!(projection(study_path), study);
     }
     assert_eq!(
@@ -2322,12 +2490,8 @@ fn find_combines_roadmap_queries_on_controlled_sources() {
         ("created:2026-12-16..2026-12-15", "earlier date first"),
         ("modified:0d", "positive duration"),
         ("modified:999999999d", "duration is too large"),
-        (
-            "folder:Linux #troubleshooting has:open-tasks modified:30d",
-            "pending Task 27",
-        ),
         ("backup OR has:attachments", "pending Task 29"),
-        ("task:open", "pending Task 27"),
+        ("task:waiting", "choose open, completed or all"),
         ("attachment:pdf", "pending Task 29"),
         ("typo:value", "unknown field"),
         ("", "enter a word"),

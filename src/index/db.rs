@@ -17,7 +17,7 @@ use std::{
 
 const FILE: &str = "index.sqlite";
 const CURRENT: &str = "current";
-const SCHEMA: u32 = 4;
+const SCHEMA: u32 = 5;
 
 pub(super) fn lease(
     dir: &Directory,

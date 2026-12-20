@@ -9,6 +9,7 @@ mod references;
 mod relationships;
 mod revisions;
 mod scratch;
+mod tasks;
 pub use discovery::{Bookmark, SwitchMatch};
 mod transfer;
 pub use transfer::merge::{
@@ -23,6 +24,7 @@ pub use references::{
 };
 pub use relationships::{RelatedAction, RelatedEdit};
 pub use revisions::{Revision, RevisionCompanion, RevisionEntry, RevisionPreview};
+pub use tasks::TaskSelection;
 pub use trash::{
     ManagedUsage, TrashAction, TrashImpact, TrashNote, TrashPreview, TrashRestore, TrashSource,
 };

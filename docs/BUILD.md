@@ -44,6 +44,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | `library open` | Opens the selected library's Inbox in a terminal. |
 | `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox or the configured quick capture note. Prints the full note ID. An omitted argument reads stdin through EOF. |
 | [Capture variants and templates](#capture-and-template-preview) | Capture tasks and notes, append to a chosen note and make new copies from templates. |
+| [`tasks`](#find-and-edit-tasks) | List explicit tasks and complete or reopen a reviewed task in its source note. |
 | `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
 | `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
@@ -137,7 +138,7 @@ mn_demo capture --template Reading --title 'Продолжение'
 mn_demo show
 ```
 
-Check the two new IDs, the timestamped Inbox entry and the literal TODO marker. Use `--expect TOKEN` to apply a reviewed preview. Explicit CLI arguments can also save directly as above. [Task 27](../tasks/27.md) verifies task aggregation. Run `python3 tests/capture_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` for W4 and `python3 tests/terminal_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` for the W1 edit and reopen workflow.
+Check the two new IDs, the timestamped Inbox entry and the literal TODO marker. Use `--expect TOKEN` to apply a reviewed preview. Explicit CLI arguments can also save directly as above. Open [Tasks](#find-and-edit-tasks) or run `tasks list` to find the captured item in Inbox. Run `python3 tests/capture_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` for W4 and `python3 tests/terminal_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` for the W1 edit and reopen workflow.
 
 ## Navigate and edit virtual folders
 
@@ -515,13 +516,32 @@ Search uses complete Unicode words with NFC normalization and full case folding.
 | Properties | `rating:>=9` compares a number. Use `=`, `!=`, `<`, `<=`, `>`, `>=` or an inclusive range such as `released:1960..1969`. Date properties accept inclusive days or years. Datetime properties also accept rolling windows. Use literal text, `true` or `false`, a URL or a full ID for other scalar types. A list matches if any item matches. |
 | Property names | Reserved filters take precedence. Use `prop.title:Draft` to select the declared property called `title`, or `prop."день выпуска":2028-02-29` for a name with spaces. Property names preserve exact spelling and case. |
 | Relationships | `links-to:a7f3k9m2` finds inline referrers, `linked-from:t2j7v4p6` finds inline destinations and `related:a7f3k9m2` finds sources with that curated entry. `references:ID` also searches typed note properties. Use a full ID, a unique prefix or an unambiguous exact title or alias. A full ID can find references to a missing target. |
+| Tasks | `has:tasks` finds notes with any explicit task. `has:open-tasks` and `has:completed-tasks` select notes with a matching task state. `task:open`, `task:completed` and `task:all` express the same choices. Use Tab in the terminal search form to complete these filters. |
 | Note state | `has:links`, `has:related`, `has:broken-links`, `is:bookmarked`, `is:overview` and `is:inbox` select those features. `status:` accepts the same values as `is:`, including `active`. |
 
-Task and attachment predicates such as `has:open-tasks` and `has:attachments` give a diagnostic until their data is available in [Task 27](../tasks/27.md) and [Task 29](../tasks/29.md). Malformed operators return exit 2 with a suggested fix. The stderr span `query characters A..B` counts Unicode scalars in the submitted query starting at zero and excludes the endpoint. Use AND, OR or NOT in place of symbolic Boolean operators, and put numeric comparisons after the field colon. Parenthesized groups and wildcard searches are outside this grammar.
+Attachment predicates such as `has:attachments` give a diagnostic until their data is available in [Task 29](../tasks/29.md). Malformed operators return exit 2 with a suggested fix. The stderr span `query characters A..B` counts Unicode scalars in the submitted query starting at zero and excludes the endpoint. Use AND, OR or NOT in place of symbolic Boolean operators, and put numeric comparisons after the field colon. Parenthesized groups and wildcard searches are outside this grammar.
 
 Plain output gives note IDs, virtual folders, source paths and titles, with one-based line and column numbers for snippets. `--json` returns an array in note ID order. Each hit includes the relative path, source SHA-256 digest and up to three passages. Each `span` addresses the original file with zero-based UTF-8 bytes and an exclusive end. `line` and Unicode scalar `column` also start at zero. Matches in decoded Markdown can cover the construct that produced the text. Metadata-only text is shown in `metadata_matches`, and `preview` is available for field-only matches. An empty successful search prints zero plain rows or `[]` with `--json`. Incomplete index coverage is reported on stderr.
 
 Other clients can use `mnemode::index::find` with `FindOptions` to run the same query. Supply an evaluation time to reproduce relative-date results in tests. With no supplied time, each evaluation uses the current clock once.
+
+## Find and edit tasks
+
+Open **Tasks** from Home or choose **Open Tasks** from F1. The view starts with open tasks for the current library. Press **c** to include completed items. Press **f** to filter by a virtual folder and its descendants, a note ID or unique prefix, a note tag and a task state. Choose `completed` to see only completed items. Leave the folder, note and tag fields empty to search across the library.
+
+A list item such as `- [ ] TODO Read` is open, and `- [x] TODO Read` or `- [X] TODO Read` is complete. A heading beginning with `TODO` or `DONE` marks its section. Other checkboxes stay with their note. The list excludes examples in code, templates, Trash and private Scratch.
+
+Each row shows the state, the source file's line number, the task label and its note. Press **Enter** to visit that marker or **Space** to change its state. A change saves one revision and edits the checkbox or heading keyword in the original body. Press **r** to refresh if the note changed since listing. Returning to a saved search reruns it, so a note drops out of an open-task query as soon as its last open task is completed.
+
+```sh
+mnemode --library ./notes tasks list
+mnemode --library ./notes tasks list --folder /Linux --tag troubleshooting --state all --json
+mnemode --library ./notes search save 'Unfinished Linux work' 'folder:Linux has:open-tasks'
+```
+
+In plain output, the first three tab-separated fields are the note ID, state marker byte and source digest. They precede the state, one-based file line, relative path, note title and label. JSON includes the half-open `marker` and `span` ranges in full-file UTF-8 bytes and a zero-based `line`. Supply the note ID, marker start and digest from the same reviewed row to `tasks complete NOTE BYTE --expect DIGEST` or `tasks reopen NOTE BYTE --expect DIGEST`. A stale digest or mismatched marker start produces a conflict. List again to select the current position. Repeat `--tag` to require multiple tags.
+
+Run `python3 tests/tasks_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` for the keyboard workflow. The [Task 27 handoff](../sessions/27.md) records the aggregation and stale-position checks.
 
 ## Find and open known notes
 

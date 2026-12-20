@@ -318,6 +318,7 @@ impl Workspace {
 
     fn activate_with_query(&mut self, id: usize, query: Option<&str>) {
         self.active = id;
+        let returning = self.recent.contains(&id);
         self.recent.retain(|entry| *entry != id);
         self.recent.insert(0, id);
         self.focus = Focus::Main;
@@ -344,6 +345,9 @@ impl Workspace {
                 _ => {}
             },
             _ => {}
+        }
+        if returning {
+            self.refresh_returned_view();
         }
         self.update_inspector();
     }
@@ -610,6 +614,7 @@ impl Workspace {
             }
         };
         self.open_content(content);
+        self.refresh_returned_view();
         if let Some(position) = position {
             self.active_mut().restore(position);
         }

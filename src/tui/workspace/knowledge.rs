@@ -1,6 +1,7 @@
 mod links;
 mod manage;
 mod search;
+mod tasks;
 mod transfer;
 
 use super::{
@@ -22,6 +23,7 @@ pub(in crate::tui) use links::{backlink_rows, broken_rows, missing_rows};
 pub(in crate::tui) use manage::{
     metadata_rows, reference_rows, related_rows, tag_actions, trash_row,
 };
+pub(in crate::tui) use tasks::TaskOptions;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::tui) enum Command {
@@ -122,6 +124,7 @@ pub(in crate::tui) enum Action {
     Link(links::Action),
     Manage(manage::Action),
     Transfer(transfer::Action),
+    OpenTask(index::TaskRow),
 }
 
 enum Submit {
@@ -129,6 +132,7 @@ enum Submit {
     Link(links::Submit),
     Manage(manage::Submit),
     Transfer(transfer::Submit),
+    TaskFilters,
 }
 
 #[derive(Clone)]
@@ -249,6 +253,7 @@ impl Workspace {
             Action::Link(action) => self.link_action(action),
             Action::Manage(action) => self.manage_action(action),
             Action::Transfer(action) => self.transfer_action(action),
+            Action::OpenTask(row) => self.open_task(&row),
         };
         self.knowledge_result(result);
     }
@@ -311,8 +316,11 @@ impl Workspace {
         }
         let note = self.library().read_note(&jump.id)?;
         require_version(&note, &jump.digest)?;
-        let offset = jump
-            .at
+        self.visit_source(note, jump.at)
+    }
+
+    fn visit_source(&mut self, note: Note, at: usize) -> Result<(), Error> {
+        let offset = at
             .checked_sub(note.body_range().start)
             .ok_or_else(|| invalid("The selected passage is outside the note body."))?;
         let location = SourceMap::new(note.body())
@@ -326,6 +334,7 @@ impl Workspace {
         if !self.flush() {
             return;
         }
+        let expected = note.digest();
         let id = self
             .note_id(note.id())
             .unwrap_or_else(|| self.insert(Content::Note(Box::new(NoteEditor::new(note)))));
@@ -336,6 +345,9 @@ impl Workspace {
         if let Some(cursor) = cursor {
             if self.active_note().reviewing() {
                 self.message = "Finish draft recovery, then reopen the passage.".into();
+            } else if self.active_note().base.digest() != expected || self.active().dirty() {
+                self.message =
+                    "The open buffer changed. Refresh the results before jumping.".into();
             } else {
                 self.active_mut().restore(Position::Text(cursor));
             }
@@ -398,6 +410,7 @@ impl Workspace {
                         Submit::Manage(submit) => self.submit_manage(submit, &values),
                         Submit::Search(submit) => self.submit_search(submit, &values),
                         Submit::Link(submit) => self.submit_link(submit, &values),
+                        Submit::TaskFilters => self.submit_task_filters(&values),
                     };
                     if let Err(error) = result {
                         self.message = error.to_string();
@@ -464,6 +477,9 @@ impl Dialog {
         match &self.0 {
             Pane::Notes { .. } => "Type to filter   Up/Down Select   Enter Open   Esc Return",
             Pane::Menu(_) => "Up/Down Select   Enter Confirm   Esc Return",
+            Pane::Form(form) if matches!(form.submit, Submit::TaskFilters) => {
+                "Tab/Shift+Tab Field   Ctrl+U Clear   Enter Apply   Esc Return"
+            }
             Pane::Form(_) => "Tab/Shift+Tab Field   Ctrl+U Clear   Enter Save   Esc Return",
             Pane::Search(_) => "Tab Complete   Enter Search   Ctrl+U Clear   Esc Return",
         }

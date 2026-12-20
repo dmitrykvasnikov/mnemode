@@ -61,7 +61,7 @@ def capture_variants(args):
     quick = "Первая мысль\nВторая строка\n".encode()
     assert output_id(call(args, "capture", data=quick)) == inbox
     assert re.fullmatch(rb"## \d{4}-\d\d-\d\dT[^\n]+Z\n\n" + re.escape(quick), call(args, "show"))
-    raw = "\n# **Заголовок**\n\nЗапись\n".encode()
+    raw = "\n# **Заголовок**\n\nЗапись\n\n- [ ] Локальный пункт\n".encode()
     note = output_id(call(args, "capture", "--note", data=raw))
     assert f'{note}\t'.encode() in call(args, "list")
     assert any(line.endswith("\tЗаголовок".encode()) for line in call(args, "list").splitlines())
@@ -71,6 +71,10 @@ def capture_variants(args):
     assert authorship(args) == before
     assert output_id(call(args, "capture", "--task", "Разобрать архив\nПродолжение")) == inbox
     assert "\n\n- [ ] TODO Разобрать архив\n  Продолжение".encode() in call(args, "show")
+    tasks = json.loads(call(args, "tasks", "list", "--json", "--state", "all"))
+    assert [(row["note_id"], row["label"], row["completed"]) for row in tasks] == [
+        (inbox, "Разобрать архив", False),
+    ]
     call(args, "folder", "create", "Другие")
     other = output_id(call(args, "note", "new", "Заголовок", "--folder", "/Другие"))
     before = authorship(args)

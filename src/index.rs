@@ -4,18 +4,23 @@ mod projection;
 mod query;
 mod references;
 mod source;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
 pub use projection::{
     DEFAULT_PREVIEW_LENGTH, Link, LinkTarget, Metadata, NoteData, Section, SourceContext, Task,
 };
-pub use query::{FindOptions, FindResult, SearchHit, SearchPassage, find, with_tag_filter};
+pub use query::{
+    FindOptions, FindResult, SearchHit, SearchPassage, find, has_predicates, with_tag_filter,
+};
 pub use references::{
     BacklinkSource, Backlinks, LinkOccurrence, LinkStatus, Mention, MissingTopic, ReferenceQueries,
     ReferenceSource,
 };
 pub(crate) use references::{matches_name, word_boundaries};
+pub(crate) use tasks::list_tasks;
+pub use tasks::{TaskFilter, TaskList, TaskRow, TaskState};
 
 use crate::{
     Error,

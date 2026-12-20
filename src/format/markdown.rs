@@ -120,6 +120,8 @@ pub struct Task {
     pub completed: bool,
     /// Heading keyword or the single state byte inside the checkbox.
     pub marker: Span,
+    /// Source text after the keyword, bounded by the first label line.
+    pub label: Span,
 }
 
 #[derive(Debug)]
@@ -629,10 +631,12 @@ impl Reader<'_> {
         let text = &self.body[title.clone()];
         for (word, completed) in [("TODO", false), ("DONE", true)] {
             if starts_word(text, word) {
+                let start = title.start + word.len();
                 self.parsed.tasks.push(Task {
                     kind: TaskKind::Section { heading },
                     completed,
-                    marker: self.base + title.start..self.base + title.start + word.len(),
+                    marker: self.base + title.start..self.base + start,
+                    label: self.label_span(start, title.end),
                 });
             }
         }
@@ -654,8 +658,14 @@ impl Reader<'_> {
                 kind: TaskKind::Standalone { item },
                 completed,
                 marker: self.base + span.start + 1..self.base + span.end - 1,
+                label: self.label_span(text_start + "TODO".len(), self.body.len()),
             });
         }
+    }
+
+    fn label_span(&self, start: usize, end: usize) -> Span {
+        let line = first_line(&self.body[start..end]);
+        shifted(&(start..start + line.len()), self.base)
     }
 }
 

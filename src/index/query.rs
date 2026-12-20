@@ -1,5 +1,6 @@
 mod dates;
 mod predicates;
+pub use predicates::has_predicates;
 mod properties;
 mod syntax;
 
@@ -71,7 +72,7 @@ pub struct SearchPassage {
     pub excerpt: String,
 }
 
-fn display_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+pub(super) fn display_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&path.to_string_lossy())
 }
 
