@@ -46,6 +46,7 @@ Use `--library PATH` for each library operation. The path applies to one invocat
 | [Capture variants and templates](#capture-and-template-preview) | Capture tasks and notes, append to a chosen note and make new copies from templates. |
 | [`attachment`](#attach-and-open-files) | Import, link, list, open, detach and [recover files](RECOVERY.md). |
 | [`import`](#import-a-markdown-directory) | Preview selected Markdown and asset copies, then apply the reviewed plan. |
+| [`backup create`, `backup verify`, `restore`](RECOVERY.md#back-up-and-restore-a-library) | Back up the library and private state, verify offline and recover at a fresh location. Only creation takes `--library`. |
 | [`tasks`](#find-and-edit-tasks) | List explicit tasks and complete or reopen a reviewed task in its source note. |
 | `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
@@ -790,7 +791,7 @@ Run the commands below with `mnemode --library PATH`. Use a disposable library f
 
 Use full note IDs or unique prefixes. A preview counts distinct source notes across ordinary notes, templates and Trash, including self-references. Each source row reports inline occurrences, curated Related notes and typed note-property fields. The preview also lists affected overview and default-template roles, retained revisions and current managed-file usage. A preview becomes stale if the checked library sources or the displayed impact change. The batch commands return exit code 2 for missing confirmation and 4 for stale previews or restore conflicts.
 
-In a terminal, `trash move NOTE` and `trash purge NOTE` show the preview and ask for confirmation. Press Enter or decline to cancel with exit code 130. Purge requires typing `purge` at the prompt. With `--backup`, the destination must be a new directory outside the selected library. The command saves and syncs the exact selected Markdown and its preview before purging. These copies may contain private text. The full-library backup and restore workflow belongs to [Task 33](../tasks/33.md).
+In a terminal, `trash move NOTE` and `trash purge NOTE` show the preview and ask for confirmation. Press Enter or decline to cancel with exit code 130. Purge requires typing `purge` at the prompt. With `--backup`, the destination must be a new directory outside the selected library. The command saves and syncs the exact selected Markdown and its preview before purging. These copies may contain private text. See [full-library backup and restore](RECOVERY.md#back-up-and-restore-a-library) for a complete recovery copy.
 
 Moving a note clears its overview and default-template assignments. The Inbox note is required. Restore preserves the body, creation time, anchors and unknown fields. Restore into an available home without changing the title to recover the exact source bytes. Set folder roles again explicitly if needed. Links to the restored ID resolve again. After purge, `link broken` lists affected inline links and `link backlinks ID` can still inspect metadata references. Title-only links stay in `link missing` until explicitly resolved. Purge reserves removed IDs, leaves retained revisions readable and covers note Trash only.
 

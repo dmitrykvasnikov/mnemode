@@ -20,6 +20,7 @@ pub use app::{
     Transfer, TransferPreview, TransferRange, TrashAction, TrashImpact, TrashNote, TrashPreview,
     TrashRestore, TrashSource, early_message,
 };
+pub use app::{BackupCounts, BackupManifest, restore_backup, verify_backup};
 pub use error::Error;
 pub use format::companion::SavedSearch;
 pub use format::markdown;
@@ -28,3 +29,4 @@ pub use format::note::{
 };
 pub use local::DraftSession;
 pub use local::{external, settings};
+pub use store::backup::BackupFile;

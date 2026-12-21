@@ -1,4 +1,6 @@
 mod attachments;
+mod backup;
+pub use backup::{BackupCounts, BackupManifest, restore_backup, verify_backup};
 mod managed;
 pub use attachments::{AttachmentInput, AttachmentRow, AttachmentStatus};
 pub use managed::{AttachmentAction, AttachmentPreview};
@@ -591,6 +593,7 @@ impl Library {
 }
 
 pub(crate) fn read_companion(root: &Directory) -> Result<Companion, Error> {
+    root.check_restore()?;
     let path = Path::new("library.json");
     Companion::parse(&root.path.join(path), root.read(path.as_os_str())?)
 }

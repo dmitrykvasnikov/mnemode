@@ -33,6 +33,17 @@ fn writer() {
     }
     let library = Library::open("library").unwrap();
     match std::env::var("MN_TEST_ACTION").unwrap().as_str() {
+        "backup" | "restore-backup" => {
+            library.save_scratch("", "Приватная запись").unwrap();
+            library.backup(std::path::Path::new("archive")).unwrap();
+            if std::env::var("MN_TEST_ACTION").unwrap() == "restore-backup" {
+                crate::restore_backup(
+                    std::path::Path::new("archive"),
+                    std::path::Path::new("copy"),
+                )
+                .unwrap();
+            }
+        }
         "import-tree" => {
             let source = std::path::Path::new("source");
             let options = crate::ImportOptions {
@@ -456,6 +467,7 @@ impl Fixture {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "store::crash_tests::writer"])
             .env_clear()
+            .env("HOME", &self.0)
             .env("MN_TEST_ACTION", action)
             .env("MN_TEST_BARRIER", point)
             .current_dir(&self.0)
@@ -1272,5 +1284,68 @@ fn interrupted_markdown_import_recovers_notes_folders_assets_and_history_as_one_
                 .unwrap();
             assert_eq!((result.notes, result.installed_assets), (2, 1));
         }
+    }
+}
+
+#[test]
+fn interrupted_backup_and_restore_never_expose_an_incomplete_copy() {
+    for point in [
+        "backup-payload",
+        "restore-staged",
+        "restore-published",
+        "restore-bound",
+    ] {
+        let fixture = Fixture::new();
+        let original = Library::open(fixture.0.join("library")).unwrap();
+        let expected = original.capture("Запись").unwrap();
+        let archive = fixture.0.join("archive");
+        let copy = fixture.0.join("copy");
+        if point == "backup-payload" {
+            fixture.kill("backup", point);
+            assert!(!archive.exists());
+            let stage = fs::read_dir(&fixture.0)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".mn-backup-")
+                })
+                .unwrap();
+            assert!(crate::verify_backup(&stage).is_err());
+        } else {
+            fixture.kill("restore-backup", point);
+            crate::verify_backup(&archive).unwrap();
+            match point {
+                "restore-staged" => assert!(!copy.exists()),
+                "restore-published" => {
+                    for _ in 0..2 {
+                        assert!(matches!(Library::open(&copy), Err(Error::Conflict { .. })));
+                    }
+                }
+                _ => {
+                    for _ in 0..2 {
+                        let library = Library::open(&copy).unwrap();
+                        assert_eq!(library.inbox().unwrap().source(), expected.source());
+                        let state = fixture.0.join(".local/state/mnemode");
+                        let mut keys = fs::read_dir(state.join("registry"))
+                            .unwrap()
+                            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+                            .collect::<Vec<_>>();
+                        keys.sort();
+                        keys.dedup();
+                        assert_eq!(keys.len(), 2);
+                        for key in keys {
+                            assert_eq!(
+                                fs::read_to_string(state.join(key).join("scratch.md")).unwrap(),
+                                "Приватная запись"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(original.inbox().unwrap().source(), expected.source());
     }
 }

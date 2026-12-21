@@ -1,4 +1,5 @@
 pub(crate) mod attachments;
+pub(crate) mod backup;
 mod export;
 pub(crate) mod history;
 pub(crate) mod lifecycle;

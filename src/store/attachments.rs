@@ -216,7 +216,7 @@ impl Directory {
     }
 }
 
-fn file_checksum(file: File, path: &Path) -> Result<String, Error> {
+pub(super) fn file_checksum(file: File, path: &Path) -> Result<String, Error> {
     let mut reader = BufReader::new(file);
     let mut hash = Sha256::new();
     loop {

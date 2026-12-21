@@ -257,7 +257,7 @@ impl Settings {
     }
 }
 
-fn config_base() -> Result<PathBuf, Error> {
+pub(super) fn config_base() -> Result<PathBuf, Error> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -286,6 +286,10 @@ fn user_directory(library: Option<&Library>, create: bool) -> Result<Option<Dire
 
 fn library_directory(library: &Library, create: bool) -> Result<Option<Directory>, Error> {
     preference_scope(library.path(), library.id(), create)
+}
+
+pub(super) fn check_local(dir: &Directory, id: &str) -> Result<(), Error> {
+    read_config(dir, Some(id)).map(|_| ())
 }
 
 fn read_config(dir: &Directory, library_id: Option<&str>) -> Result<Option<Layer>, Error> {

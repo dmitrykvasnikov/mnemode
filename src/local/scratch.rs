@@ -58,29 +58,7 @@ impl LockedScratch {
     }
 
     pub fn conversion(&self) -> Result<Option<Conversion>, Error> {
-        let bytes = match self.dir.read(CONVERSION.as_ref()) {
-            Err(error) if error.is_io(io::ErrorKind::NotFound) => return Ok(None),
-            result => result?,
-        };
-        let invalid = || {
-            Error::invalid(
-                Some(&self.dir.path.join(CONVERSION)),
-                "invalid Scratch conversion record",
-            )
-        };
-        let CheckedJson(doc) = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        let conversion: Conversion = serde_json::from_value(doc).map_err(|_| invalid())?;
-        if conversion.format != 1
-            || !valid_short_id(&conversion.id)
-            || conversion.digest.len() != 64
-            || !conversion
-                .digest
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(invalid());
-        }
-        Ok(Some(conversion))
+        read_conversion(&self.dir)
     }
 
     pub fn prepare(&self, conversion: &Conversion) -> Result<(), Error> {
@@ -94,7 +72,33 @@ impl LockedScratch {
     }
 }
 
-fn read_text(dir: &Directory) -> Result<Option<String>, Error> {
+pub(super) fn read_conversion(dir: &Directory) -> Result<Option<Conversion>, Error> {
+    let bytes = match dir.read(CONVERSION.as_ref()) {
+        Err(error) if error.is_io(io::ErrorKind::NotFound) => return Ok(None),
+        result => result?,
+    };
+    let invalid = || {
+        Error::invalid(
+            Some(&dir.path.join(CONVERSION)),
+            "invalid Scratch conversion record",
+        )
+    };
+    let CheckedJson(doc) = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let conversion: Conversion = serde_json::from_value(doc).map_err(|_| invalid())?;
+    if conversion.format != 1
+        || !valid_short_id(&conversion.id)
+        || conversion.digest.len() != 64
+        || !conversion
+            .digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(invalid());
+    }
+    Ok(Some(conversion))
+}
+
+pub(super) fn read_text(dir: &Directory) -> Result<Option<String>, Error> {
     match dir.read(SCRATCH.as_ref()) {
         Err(error) if error.is_io(io::ErrorKind::NotFound) => Ok(None),
         result => String::from_utf8(result?)

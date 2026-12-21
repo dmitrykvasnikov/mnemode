@@ -3964,3 +3964,53 @@ fn attachment_detach_preserves_other_entries_and_counts_templates_and_same_note_
     assert!(!trash.exists());
     assert!(ok(&["attachment", "list", template]).contains("старый.txt"));
 }
+
+#[test]
+fn w9_restore_preserves_usable_history_without_rewinding_the_source() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| sandbox.invoke(args, None);
+    success(run(&["--library", "original", "library", "create"]));
+    let inbox = success(run(&["--library", "original", "capture", "Первый текст"]));
+    let first = success(run(&["--library", "original", "show"]));
+    success(run(&["--library", "original", "capture", "Вторая запись"]));
+    let history = success(run(&["--library", "original", "history", "list"]));
+    let latest = history.split_whitespace().next().unwrap();
+    let created = run(&[
+        "--library",
+        "original",
+        "backup",
+        "create",
+        "archive",
+        "--json",
+    ]);
+    assert!(created.status.success(), "{created:?}");
+    assert!(String::from_utf8_lossy(&created.stderr).contains("Scratch"));
+    let archive = sandbox.0.join("archive");
+    let bytes = library_bytes(&archive);
+    let verify = || run(&["backup", "verify", "archive", "--json"]);
+    assert_eq!(success(verify()).as_bytes(), created.stdout);
+    assert!(!sandbox.0.join("cache").exists());
+    let restore = || run(&["restore", "archive", "copy", "--json"]);
+    assert_eq!(success(restore()).as_bytes(), created.stdout);
+    assert_eq!(library_bytes(&archive), bytes);
+    assert_eq!(
+        success(run(&["--library", "copy", "history", "list"])),
+        history
+    );
+    success(run(&["--library", "copy", "history", "undo", latest]));
+    assert_eq!(
+        success(run(&["--library", "copy", "show", inbox.trim()])),
+        first
+    );
+    assert!(success(run(&["--library", "original", "show"])).contains("Вторая запись"));
+    let copy = sandbox.0.join("copy");
+    let changed = library_bytes(&copy);
+    assert_eq!(restore().status.code(), Some(4));
+    assert_eq!(library_bytes(&copy), changed);
+    fs::write(archive.join("library/library.json"), b"{}").unwrap();
+    assert_eq!(verify().status.code(), Some(1));
+    let failed = run(&["restore", "archive", "corrupt"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(failed.stdout.is_empty());
+    assert!(!sandbox.0.join("corrupt").exists());
+}

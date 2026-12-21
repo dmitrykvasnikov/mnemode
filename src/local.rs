@@ -6,6 +6,7 @@ use crate::{
     format::{companion::CheckedJson, note::Document},
     store::{Directory, io_error},
 };
+pub(crate) mod backup;
 mod discovery;
 pub mod external;
 pub(crate) mod scratch;
@@ -92,6 +93,10 @@ fn scoped_child(dir: &Directory, name: &str, create: bool) -> Result<Option<Dire
     }
 }
 
+fn registry_key(library: &Path, id: &str) -> String {
+    checksum(&[id.as_bytes(), library.as_os_str().as_bytes()].concat())
+}
+
 fn local_scope(
     base: &Path,
     library: &Path,
@@ -106,7 +111,7 @@ fn local_scope(
     };
     // One immutable mapping per canonical root and fixed-width library ID.
     // Racing first opens converge on the first no-replace publication.
-    let key = checksum(&[id.as_bytes(), library.as_os_str().as_bytes()].concat());
+    let key = registry_key(library, id);
     if !registry.exists(key.as_ref())? {
         if !create {
             return Ok(None);
@@ -129,12 +134,8 @@ fn local_scope(
     Ok(Some((state, scope.to_owned())))
 }
 
-pub(crate) fn index_cache(
-    library: &Path,
-    id: &str,
-    create: bool,
-) -> Result<Option<Directory>, Error> {
-    let base = env::var_os("XDG_CACHE_HOME")
+fn cache_home() -> Option<PathBuf> {
+    env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| {
@@ -142,7 +143,15 @@ pub(crate) fn index_cache(
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
                 .map(|home| home.join(".cache"))
-        });
+        })
+}
+
+pub(crate) fn index_cache(
+    library: &Path,
+    id: &str,
+    create: bool,
+) -> Result<Option<Directory>, Error> {
+    let base = cache_home();
     let base = match base {
         Some(base) => base,
         None if !create => return Ok(None),
@@ -209,6 +218,24 @@ impl Checkpoint {
     }
 }
 
+fn validated_checkpoint(
+    data: &Directory,
+    library: &str,
+    session: &str,
+    id: &str,
+) -> Result<(Checkpoint, Document), Error> {
+    let (saved, base, proposed) = Checkpoint::read(data, library, session, id)?;
+    let base = Document::parse(&data.path.join("base.md"), base)?;
+    let proposed = Document::parse(&data.path.join("proposed.md"), proposed)?;
+    if base.id != id || base.draft_source(proposed.body()) != proposed.source {
+        return Err(Error::invalid(
+            Some(&data.path),
+            "inconsistent draft identity or header",
+        ));
+    }
+    Ok((saved, proposed))
+}
+
 /// A session holds at most one protected edit of the selected note.
 pub struct DraftSession {
     drafts: Directory,
@@ -241,15 +268,7 @@ impl DraftSession {
             let Some(data) = dir.optional_child(&id)? else {
                 continue;
             };
-            let (saved, base, proposed) = Checkpoint::read(&data, &library, session, &id)?;
-            let base = Document::parse(&data.path.join("base.md"), base)?;
-            let proposed = Document::parse(&data.path.join("proposed.md"), proposed)?;
-            if base.id != id || base.draft_source(proposed.body()) != proposed.source {
-                return Err(Error::invalid(
-                    Some(&data.path),
-                    "inconsistent draft identity or header",
-                ));
-            }
+            let (saved, proposed) = validated_checkpoint(&data, &library, session, &id)?;
             return Ok((
                 Self {
                     drafts,

@@ -28,6 +28,8 @@ pub(crate) fn run() -> ExitCode {
         .arg(Arg::new("revision-limit").long("revision-limit").global(true)
             .value_name("N").value_parser(value_parser!(NonZeroUsize))
             .help("Retain N distinct saves per note after writes (default 20, minimum 1)"))
+        .subcommand(backup::command())
+        .subcommand(backup::restore_command())
         .subcommand(history_command())
         .subcommand(capture::template_command())
         .subcommand(preferences::command())
@@ -85,6 +87,19 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
     let command = matches.subcommand();
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let selected_path = matches.get_one::<PathBuf>("library");
+    if let Some((name @ ("backup" | "restore"), args)) = command {
+        return backup::run(
+            name,
+            args,
+            selected_path.map(PathBuf::as_path),
+            &mut io::stdout().lock(),
+        )
+        .map_err(|mut failure| {
+            // Diagnostics may quote keys from an untrusted archive.
+            failure.detail = failure.detail.replace(char::is_control, " ");
+            failure
+        });
+    }
     if let Some(("settings", args)) = command {
         let library = selected_path.map(Library::open).transpose()?;
         return preferences::run(library.as_ref(), overrides, args, &mut io::stdout().lock());
@@ -536,6 +551,7 @@ impl From<io::Error> for Failure {
     }
 }
 mod attachments;
+mod backup;
 mod capture;
 mod discovery;
 mod export;

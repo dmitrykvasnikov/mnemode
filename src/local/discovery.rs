@@ -81,7 +81,7 @@ impl DiscoveryHistory {
     }
 }
 
-fn read(dir: &Directory, id: &str) -> Result<Option<DiscoveryHistory>, Error> {
+pub(super) fn read(dir: &Directory, id: &str) -> Result<Option<DiscoveryHistory>, Error> {
     let bytes = match dir.read(FILE.as_ref()) {
         Err(error) if error.is_io(io::ErrorKind::NotFound) => return Ok(None),
         result => result?,
