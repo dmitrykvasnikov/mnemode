@@ -1,4 +1,5 @@
-mod links;
+pub(super) mod links;
+mod native;
 
 use super::{Inventory, Library, navigation::parse_proposal, now};
 use crate::{
@@ -98,6 +99,17 @@ impl Library {
         inventory.trash_entries()?;
         inventory.reserve_retained(&root)?;
         let (tree, source, single) = open_source(source, &root)?;
+        if single.is_none() && tree.exists(super::export::MANIFEST.as_ref())? {
+            return native::TransferImport {
+                library: self,
+                root: &root,
+                current: &companion,
+                inventory: &inventory,
+                tree: &tree,
+                source,
+            }
+            .plan(options, expected);
+        }
         let mut details = Vec::new();
         let mut catalog = BTreeMap::new();
         if let Some(name) = single {
@@ -436,7 +448,7 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
 }
 
-fn parent(path: &str) -> &str {
+pub(super) fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
@@ -447,7 +459,7 @@ fn stem(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-fn local_path(parent: &str, path: &str) -> Option<String> {
+pub(super) fn local_path(parent: &str, path: &str) -> Option<String> {
     if path.is_empty() || path.contains(['\0', '\\']) || path.starts_with('/') {
         return None;
     }
@@ -542,29 +554,31 @@ impl<'a> Namespace<'a> {
         }
         let mut current = None;
         for name in parent.split('/') {
-            let key = (
-                current.clone(),
-                name_key(name).map_err(|e| Error::invalid(None, e))?,
-            );
-            let id = if let Some(id) = self.folders.get(&key) {
-                id.clone()
-            } else {
-                let escaped = name.replace('\\', "\\\\");
-                let path = current.as_deref().map_or_else(
-                    || format!("/{escaped}"),
-                    |id| format!("{}/{escaped}", self.paths[id]),
-                );
-                let id = self.new_id(&format!("folder/{path}"))?;
-                self.draft
-                    .append_folder(json!({"id": id, "parent": current, "name": name}))?;
-                self.folders.insert(key, id.clone());
-                self.paths.insert(id.clone(), path.clone());
-                self.added.push(path);
-                id
-            };
-            current = Some(id);
+            current = Some(self.folder(current, name)?);
         }
         Ok(current.unwrap())
+    }
+
+    fn folder(&mut self, parent: Option<String>, name: &str) -> Result<String, Error> {
+        let key = (
+            parent.clone(),
+            name_key(name).map_err(|e| Error::invalid(None, e))?,
+        );
+        if let Some(id) = self.folders.get(&key) {
+            return Ok(id.clone());
+        }
+        let escaped = name.replace('\\', "\\\\");
+        let path = parent.as_deref().map_or_else(
+            || format!("/{escaped}"),
+            |id| format!("{}/{escaped}", self.paths[id]),
+        );
+        let id = self.new_id(&format!("folder/{path}"))?;
+        self.draft
+            .append_folder(json!({"id": id, "parent": parent, "name": name}))?;
+        self.folders.insert(key, id.clone());
+        self.paths.insert(id.clone(), path.clone());
+        self.added.push(path);
+        Ok(id)
     }
 
     fn title(

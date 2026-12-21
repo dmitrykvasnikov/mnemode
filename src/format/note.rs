@@ -389,6 +389,63 @@ impl Document {
         self.rewrite(path, id, title, body, folder, timestamp, timestamp)
     }
 
+    pub(crate) fn transfer_origin(&self) -> Option<String> {
+        let yaml = self.yaml();
+        let mapping = yaml.documents().next()?.as_mapping()?;
+        scalar_string(&mapping.get("transfer_origin")?).filter(|value| valid_digest(value))
+    }
+
+    pub(crate) fn transfer_copy(
+        &self,
+        path: &Path,
+        id: &str,
+        title: &str,
+        body: &str,
+        folder: &str,
+        origin: &str,
+    ) -> Result<Self, Error> {
+        let copy = self.rewrite(path, id, title, body, folder, &self.created, &self.modified)?;
+        let mut bytes = copy.source.clone();
+        let fields =
+            checked_header(&copy.source[copy.header.clone()]).expect("validated note header");
+        if let Some(node) = fields.get("transfer_origin") {
+            let at = node.byte_range();
+            let span = copy.header.start + at.start as usize..copy.header.start + at.end as usize;
+            let literal = &copy.source[span.clone()];
+            let trimmed = literal.trim_end_matches([' ', '\t']);
+            if node
+                .as_scalar()
+                .is_none_or(|value| value.is_block() || value.value() != literal)
+                || trimmed.is_empty()
+                || trimmed.contains(['\r', '\n'])
+            {
+                return Err(Error::invalid(
+                    Some(path),
+                    "cannot safely patch transfer_origin",
+                ));
+            }
+            bytes.replace_range(span.start..span.start + trimmed.len(), &quoted(origin));
+        } else {
+            let newline = if copy.source[..copy.header.start].ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            bytes.insert_str(
+                copy.header.start,
+                &format!("transfer_origin: {}{newline}", quoted(origin)),
+            );
+        }
+        let copy = Self::parse(path, bytes.into_bytes())?;
+        if copy.transfer_origin().as_deref() != Some(origin) || copy.body() != body {
+            return Err(Error::invalid(
+                Some(path),
+                "transferred note failed round-trip validation",
+            ));
+        }
+        Ok(copy)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn rewrite(
         &self,

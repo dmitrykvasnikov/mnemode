@@ -61,6 +61,7 @@ impl Workspace {
             .iter()
             .filter(|n| n.destination.is_some())
             .count();
+        let can_apply = count > 0 || !preview.folders.is_empty();
         let mut rows = vec![Row::text(format!("Review {count} note(s). Esc cancels."))];
         rows.extend(
             preview
@@ -79,7 +80,7 @@ impl Workspace {
             }
         }
         rows.extend(preview.details.into_iter().map(Row::text));
-        if count > 0 {
+        if can_apply {
             rows.push(Row::knowledge(
                 format!("Apply reviewed import · {count} note(s)"),
                 Action::Import(Rc::new(Reviewed {
@@ -106,7 +107,7 @@ impl Workspace {
     }
 }
 
-fn paths(field: &str) -> Result<BTreeSet<String>, Error> {
+pub(super) fn paths(field: &str) -> Result<BTreeSet<String>, Error> {
     if field.is_empty() {
         Ok(BTreeSet::new())
     } else if field.trim_start().starts_with('[') {

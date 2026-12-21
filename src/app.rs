@@ -10,6 +10,10 @@ mod discovery;
 pub use capture::{
     CaptureDestination, CapturePreview, CaptureRequest, Captured, TemplateChoice, TemplateInfo,
 };
+mod export;
+pub use export::{
+    ExportAsset, ExportFolder, ExportManifest, ExportNote, ExportOptions, ExportPreview,
+};
 mod import;
 pub use import::{ImportDestination, ImportNote, ImportOptions, ImportPreview, Imported};
 mod metadata;

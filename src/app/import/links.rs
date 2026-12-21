@@ -463,40 +463,7 @@ impl<'a> LinkPlan<'a> {
             self.report(input.path, format!("Relative Markdown link {destination:?} preserved. Use a wiki link for import resolution."));
             return Ok(());
         }
-        let range = start.and_then(|start| {
-            let raw = &input.metadata.body[start..original.end];
-            let literal = raw.trim_start_matches([' ', '\t', '\r', '\n']);
-            let offset = start + raw.len() - literal.len();
-            if literal.starts_with('<')
-                && literal[1..]
-                    .strip_prefix(destination)
-                    .is_some_and(|s| s.starts_with('>'))
-            {
-                return Some(offset + 1..offset + 1 + destination.len());
-            }
-            literal
-                .strip_prefix(destination)
-                .filter(|s| s.is_empty() || s.starts_with(|c: char| c.is_whitespace() || c == ')'))
-                .map(|_| offset..offset + destination.len())
-        });
-        let range = range.filter(|range| {
-            let placeholder = "../files/mnemode-import-check";
-            let mut probe = input.metadata.body[original.clone()].to_owned();
-            probe.replace_range(
-                range.start - original.start..range.end - original.start,
-                placeholder,
-            );
-            let parsed = Markdown::parse(&probe);
-            parsed.nodes.iter().any(|node| match &node.kind {
-                NodeKind::Image { destination, .. } | NodeKind::Link { destination, .. } => {
-                    destination == placeholder
-                }
-                _ => false,
-            }) || parsed
-                .reference_definitions
-                .iter()
-                .any(|definition| definition.destination == placeholder)
-        });
+        let range = destination_span(input.metadata.body, destination, original, start);
         if self.options.assets.contains(&path) && (range.is_none() || !suffix.is_empty()) {
             self.report(
                 input.path,
@@ -791,7 +758,49 @@ fn unescape(source: &str) -> String {
     output
 }
 
-fn percent_decode(path: &str) -> Option<String> {
+pub(in crate::app) fn destination_span(
+    body: &str,
+    destination: &str,
+    original: &Span,
+    start: Option<usize>,
+) -> Option<Span> {
+    let range = start.and_then(|start| {
+        let raw = &body[start..original.end];
+        let literal = raw.trim_start_matches([' ', '\t', '\r', '\n']);
+        let offset = start + raw.len() - literal.len();
+        if literal.starts_with('<')
+            && literal[1..]
+                .strip_prefix(destination)
+                .is_some_and(|s| s.starts_with('>'))
+        {
+            return Some(offset + 1..offset + 1 + destination.len());
+        }
+        literal
+            .strip_prefix(destination)
+            .filter(|s| s.is_empty() || s.starts_with(|c: char| c.is_whitespace() || c == ')'))
+            .map(|_| offset..offset + destination.len())
+    });
+    range.filter(|range| {
+        let placeholder = "../files/mnemode-import-check";
+        let mut probe = body[original.clone()].to_owned();
+        probe.replace_range(
+            range.start - original.start..range.end - original.start,
+            placeholder,
+        );
+        let parsed = Markdown::parse(&probe);
+        parsed.nodes.iter().any(|node| match &node.kind {
+            NodeKind::Image { destination, .. } | NodeKind::Link { destination, .. } => {
+                destination == placeholder
+            }
+            _ => false,
+        }) || parsed
+            .reference_definitions
+            .iter()
+            .any(|definition| definition.destination == placeholder)
+    })
+}
+
+pub(in crate::app) fn percent_decode(path: &str) -> Option<String> {
     let mut output = Vec::new();
     let mut bytes = path.bytes();
     while let Some(byte) = bytes.next() {
@@ -806,7 +815,11 @@ fn percent_decode(path: &str) -> Option<String> {
     String::from_utf8(output).ok()
 }
 
-fn read_asset(root: &Directory, path: &str, selected: bool) -> Result<Option<Vec<u8>>, Error> {
+pub(super) fn read_asset(
+    root: &Directory,
+    path: &str,
+    selected: bool,
+) -> Result<Option<Vec<u8>>, Error> {
     let mut parts = path.split('/');
     let name = parts.next_back().unwrap();
     let mut dir = root.child(".")?;
@@ -824,7 +837,7 @@ fn read_asset(root: &Directory, path: &str, selected: bool) -> Result<Option<Vec
     }
 }
 
-fn compare_asset(dir: &Directory, key: &str, bytes: &[u8]) -> Result<(), Error> {
+pub(super) fn compare_asset(dir: &Directory, key: &str, bytes: &[u8]) -> Result<(), Error> {
     if dir.read(key.as_ref())? != bytes {
         return Err(Error::conflict(format!(
             "managed asset {key} differs from selected source bytes"

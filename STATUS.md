@@ -1,6 +1,6 @@
 # Session ledger
 
-Tasks **00–31** are complete. Local `master` includes Task 30 at `03fe52a`. The verified Task 31 changes are on `task/31` pending owner approval to commit and merge. Continue with **32** after integration using the [Task 31 restart prompt](sessions/31.md#pasteable-restart-prompt). Release acceptance remains open. Complete the numbered sequence in order, reopening this project for each session. The later F-series is optional.
+Tasks **00–32** are complete. Local `master` includes Task 31 at `8488183`. The verified Task 32 changes are on `task/32` pending owner approval to commit and merge. Continue with **33** after integration using the [Task 32 restart prompt](sessions/32.md#pasteable-restart-prompt). Release acceptance remains open. Complete the numbered sequence in order, reopening this project for each session. The later F-series is optional.
 
 The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow.
 
@@ -40,7 +40,7 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [29 · Attachment import and external links](tasks/29.md) | Release | GPT-6.2 Sol | Extra high | done | [Verification and handoff](sessions/29.md) · [Attachment commands](docs/BUILD.md#attach-and-open-files) |
 | [30 · Attachment lifetime and revisions](tasks/30.md) | Release | GPT-6.3 Astra | Extra high | done | [W7, verification and handoff](sessions/30.md) · [Attachment recovery](docs/RECOVERY.md) |
 | [31 · Markdown directory import](tasks/31.md) | Release | GPT-6.2 Sol | Extra high | done | [W8 import, recovery and handoff](sessions/31.md) · [Import commands](docs/BUILD.md#import-a-markdown-directory) |
-| [32 · Markdown export and library transfer](tasks/32.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
+| [32 · Markdown export and library transfer](tasks/32.md) | Release | GPT-6.2 Sol | Extra high | done | [W8 export, transfer and handoff](sessions/32.md) · [Export and transfer commands](docs/BUILD.md#export-markdown-and-transfer-notes) |
 | [33 · Verified backup and restoration](tasks/33.md) | Release | GPT-6.3 Astra | Extra high | queued | — |
 | [34 · CLI and TUI contract audit](tasks/34.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
 | [35 · Stress, recovery and accessibility audit](tasks/35.md) | Release | GPT-6.3 Astra | Extra high | queued | — |

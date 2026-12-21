@@ -345,7 +345,12 @@ impl Directory {
         limit: usize,
         installs: &BTreeMap<String, Vec<u8>>,
     ) -> Result<String, Error> {
-        let saved = versions[0].after.modified.clone();
+        // A native transfer can preserve timestamps from an earlier library.
+        let saved = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .map_err(|error| {
+                Error::invalid(None, format!("cannot encode current time: {error}"))
+            })?;
         let group = Group::new(random_hex_id()?, saved, versions, companion, false)?;
         self.publish_group(library, group, limit, installs)
     }

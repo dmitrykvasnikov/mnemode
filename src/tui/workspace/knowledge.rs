@@ -1,4 +1,5 @@
 mod attachments;
+mod export;
 mod import;
 mod links;
 mod manage;
@@ -42,6 +43,7 @@ pub(in crate::tui) enum Command {
     References,
     Attachments,
     ImportMarkdown,
+    ExportMarkdown,
     TrashNote,
     SearchOptions,
     Bookmark,
@@ -111,6 +113,7 @@ pub(super) const COMMANDS: &[(views::Command, &str)] = {
         (views::Command::Knowledge(References), "References"),
         (views::Command::Knowledge(Attachments), "Attachments"),
         (views::Command::Knowledge(ImportMarkdown), "Import Markdown"),
+        (views::Command::Knowledge(ExportMarkdown), "Export Markdown"),
         (views::Command::Knowledge(TrashNote), "Move note to Trash"),
         (views::Command::Knowledge(SearchOptions), "Search options"),
         (views::Command::Knowledge(Bookmark), "Toggle bookmark"),
@@ -130,6 +133,7 @@ pub(in crate::tui) enum Action {
     SearchOptions,
     Attachment(attachments::Action),
     Import(std::rc::Rc<import::Reviewed>),
+    Export(std::rc::Rc<export::Reviewed>),
     Search(search::Action),
     Link(links::Action),
     Manage(manage::Action),
@@ -141,6 +145,7 @@ pub(in crate::tui) enum Action {
 enum Submit {
     Attachment(attachments::Submit),
     Import,
+    Export,
     Search(search::Submit),
     Link(links::Submit),
     Manage(manage::Submit),
@@ -251,6 +256,10 @@ impl Workspace {
             FollowLink | InsertLink | EditLink => self.link_command(command),
             SearchOptions => self.search_options(),
             Attachments => self.attachments_menu(),
+            ExportMarkdown => {
+                self.export_form();
+                Ok(())
+            }
             ImportMarkdown => {
                 self.import_form();
                 Ok(())
@@ -269,6 +278,7 @@ impl Workspace {
             Action::SearchOptions => self.search_options(),
             Action::Attachment(choice) => self.attachment_action(choice),
             Action::Import(reviewed) => self.confirm_import(&reviewed),
+            Action::Export(reviewed) => self.confirm_export(&reviewed),
             Action::Search(action) => self.search_action(action),
             Action::Link(action) => self.link_action(action),
             Action::Manage(action) => self.manage_action(action),
@@ -433,6 +443,7 @@ impl Workspace {
                         Submit::Link(submit) => self.submit_link(submit, &values),
                         Submit::Attachment(choice) => self.submit_attachment(choice, &values),
                         Submit::Import => self.submit_import(&values),
+                        Submit::Export => self.submit_export(&values),
                         Submit::TaskFilters => self.submit_task_filters(&values),
                     };
                     if let Err(error) = result {

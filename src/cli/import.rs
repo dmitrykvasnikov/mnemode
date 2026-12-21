@@ -8,8 +8,8 @@ use std::{io::Write, path::Path};
 
 pub(super) fn command() -> Command {
     Command::new("import")
-        .about("Preview or apply a two-pass Markdown import")
-        .arg(required("source").help("Markdown file or source directory"))
+        .about("Preview or apply a Markdown import or original export transfer")
+        .arg(required("source").help("Markdown file, source directory, or original export"))
         .arg(
             Arg::new("dry-run")
                 .long("dry-run")
@@ -33,7 +33,7 @@ pub(super) fn command() -> Command {
             Arg::new("asset")
                 .long("asset")
                 .action(ArgAction::Append)
-                .help("Copy a referenced root-relative asset (repeatable, defaults to none)"),
+                .help("Select a referenced root-relative asset (repeatable, defaults to bundled assets for transfer)"),
         )
         .arg(
             Arg::new("rename")

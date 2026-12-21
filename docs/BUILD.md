@@ -739,7 +739,41 @@ The second pass resolves unambiguous `[[title]]`, `[[path/name|label]]` and `[[p
 
 An import publishes its new notes, companion folders, assets and one revision under the same journal. A stale token requires a fresh preview. After an interrupted apply, [reopen twice and check the report](#recover-an-interrupted-library-write) before retrying. Before the marker, recovery withdraws all new live files and restores the original companion. After the marker, it retains the full import. The live library may have empty support directories and hidden staging or retained copies after an interruption, as described in the recovery guide. Use Trash for later removal of imported notes.
 
-Run the import half of W8 with `python3 tests/import_smoke.py target/09/release/mnemode` using a release binary built in that target directory. The smoke copies the fixture tree, compares the source bytes, selects notes and assets, checks link and metadata preservation, previews duplicates and exercises terminal cancellation. The export half follows in Task 32.
+Run the import half of W8 with `python3 tests/import_smoke.py target/09/release/mnemode` using a release binary built in that target directory. The smoke copies the fixture tree, compares the source bytes, selects notes and assets, checks link and metadata preservation, previews duplicates and exercises terminal cancellation. Verify portable output with the export workflow below.
+
+## Export Markdown and transfer notes
+
+Use a fresh destination directory with an existing parent outside the library. Review the paths, selected managed files and reference report before writing. Repeat the same options with the printed token. For machine-readable output add `--json`.
+
+```sh
+mnemode --library ./library export ./reading-copy --portable --folder '/Исследования' --dry-run
+mnemode --library ./library export ./reading-copy --portable --folder '/Исследования' --expect TOKEN
+```
+
+Omit `--folder` and `--note` for the whole library, including active templates and empty virtual folders. Repeat `--note ID` to select notes by full ID or unique prefix. Use `--folder` with a folder ID or virtual path to include a subtree. Managed files referenced by selected notes are included by default. Repeat `--asset SHA256` to limit the managed files, or use `--no-assets` to exclude them. Exports omit Scratch, drafts, private state, history, Trash and external file contents. The report lists external paths as dependencies.
+
+Original mode is the default and copies selected Markdown bytes exactly. Portable mode produces a reading copy with headings, metadata summaries and ordinary relative Markdown links. Open its files in a Markdown reader with inline HTML enabled for stable section anchors. Fixed labels keep their wording. Dynamic labels use the current title or heading. Existing relative Markdown links are rewritten when their targets and syntax can be checked. Missing topics, broken or ambiguous anchors, omitted targets, literal HTML and unresolved local references appear in the report. Unresolved source text remains visible. Raw HTML, highlights and renderer-specific fragments still depend on the viewer.
+
+In both modes, `mnemode-export.json` lists the source library ID, output paths and payload digests, selected folder roles and reference report. Notes sit under `notes/` and managed files under `assets/`. Filename mapping keeps Unicode, replaces reserved path characters, trims unsafe names and shortens long components. Collisions under Unicode case folding and normalization add an ID suffix and then a number if needed. A fresh export is staged beside its destination and published in one rename that requires the destination to remain absent. A failed or interrupted preparation can leave a hidden `.mn-export-*.new` directory in that parent. Inspect the reported location before retrying to a new path.
+
+In the terminal, choose **Export Markdown** from F1. The form starts with the active saved note or selected note or folder when available. Choose an ID, a JSON array, `folder:/Path` or leave the selection blank to export the library. Enter `original` or `portable`. The assets field accepts a digest, a JSON array, `none` or blank for all. Enter opens the preview. Scroll to **Write reviewed export** to apply, or press Esc to cancel.
+
+### Transfer an original export into another library
+
+```sh
+mnemode --library ./library export ./transfer --note NOTE_ID --note LINKED_ID --dry-run
+mnemode --library ./library export ./transfer --note NOTE_ID --note LINKED_ID --expect EXPORT_TOKEN
+mnemode --library ./other-library import ./transfer --dry-run --rename
+mnemode --library ./other-library import ./transfer --expect IMPORT_TOKEN --rename
+```
+
+Use **Import Markdown** in the terminal for the same transfer preview. Give the export directory containing its manifest. Select notes and assets by their listed relative paths when taking a smaller subset. In a native bundle, assets default to the bundled files referenced by the incoming notes. The ordinary Markdown import defaults still apply to sources without a manifest. A portable bundle is for reading. Use an original export to preserve native identities and metadata.
+
+Transfer checks all listed payloads against the manifest and leaves the source in place. A free note ID is retained. A collision, including a reserved historical or dangling ID, gives the incoming note a fresh ID. Existing notes keep their identities. An active prior import from the same source library and note ID is reported as a duplicate and can serve as a reference target in a later selection. A duplicate in Trash remains excluded. Title collisions skip incoming notes by default or add numeric suffixes with `--rename`. Incompatible property definitions skip affected notes. The preview also stops a source folder from taking the name of a destination system folder with a different role.
+
+Native links, Related notes and typed note-property values follow the incoming ID map. Section anchors and both forms of saved label are retained. Omitted targets stay unresolved. The preview reports a replacement dangling ID when the original could bind to unrelated destination content. Import maps folder ancestry and the Inbox and Templates folder roles, installs compatible used property definitions, and copies selected bookmarks, overviews, template defaults and template destinations when their targets are newly imported and the applicable roles are available. The destination keeps its Inbox note, capture target and existing folder roles. Managed attachments without selected payloads are omitted from the copied attachment metadata and reported. External attachment paths remain as metadata. Saved searches, unknown companion settings and private state belong to library recovery workflows.
+
+Run the export and transfer half of W8 with `python3 tests/export_smoke.py target/09/release/mnemode`. The smoke reads exported files directly, checks relative links and managed bytes, verifies unresolved targets and transfers a note set into a library with colliding IDs. It also checks terminal preview and cancellation at 80×24.
 
 ## Move notes to Trash, restore or purge
 
