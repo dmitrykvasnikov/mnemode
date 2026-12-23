@@ -463,16 +463,20 @@ impl Fixture {
         (fixture, library)
     }
 
-    fn kill(&self, action: &str, point: &str) {
-        let mut child = Command::new(std::env::current_exe().unwrap())
+    fn process(&self, action: &str, point: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", "store::crash_tests::writer"])
             .env_clear()
             .env("HOME", &self.0)
             .env("MN_TEST_ACTION", action)
             .env("MN_TEST_BARRIER", point)
-            .current_dir(&self.0)
-            .spawn()
-            .unwrap();
+            .current_dir(&self.0);
+        command
+    }
+
+    fn kill(&self, action: &str, point: &str) {
+        let mut child = self.process(action, point).spawn().unwrap();
         let ready = self.0.join("ready");
         let deadline = Instant::now() + Duration::from_secs(8);
         while !ready.exists() {
@@ -936,6 +940,16 @@ fn linked_section_transfer_survives_kills_on_both_sides_of_commit() {
         }
         let committed = point == "committed";
         for _ in 0..2 {
+            // Restart in a fresh process without a stop point. Verify journal
+            // retirement before the parent's ordinary reads can recover it.
+            let restart = fixture.process("recover", "").output().unwrap();
+            assert!(restart.status.success(), "{restart:?}");
+            assert!(
+                fs::read_dir(root.join(".mnemode/transactions"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
             let reopened = Library::open(&root).unwrap();
             assert_eq!(
                 reopened.revisions().unwrap().len(),
@@ -1347,5 +1361,106 @@ fn interrupted_backup_and_restore_never_expose_an_incomplete_copy() {
             }
         }
         assert_eq!(original.inbox().unwrap().source(), expected.source());
+    }
+}
+
+thread_local! {
+    pub(super) static DISK_FULL_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn disk_full_during_preparation_and_after_group_publication() {
+    for fail_at in ["prepared.json", "marker.tmp"] {
+        let (fixture, library) = Fixture::three();
+        let root = fixture.0.join("library");
+        let originals = library.list_notes().unwrap();
+        let history = || {
+            library
+                .revisions()
+                .unwrap()
+                .into_iter()
+                .map(|g| g.operation)
+                .collect::<Vec<_>>()
+        };
+        let previous = history();
+        let edits = originals
+            .iter()
+            .map(|note| {
+                (
+                    note,
+                    NoteEdit {
+                        title: None,
+                        body: Some("Новый текст"),
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        DISK_FULL_AT.set(Some(fail_at));
+        let result = library.edit_notes(&edits);
+        DISK_FULL_AT.set(None);
+        let error = result.unwrap_err();
+        assert!(error.is_io(std::io::ErrorKind::StorageFull));
+        assert!(error.to_string().contains(fail_at));
+        // Inspect before any ordinary open can start recovery.
+        for note in &originals {
+            let bytes = fs::read_to_string(root.join(note.relative_path())).unwrap();
+            assert_eq!(bytes == note.source(), fail_at == "prepared.json");
+        }
+        if fail_at == "marker.tmp" {
+            let journal = fixture.journal();
+            assert!(!journal.join("committed").exists());
+            assert_eq!(fs::read(journal.join(fail_at)).unwrap().len(), 32);
+        }
+        for _ in 0..2 {
+            let reopened = Library::open(&root).unwrap();
+            for note in &originals {
+                assert_eq!(
+                    reopened.read_note(note.id()).unwrap().source(),
+                    note.source()
+                );
+            }
+            assert_eq!(history(), previous);
+        }
+        library.edit_notes(&edits).unwrap();
+        assert_eq!(history().len(), previous.len() + 1);
+        assert!(
+            library
+                .list_notes()
+                .unwrap()
+                .iter()
+                .all(|note| note.body() == "Новый текст")
+        );
+        assert!(error.to_string().contains("Free space"), "{error}");
+    }
+}
+
+#[test]
+fn late_external_write_through_open_handle_survives_two_restarts() {
+    use std::io::Write;
+    let fixture = Fixture::new();
+    let root = fixture.0.join("library");
+    let library = Library::open(&root).unwrap();
+    let original = library.inbox().unwrap();
+    let mut held = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join(original.relative_path()))
+        .unwrap();
+    let saved = library.capture("Запись CLI").unwrap();
+    held.write_all("Внешняя запись".as_bytes()).unwrap();
+    held.sync_all().unwrap();
+    drop(held);
+    for _ in 0..2 {
+        let reopened = Library::open(&root).unwrap();
+        assert_eq!(reopened.inbox().unwrap().source(), saved.source());
+        let retained = fs::read_dir(root.join("notes"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "old"))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(retained).unwrap(),
+            format!("{}Внешняя запись", original.source())
+        );
+        assert_eq!(reopened.revisions().unwrap().len(), 1);
     }
 }

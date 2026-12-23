@@ -153,9 +153,8 @@ enum Submit {
     TaskFilters,
 }
 
-#[derive(Clone)]
 enum NoteIntent {
-    Switch,
+    Switch(mnemode::Switcher),
     Link(links::Pick),
     Related(manage::Version),
     Refile(Jump),
@@ -249,10 +248,9 @@ impl Workspace {
         use Command::*;
         self.message.clear();
         let result = match command {
-            Switch => {
-                self.note_picker(NoteIntent::Switch, String::new());
-                Ok(())
-            }
+            Switch => self.library().switcher().map(|picker| {
+                self.note_picker(NoteIntent::Switch(picker), String::new());
+            }),
             FollowLink | InsertLink | EditLink => self.link_command(command),
             SearchOptions => self.search_options(),
             Attachments => self.attachments_menu(),
@@ -312,7 +310,7 @@ impl Workspace {
     }
 
     fn note_picker(&mut self, intent: NoteIntent, query: String) {
-        let view = self.note_choices(&query);
+        let view = self.note_choices(&intent, &query);
         self.set_dialog(Pane::Notes {
             intent,
             query,
@@ -320,8 +318,12 @@ impl Workspace {
         });
     }
 
-    fn note_choices(&self, query: &str) -> View {
-        let rows = match self.library().quick_switch(query) {
+    fn note_choices(&self, intent: &NoteIntent, query: &str) -> View {
+        let choices = match intent {
+            NoteIntent::Switch(picker) => picker.rank(query),
+            _ => self.library().quick_switch(query),
+        };
+        let rows = match choices {
             Ok(notes) => notes
                 .into_iter()
                 .map(|note| {
@@ -400,9 +402,11 @@ impl Workspace {
                     if let Some(Target::Note(id)) = view.target() {
                         self.message.clear();
                         let result = match intent {
-                            NoteIntent::Switch => self.library().read_note(&id).map(|note| {
-                                self.visit(note, None, Some(query));
-                            }),
+                            NoteIntent::Switch(picker) => {
+                                picker.resolve(self.library(), &id).map(|note| {
+                                    self.visit(note, None, Some(query));
+                                })
+                            }
                             NoteIntent::Refile(jump) => self.refile_target(jump.clone(), &id),
                             NoteIntent::Merge(jump) => self.merge_target(jump, &id),
                             NoteIntent::Link(pick) => self.link_destination(pick.clone(), &id),
@@ -417,7 +421,7 @@ impl Workspace {
                     view.move_selection(key.expect("movement key"));
                 } else if edit_input(query, &event) {
                     self.message.clear();
-                    *view = self.note_choices(query);
+                    *view = self.note_choices(intent, query);
                 }
             }
             Pane::Menu(view) => {
@@ -534,7 +538,7 @@ impl Dialog {
             } => {
                 view.render(frame, body, true);
                 let label = match intent {
-                    NoteIntent::Switch => "Quick switcher",
+                    NoteIntent::Switch(_) => "Quick switcher",
                     NoteIntent::Refile(_) => "Refile into",
                     NoteIntent::Merge(_) => "Merge into",
                     NoteIntent::Link(_) => "Choose link target",

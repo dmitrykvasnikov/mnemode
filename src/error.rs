@@ -87,7 +87,12 @@ impl fmt::Display for Error {
                 action,
                 path,
                 source,
-            } => write!(f, "{action} {}: {source}", path.display()),
+            } => {
+                if source.kind() == io::ErrorKind::StorageFull {
+                    f.write_str("Disk full. Free space and check saved work before retrying. ")?;
+                }
+                write!(f, "{action} {}: {source}", path.display())
+            }
         }
     }
 }

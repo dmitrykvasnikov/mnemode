@@ -52,6 +52,36 @@ def query(term, text):
     field(term, "Search library:", text)
 
 
+def switch_while_another_process_moves_a_note(args):
+    cli(args, "library", "create")
+    target = cli(args, "note", "new", "Архив", "--text", "Проверка").decode().strip()
+    with editor(args, home=True) as term:
+        term.expect_screen("Home")
+        term.send(b"\x10")
+        term.expect_screen("Quick switcher:")
+        term.paste("Арх")
+        term.expect_screen("> /Inbox · Архив")
+        cli(args, "note", "move", target, "/Templates")
+        # Typing filters one snapshot, but Enter must check the live target.
+        term.paste("ив")
+        term.expect_screen("Quick switcher: Архив")
+        assert "> /Inbox · Архив" in term.screen_text()
+        term.send(ENTER)
+        term.expect_screen("Reopen the switcher")
+        assert "Проверка" not in term.screen_text()
+        term.send(ESCAPE)
+        term.expect_screen("Ctrl+Q Quit")
+        term.send(b"\x10")
+        term.expect_screen("Quick switcher:")
+        term.paste("Архив")
+        term.expect_screen("Quick switcher: Архив")
+        term.expect_screen("No entries")
+        term.send(ESCAPE)
+        term.expect_screen("Ctrl+Q Quit")
+        term.send(QUIT)
+        term.finish()
+
+
 def reference_integrity(args):
     examples = Path(__file__).resolve().parents[1] / "examples" / "format-v1" / "library"
     root = Path(args[-1])
@@ -368,7 +398,7 @@ def management(args):
 
 if __name__ == "__main__":
     binary = str(Path(sys.argv[1]).resolve())
-    for test in (test_navigation, reference_integrity, management):
+    for test in (test_navigation, reference_integrity, management, switch_while_another_process_moves_a_note):
         with tempfile.TemporaryDirectory(prefix="mnemode-knowledge-") as tmp:
             args = [binary, "--library", str(Path(tmp) / "library")]
             test(args)

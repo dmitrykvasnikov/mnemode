@@ -51,7 +51,7 @@ Launch with `--profile default`, `--profile emacs` or `--profile vim`. Try the s
 | Emacs | Ctrl+B / Ctrl+F to move, Ctrl+S to find, Ctrl+X then Ctrl+S to save, Alt+U to undo. |
 | Vim | `h j k l` in Normal mode, `v` to select, `i` to enter Insert, Esc to return to Normal, `/` to find and `:w` then Enter to save. |
 
-Use `--color false` for monochrome. State, selection and pane focus remain visible as text. For a narrow terminal, use **Toggle focus mode** and open the inspector on demand. Try bracketed multiline paste with `Привет é 中` and compare the saved text using `note show`. Accessibility coverage for terminal assistive technology and more terminal sizes belongs to the [quality audit](../tasks/35.md).
+Use `--color false` for monochrome. State, selection and pane focus remain visible as text. For a narrow terminal, use **Toggle focus mode** and open the inspector on demand. Try bracketed multiline paste with `Привет é 中` and compare the saved text using `note show`. The [quality audit](QUALITY.md) lists tested sizes and accessibility limits.
 
 ## Map of operations
 

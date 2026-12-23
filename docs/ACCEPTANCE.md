@@ -21,4 +21,6 @@ W8 is split across Tasks [31](../tasks/31.md) and [32](../tasks/32.md). Verify t
 
 Run the [W10 terminal and CLI checks](COMMANDS.md#verify-w10) for Task [34](../tasks/34.md).
 
+Use the [quality audit](QUALITY.md) to reproduce W11 and W12 for Task [35](../tasks/35.md), including two restarts, storage faults and the comparison with decision 59.
+
 Do not report a planned scenario as passed. For a limitation, record what was tested, what remains unverified, who can resolve it and the exact next step.

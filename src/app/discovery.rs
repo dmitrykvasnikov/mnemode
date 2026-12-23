@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::{cmp::Reverse, collections::HashMap};
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SwitchMatch {
     pub id: String,
     pub title: String,
@@ -35,43 +35,55 @@ pub struct Bookmark {
     pub note: Option<SwitchMatch>,
 }
 
-impl Library {
-    /// Rank ordinary notes in the selected library. The empty query is the recent list.
-    pub fn quick_switch(&self, query: &str) -> Result<Vec<SwitchMatch>, Error> {
+/// Searchable fields for one open picker. No live lock or note bodies.
+pub struct Switcher {
+    scope: super::Scope,
+    candidates: Vec<Candidate>,
+    selections: HashMap<String, String>,
+}
+
+struct Candidate {
+    row: SwitchMatch,
+    title_key: String,
+    fields: Vec<String>,
+    activity: Option<(usize, u32)>,
+}
+
+impl Candidate {
+    fn similarity(&self, query: &str, id_query: &str) -> Option<u32> {
+        self.fields
+            .iter()
+            .filter_map(|field| text_score(field, query))
+            .chain(text_score(&self.title_key, query))
+            .chain(text_score(&self.row.id, id_query))
+            .max()
+    }
+}
+
+impl Switcher {
+    /// Rank ordinary notes. The empty query is the recent list.
+    pub fn rank(&self, query: &str) -> Result<Vec<SwitchMatch>, Error> {
         let id_query = query.trim();
         let query = switch_key(query)?;
-        let (_root, _guard, companion, inventory) = self.scan(false)?;
-        inventory.validate_ids(&companion)?;
-        let history = read_history(self.path(), self.id())?;
-        let recent: HashMap<_, _> = history
-            .recents
-            .iter()
-            .enumerate()
-            .map(|(position, open)| (open.id.as_str(), (position, open.count)))
-            .collect();
-        let selection = history.selections.iter().find(|entry| entry.query == query);
+        let selection = self.selections.get(&query);
         let mut ranked = Vec::new();
-        for entry in inventory
-            .active
-            .iter()
-            .filter(|entry| ordinary(entry, &companion))
-        {
-            let id = entry.doc.id.as_str();
-            let activity = recent.get(id).copied();
-            let row = SwitchMatch::new(entry, &companion);
+        for candidate in &self.candidates {
+            let row = &candidate.row;
+            let id = row.id.as_str();
+            let activity = candidate.activity;
             let order = if query.is_empty() {
                 let Some((position, _)) = activity else {
                     continue;
                 };
                 (false, Reverse(0), position)
             } else {
-                let exact = id == id_query || entry.doc.title_key == query;
-                let Some(text) = similarity(entry, &row.folder_path, &query, id_query) else {
+                let exact = id == id_query || candidate.title_key == query;
+                let Some(text) = candidate.similarity(&query, id_query) else {
                     continue;
                 };
                 let (position, count) = activity.unwrap_or((usize::MAX, 0));
                 let recency = 16usize.saturating_sub(position) as u32;
-                let selected = selection.is_some_and(|entry| entry.id == id);
+                let selected = selection.is_some_and(|selected| selected == id);
                 let score = text
                     + count.min(24)
                     + recency
@@ -79,10 +91,81 @@ impl Library {
                     + u32::from(selected) * 28;
                 (!exact, Reverse(score), position)
             };
-            ranked.push((order, row));
+            ranked.push((order, row.clone()));
         }
         ranked.sort_unstable_by(|(left, a), (right, b)| left.cmp(right).then(a.id.cmp(&b.id)));
         Ok(ranked.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// Revalidate the displayed choice against the live library before navigation.
+    pub fn resolve(&self, library: &Library, id: &str) -> Result<Note, Error> {
+        if self.scope != library.scope {
+            return Err(Error::conflict("Switcher belongs to another library."));
+        }
+        let (_root, _guard, companion, mut inventory) = library.scan(false)?;
+        let entry = inventory.lookup(id, &companion)?;
+        if !ordinary(&entry, &companion)
+            || !self.candidates.iter().any(|candidate| {
+                candidate.row.id == id
+                    && candidate.row.title == entry.doc.title
+                    && candidate.row.folder_path == companion.folder_path(&entry.doc.folder)
+            })
+        {
+            return Err(Error::conflict("Note changed. Reopen the switcher."));
+        }
+        Ok(library.snapshot(entry))
+    }
+}
+
+impl Library {
+    pub fn quick_switch(&self, query: &str) -> Result<Vec<SwitchMatch>, Error> {
+        self.switcher()?.rank(query)
+    }
+
+    /// Take one read snapshot for the lifetime of a quick switcher.
+    pub fn switcher(&self) -> Result<Switcher, Error> {
+        let (_root, _guard, companion, inventory) = self.scan(false)?;
+        inventory.validate_ids(&companion)?;
+        let history = read_history(self.path(), self.id())?;
+        let recent: HashMap<_, _> = history
+            .recents
+            .into_iter()
+            .enumerate()
+            .map(|(position, open)| (open.id, (position, open.count)))
+            .collect();
+        let candidates = inventory
+            .active
+            .into_iter()
+            .filter(|entry| ordinary(entry, &companion))
+            .map(|entry| {
+                let row = SwitchMatch::new(&entry, &companion);
+                let activity = recent.get(&row.id).copied();
+                let fields = entry
+                    .doc
+                    .metadata
+                    .iter()
+                    .flat_map(|metadata| &metadata.aliases)
+                    .chain([&row.folder_path])
+                    .map(|field| name_key(field).expect("validated alias or folder path"))
+                    .collect();
+                Candidate {
+                    row,
+                    activity,
+                    fields,
+                    title_key: entry.doc.title_key,
+                }
+            })
+            .collect();
+        let selections = history
+            .selections
+            .into_iter()
+            .map(|s| (s.query, s.id))
+            .collect();
+        Ok(Switcher {
+            scope: self.scope.clone(),
+            candidates,
+            selections,
+        })
     }
 
     /// Open an ordinary note and record its selection after resolving the ID.
@@ -251,28 +334,6 @@ fn switch_key(query: &str) -> Result<String, Error> {
         return Ok(String::new());
     }
     name_key(query).map_err(|detail| Error::invalid(None, detail))
-}
-
-fn similarity(entry: &Entry, folder: &str, query: &str, id_query: &str) -> Option<u32> {
-    let title = text_score(&entry.doc.title_key, query);
-    let id = text_score(&entry.doc.id, id_query);
-    let fields = entry
-        .doc
-        .metadata
-        .as_ref()
-        .ok()
-        .into_iter()
-        .flat_map(|metadata| &metadata.aliases)
-        .map(String::as_str)
-        .chain([folder]);
-    fields
-        .filter_map(|field| {
-            let key = name_key(field).expect("validated alias or folder path");
-            text_score(&key, query)
-        })
-        .chain(title)
-        .chain(id)
-        .max()
 }
 
 fn text_score(text: &str, query: &str) -> Option<u32> {

@@ -362,15 +362,22 @@ impl NoteEditor {
         if self.save_at.is_some_and(|deadline| deadline <= now) {
             self.save(library, true);
         } else if now >= self.next_check {
-            self.refresh(library);
+            if let Some(result) = library.poll_note(&self.base).transpose() {
+                self.apply_refresh(library, result);
+            }
         } else {
             return;
         }
-        self.next_check = now + CHECK_INTERVAL;
+        // A slow read or save must not make another poll immediately due.
+        self.next_check = Instant::now() + CHECK_INTERVAL;
     }
 
     pub(super) fn refresh(&mut self, library: &Library) {
-        match library.read_note(self.base.id()) {
+        self.apply_refresh(library, library.read_note(self.base.id()));
+    }
+
+    fn apply_refresh(&mut self, library: &Library, result: Result<Note, Error>) {
+        match result {
             Ok(note) if self.base.digest() != note.digest() => {
                 if self.dirty() {
                     self.review = Some(Review {
@@ -397,7 +404,7 @@ impl NoteEditor {
                 }
             }
             Err(error) => self.message = format!("Read failed. {error}"),
-            _ => {}
+            Ok(note) => self.base = note,
         }
     }
 
@@ -591,8 +598,8 @@ impl NoteEditor {
         }
     }
 
-    pub(super) fn help(&self) -> &'static str {
-        match self.mode {
+    pub(super) fn help(&self, width: u16) -> &'static str {
+        let keys = match self.mode {
             Mode::Find { replace: false, .. } => {
                 "Enter Find   F3 Next   Shift+F3 Previous   Esc Cancel"
             }
@@ -613,6 +620,18 @@ impl NoteEditor {
                 _ => "Tab Compare   Ctrl+N Copy   Ctrl+D Discard   Ctrl+Q Keep draft",
             },
             _ => "F1 Commands  F2 Buffers  F6 Focus  Ctrl+S Save  Ctrl+F Find  Ctrl+Q Quit",
+        };
+        if keys.len() <= usize::from(width) {
+            return keys;
+        }
+        match self.mode {
+            Mode::ConfirmDiscard => "Esc Return",
+            Mode::Edit if self.warning.is_some() => "Tab View  Ctrl+N Copy",
+            Mode::Edit if self.review.as_ref().is_some_and(|r| r.can_resume) => {
+                "r Resume  Ctrl+Q Keep"
+            }
+            Mode::Edit => "Tab View  Ctrl+Q Keep",
+            _ => "Enter Apply  Esc Cancel",
         }
     }
 }

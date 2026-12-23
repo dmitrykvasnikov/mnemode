@@ -258,16 +258,9 @@ fn passages(
             note.path
         ))
     };
-    let path = note
-        .path
-        .strip_prefix("notes")
-        .expect("ordinary note paths are under notes");
-    let mut dir = sources.root.child("notes").map_err(|_| changed())?;
-    for component in path.parent().expect("note path has a parent").components() {
-        dir = dir.child(component.as_os_str()).map_err(|_| changed())?;
-    }
-    let bytes = dir
-        .read(path.file_name().expect("note path has a filename"))
+    let bytes = sources
+        .root
+        .read_active(&note.path)
         .map_err(|_| changed())?;
     if checksum(&bytes) != note.digest {
         return Err(changed());

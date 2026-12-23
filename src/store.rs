@@ -150,6 +150,26 @@ impl Directory {
         self.read_with_meta(name).map(|(bytes, _)| bytes)
     }
 
+    /// Walk a library-relative active note path without following directory links.
+    pub fn read_active(&self, path: &Path) -> Result<Vec<u8>, Error> {
+        let invalid = || Error::invalid(Some(path), "expected a path under notes");
+        let mut parts = path
+            .strip_prefix("notes")
+            .map_err(|_| invalid())?
+            .components();
+        let Some(Component::Normal(name)) = parts.next_back() else {
+            return Err(invalid());
+        };
+        let mut dir = self.child("notes")?;
+        for component in parts {
+            let Component::Normal(folder) = component else {
+                return Err(invalid());
+            };
+            dir = dir.child(folder)?;
+        }
+        dir.read(name)
+    }
+
     fn read_with_meta(&self, name: &OsStr) -> Result<(Vec<u8>, Metadata), Error> {
         let (mut file, meta) = self.open_regular(name, OFlags::RDONLY)?;
         let mut bytes = Vec::new();
@@ -193,6 +213,14 @@ impl Directory {
         let (mut file, _) =
             self.open_regular(name, OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY)?;
         let path = self.path.join(name);
+        #[cfg(test)]
+        if crash_tests::DISK_FULL_AT
+            .get()
+            .is_some_and(|target| name == target)
+        {
+            file.write_all(&bytes[..bytes.len() / 2]).unwrap();
+            return Err(io_error("write", &path, io::ErrorKind::StorageFull));
+        }
         file.write_all(bytes)
             .map_err(|source| io_error("write", &path, source))?;
         if let Some(mode) = permissions {

@@ -25,7 +25,7 @@ mod relationships;
 mod revisions;
 mod scratch;
 mod tasks;
-pub use discovery::{Bookmark, SwitchMatch};
+pub use discovery::{Bookmark, SwitchMatch, Switcher};
 mod transfer;
 pub use transfer::merge::{
     MergeChoices, MergeConflict, MergeNote, MergeOverview, MergePreview, MergeSide,
@@ -329,6 +329,27 @@ impl Library {
             inventory.lookup(target, &companion)?
         };
         Ok(self.snapshot(entry))
+    }
+
+    /// Poll an open buffer for changed bytes or a moved source. An unchanged
+    /// path is only a display hint. Writes still validate the entire inventory.
+    pub fn poll_note(&self, base: &Note) -> Result<Option<Note>, Error> {
+        if self.scope != base.scope {
+            return Err(Error::conflict("note belongs to another library"));
+        }
+        let (root, _guard, companion) = self.locked_companion(false)?;
+        if companion.folders.contains_key(base.folder())
+            && !companion.retired.contains(base.id())
+            && root
+                .read_active(&base.path)
+                .is_ok_and(|bytes| bytes == base.source().as_bytes())
+        {
+            return Ok(None);
+        }
+        let mut inventory = Inventory::load(&root, &companion, false)?;
+        Ok(Some(
+            self.snapshot(inventory.lookup(base.id(), &companion)?),
+        ))
     }
 
     /// List active note snapshots in full ID order.

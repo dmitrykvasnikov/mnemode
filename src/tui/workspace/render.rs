@@ -18,8 +18,9 @@ impl Workspace {
             || (self.overlay.is_none()
                 && matches!(&self.active().content, Content::Note(note)
                     if note.status().width() + message_width > usize::from(area.width)));
-        let status_rows = if detailed_status && area.height >= 8 {
-            3
+        let status_rows = if detailed_status {
+            // Leave room for the editor even when the status needs to wrap.
+            area.height.saturating_sub(5).clamp(1, 3)
         } else {
             1
         };
@@ -186,7 +187,7 @@ impl Workspace {
             Some(Overlay::Capture(dialog)) => dialog.help(),
             Some(Overlay::Confirm(_)) => "k Keep verified draft   Esc Cancel",
             None => match &self.active().content {
-                Content::Note(note) if note.modal() || note.reviewing() => note.help(),
+                Content::Note(note) if note.modal() || note.reviewing() => note.help(area.width),
                 Content::Note(_) if self.focus == Focus::Main => {
                     let mut text = String::from("F1 Commands");
                     for (action, label) in [
@@ -222,7 +223,13 @@ impl Workspace {
             && self.overlay.is_none()
             && !matches!(&self.active().content, Content::Note(note) if note.modal() || note.reviewing())
         {
-            "F1 Commands  F6 Focus  Ctrl+Q Quit"
+            if area.width < 34 {
+                "F1 Commands  Ctrl+Q Quit"
+            } else {
+                "F1 Commands  F6 Focus  Ctrl+Q Quit"
+            }
+        } else if self.overlay.is_some() && keys.len() > usize::from(area.width) {
+            "Esc Return"
         } else {
             keys
         };

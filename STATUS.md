@@ -1,6 +1,6 @@
 # Session ledger
 
-Tasks **00–34** are complete. Local `master` includes Task 33 at `fab4c7b`. The verified Task 34 changes are on `task/34` pending owner approval to commit and merge. Continue with **35** after integration using the [Task 34 restart prompt](sessions/34.md#pasteable-restart-prompt). Release acceptance remains open. Complete the numbered sequence in order, reopening this project for each session. The later F-series is optional.
+Tasks **00–35** are complete. Local `master` includes Task 34 at `2ba0900`. The verified Task 35 changes are on `task/35` pending owner approval to commit and merge. Continue with **36** after integration using the [Task 35 restart prompt](sessions/35.md#pasteable-restart-prompt). Release acceptance remains open. The [quality audit](docs/QUALITY.md) records the 10,000-note CLI latency misses. Complete the numbered sequence in order, reopening this project for each session. The later F-series is optional.
 
 The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow.
 
@@ -43,7 +43,7 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [32 · Markdown export and library transfer](tasks/32.md) | Release | GPT-6.2 Sol | Extra high | done | [W8 export, transfer and handoff](sessions/32.md) · [Export and transfer commands](docs/BUILD.md#export-markdown-and-transfer-notes) |
 | [33 · Verified backup and restoration](tasks/33.md) | Release | GPT-6.3 Astra | Extra high | done | [W9, verification and handoff](sessions/33.md) · [Backup and restore commands](docs/RECOVERY.md#back-up-and-restore-a-library) |
 | [34 · CLI and TUI contract audit](tasks/34.md) | Release | GPT-6.2 Sol | Extra high | done | [W10, verification and handoff](sessions/34.md) · [Command reference](docs/COMMANDS.md) |
-| [35 · Stress, recovery and accessibility audit](tasks/35.md) | Release | GPT-6.3 Astra | Extra high | queued | — |
+| [35 · Stress, recovery and accessibility audit](tasks/35.md) | Release | GPT-6.3 Astra | Extra high | done | [W11, W12 and handoff](sessions/35.md) · [Quality audit](docs/QUALITY.md) |
 | [36 · Package for Linux and document upgrades](tasks/36.md) | Release | GPT-6.2 Sol | Extra high | queued | — |
 | [37 · First release acceptance review](tasks/37.md) | Release | GPT-6.3 Astra | Medium | queued | — |
 | [38 · Smart-folder shortcuts](tasks/38.md) | Follow-up | GPT-6.2 Sol | Extra high | queued | — |

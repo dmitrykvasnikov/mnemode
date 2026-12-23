@@ -34,6 +34,8 @@ Run from the repository root using the same Cargo cache as the fetch step. The f
 
 Use `cargo fmt --all` to apply formatting. Use `cargo test --frozen --test cli` to run the CLI integration tests. They launch separate processes with a cleared environment, fresh working, home and XDG paths, and either null or piped stdin. The tests remove their disposable directories.
 
+See the [quality audit](QUALITY.md) for the W11 crash, storage and terminal checks and the W12 release benchmark. Run each size separately to collect peak memory.
+
 ## CLI capture and retrieval
 
 Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. With terminal input and output, omit the subcommand to open Home. Omit the library path too if you want to open or create a library from Home. Batch invocations require a subcommand. Packaging checks will cover the short `mn` name.
@@ -240,7 +242,7 @@ Use **Toggle navigation sidebar** to browse the virtual tree, bookmarks, tags, B
 
 Use **Open Scratch** for private writing. Scratch writes on each edit to `scratch.md` in the same private scope as the draft registry. It has no note ID and stays outside search and task results. **Clear Scratch** is undoable in the open buffer with Ctrl+U. **Convert Scratch to note** asks for a title, saves a regular note, then clears the matching Scratch version. After an interruption, repeat the conversion with its original title and text. If conversion reports a changed target, compare the saved note and Scratch before editing either. If another session changes Scratch first, the terminal keeps your text in the current buffer. Use **Recover Scratch as note** to save that version under a separate title and return to the latest shared Scratch.
 
-The editor checks the open note by ID. A clean note buffer reloads automatically. A dirty note keeps its text and stops autosaving on conflict. Each edit also checkpoints a private draft. **Unprotected draft** means that recovery cannot be relied on. Keep the editor open until you can save, copy the text or restore access to private storage. See [draft recovery](#recover-an-interrupted-edit).
+The editor periodically compares the open file with its saved bytes. If it changes or moves, the editor looks up the note by ID. A clean note buffer reloads automatically. A dirty note keeps its text and stops autosaving on conflict. Saving still checks the library for competing versions. Each edit also checkpoints a private draft. **Unprotected draft** means that recovery cannot be relied on. Keep the editor open until you can save, copy the text or restore access to private storage. See [draft recovery](#recover-an-interrupted-edit).
 
 Run the terminal parts of W1, W10 and W11 on Linux with Python 3.11 or later. These checks use disposable libraries, isolated private state and pseudo-terminals.
 
@@ -568,6 +570,8 @@ python3 tests/tasks_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"
 The [Task 27 handoff](../sessions/27.md) records aggregation and stale-position checks. The [Task 28 handoff](../sessions/28.md) records assisted completion and W6.
 
 ## Find and open known notes
+
+Press Ctrl+P to open the terminal switcher. Typing filters the list as it stood when you opened it. Enter checks the selected ID, title and virtual folder again before opening the current contents. Close and reopen the switcher to see notes added, renamed or moved in another process.
 
 Use `switch list QUERY` to match partial names and abbreviations against titles, aliases, virtual folder paths and note IDs. A match can use consecutive text or characters in order. Exact titles and full IDs rank ahead of other matches. Other matches are ranked by text similarity, recent opens, open count, bookmarks and the most recent selection for the same normalized switcher query. Ties use recency and then ID. Each row gives the ID, folder path and title. Duplicate titles or shared aliases can appear in separate rows.
 

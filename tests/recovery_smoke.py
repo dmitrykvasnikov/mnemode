@@ -164,6 +164,7 @@ def killed_editor(args):
 
 
 def two_dirty_sessions(args):
+    before = note(args).read_bytes()
     with editor(args) as first:
         first.expect_screen("Quit")
         first.paste("Первый")
@@ -181,9 +182,31 @@ def two_dirty_sessions(args):
             second.finish()
         first.send(QUIT)
         first.finish()
-    assert cli(args, "show") == "Первый".encode()
     draft, = drafts(args)
-    assert (draft.parent / "proposed.md").read_bytes().endswith("Второй".encode())
+    disk = note(args).read_bytes()
+    history = cli(args, "history", "list")
+    assert len(history.splitlines()) == 1
+    for _ in range(2):
+        with editor(args) as term:
+            term.expect_screen("Conflict")
+            term.expect_screen("Второй")
+            term.send(b"\t")
+            term.expect_screen("Первый")
+            term.send(QUIT)
+            term.finish()
+        assert note(args).read_bytes() == disk
+        assert cli(args, "history", "list") == history
+        check_checkpoint(draft, before, before + "Второй".encode())
+    with editor(args) as term:
+        term.expect_screen("Conflict")
+        term.send(b"\x0e")  # Keep both.
+        term.expect_screen("Copied")
+        term.send(QUIT)
+        term.finish()
+    assert not drafts(args)
+    assert cli(args, "show") == "Первый".encode()
+    ids = [row.split(b"\t")[0] for row in cli(args, "list").splitlines()]
+    assert sorted(cli(args, "show", i) for i in ids) == ["Второй".encode(), "Первый".encode()]
 
 
 def failed_exit_flush(args):

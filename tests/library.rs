@@ -1713,3 +1713,47 @@ fn transfer_does_not_split_links_footnotes_or_markdown_reference_definitions() {
     );
     assert_eq!(library.read_note(src.id()).unwrap().source(), src.source());
 }
+
+#[test]
+fn polling_tracks_one_source_and_falls_back_to_checked_id_lookup() {
+    let fixture = Fixture::golden();
+    let library = Library::open(&fixture.0).unwrap();
+    let original = library.read_note("a7f3k9m2").unwrap();
+    // An unchanged editor poll shouldn't need to parse any unrelated file.
+    let other = fixture.0.join("notes/other.md");
+    fs::write(&other, "незавершённая запись").unwrap();
+    assert!(library.poll_note(&original).unwrap().is_none());
+    assert!(
+        library
+            .edit_body_exact(&original, "не сохранять", false)
+            .is_err()
+    );
+    fs::remove_file(other).unwrap();
+
+    let nested = fixture.0.join("notes/новая");
+    fs::create_dir(&nested).unwrap();
+    let moved = nested.join("note.md");
+    fs::rename(fixture.0.join(MONAD), &moved).unwrap();
+    let current = library.poll_note(&original).unwrap().unwrap();
+    assert_eq!(current.source(), original.source());
+    assert!(library.poll_note(&current).unwrap().is_none());
+    fs::write(&moved, current.source().replace("Monad laws", "Monad Laws")).unwrap();
+    let changed = library.poll_note(&current).unwrap().unwrap();
+    assert!(changed.body().contains("Monad Laws"));
+    fs::copy(&moved, fixture.0.join(MONAD)).unwrap();
+    assert!(matches!(
+        library.poll_note(&current),
+        Err(Error::Conflict { .. })
+    ));
+    assert!(
+        library
+            .edit_body_exact(&changed, "не сохранять", false)
+            .is_err()
+    );
+    let copy = Fixture::golden();
+    let copy = Library::open(&copy.0).unwrap();
+    assert!(matches!(
+        copy.poll_note(&original),
+        Err(Error::Conflict { .. })
+    ));
+}
