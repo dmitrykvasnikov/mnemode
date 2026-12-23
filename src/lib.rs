@@ -12,13 +12,14 @@ pub use app::{
     AttachmentStatus, Bookmark, BranchEdit, BranchPreview, CaptureDestination, CapturePreview,
     CaptureRequest, Captured, ChangeSet, ExportAsset, ExportFolder, ExportManifest, ExportNote,
     ExportOptions, ExportPreview, FallbackChange, FallbackPreview, FolderView, HeadingSelection,
-    ImportDestination, ImportNote, ImportOptions, ImportPreview, Imported, Library, LinkChoice,
-    LinkEdit, LinkSelection, ManagedUsage, MergeChoices, MergeConflict, MergeNote, MergeOverview,
-    MergePreview, MergeSide, NavigationImpact, Note, NoteCandidate, NoteEdit, RelatedAction,
-    RelatedEdit, Revision, RevisionCompanion, RevisionEntry, RevisionPreview, SwitchMatch,
-    TagAction, TagPreview, TaskChange, TaskEdit, TaskSelection, TemplateChoice, TemplateInfo,
-    Transfer, TransferPreview, TransferRange, TrashAction, TrashImpact, TrashNote, TrashPreview,
-    TrashRestore, TrashSource, early_message,
+    ImportDestination, ImportNote, ImportOptions, ImportPreview, Imported, Library,
+    LibraryDiscovery, LibraryLocation, LinkChoice, LinkEdit, LinkSelection, ManagedUsage,
+    MergeChoices, MergeConflict, MergeNote, MergeOverview, MergePreview, MergeSide,
+    NavigationImpact, Note, NoteCandidate, NoteEdit, RelatedAction, RelatedEdit, Revision,
+    RevisionCompanion, RevisionEntry, RevisionPreview, SwitchMatch, TagAction, TagPreview,
+    TaskChange, TaskEdit, TaskSelection, TemplateChoice, TemplateInfo, Transfer, TransferPreview,
+    TransferRange, TrashAction, TrashImpact, TrashNote, TrashPreview, TrashRestore, TrashSource,
+    early_message,
 };
 pub use app::{BackupCounts, BackupManifest, restore_backup, verify_backup};
 pub use error::Error;

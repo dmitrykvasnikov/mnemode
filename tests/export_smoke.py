@@ -267,7 +267,7 @@ def terminal_preview(args, work):
             term.expect_screen("Write reviewed export")
             term.send(ESCAPE if cancel else ENTER)
             if cancel:
-                term.expect_screen("Inbox [")
+                term.expect_screen("Styled edit  |  Clean")
                 assert not output.exists()
             else:
                 term.expect_screen("Exported 1 note(s)")

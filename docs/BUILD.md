@@ -38,23 +38,27 @@ Use `cargo fmt --all` to apply formatting. Use `cargo test --frozen --test cli` 
 
 Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. With terminal input and output, omit the subcommand to open Home. Omit the library path too if you want to open or create a library from Home. Batch invocations require a subcommand. Packaging checks will cover the short `mn` name.
 
+See the [command reference and keyboard tour](COMMANDS.md) for output formats, terminal equivalents and the optional demo library.
+
 | Command | Result |
 |---|---|
 | `library create` | Initializes a fresh directory under an existing parent. |
-| `library open` | Opens the selected library's Inbox in a terminal. |
+| `library open` | Opens the selected library's Home in a terminal. |
+| `library list [DIRECTORY]` | Discovers library candidates directly inside a directory. Defaults to the current directory and runs without opening any library. Add `--json` for IDs and paths. |
 | `capture [TEXT]` | Appends a UTC RFC 3339 heading and UTF-8 Markdown to Inbox or the configured quick capture note. Prints the full note ID. An omitted argument reads stdin through EOF. |
 | [Capture variants and templates](#capture-and-template-preview) | Capture tasks and notes, append to a chosen note and make new copies from templates. |
 | [`attachment`](#attach-and-open-files) | Import, link, list, open, detach and [recover files](RECOVERY.md). |
 | [`import`](#import-a-markdown-directory) | Preview selected Markdown and asset copies, then apply the reviewed plan. |
 | [`backup create`, `backup verify`, `restore`](RECOVERY.md#back-up-and-restore-a-library) | Back up the library and private state, verify offline and recover at a fresh location. Only creation takes `--library`. |
 | [`tasks`](#find-and-edit-tasks) | List explicit tasks and complete or reopen a reviewed task in its source note. |
-| `show [ID]` | Writes the note's Markdown body byte-for-byte. Omit the ID for Inbox. Full IDs and unique ID prefixes work. |
+| `show [NOTE]` or `note show [NOTE]` | Writes the note's Markdown body byte-for-byte. Omit the target for Inbox. Use a full ID, unique ID prefix or absolute virtual note path. |
 | [`history`](#inspect-and-restore-revisions) | Lists, previews, restores and undoes saved edits. |
-| `list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. |
+| `list` or `note list` | Lists active notes in full ID order, with tab-separated note ID, folder ID and title. Titles escape control characters and backslashes. Add `--json` for an array. |
 | [`tree`, `folder`, `note`](#navigate-and-edit-virtual-folders) | Browse the hierarchy, manage branches and move or rename notes. |
 | [`note extract`, `note promote`, `note refile`](#extract-promote-and-refile) | Preview and apply transfers with one grouped undo. |
 | [`note merge`, `folder demote`](#merge-notes-and-demote-folders) | Review field choices, link redirection and folder changes before applying a reversible plan. |
 | [`note edit ID`](#edit-in-an-external-editor) | Edit a note body with the trusted foreground editor. |
+| `note edit NOTE --stdin` | Replace a note's body with piped UTF-8, then print its ID. Empty input clears the body. Concurrent changes stop the save. |
 | [`settings`](#preferences-and-keyboard-profiles) | Show effective preferences or find and reset a private settings file. |
 | [`metadata`, `property`, `tag`](#edit-and-filter-note-metadata) | Inspect and edit note metadata, resolve aliases, and manage library fields and tags. |
 | [`link`](#follow-and-edit-stable-links) | Follow links, inspect research views, and edit selected occurrences. |
@@ -164,7 +168,7 @@ For a branch rename, move or deletion, review the rows and repeat the same comma
 
 Branch previews show saved queries that mention `folder:` for manual review. Include `--rewrite-search ID QUERY` to preview a specific replacement alongside the branch change. Repeat the flag for additional queries and pass the same choices at confirmation.
 
-Press Ctrl+L in the terminal editor and enter the directory of an existing library. Enter opens it and Esc cancels. A dirty buffer is saved in its original library before the switch. If saving is blocked, press `k` to keep a verified private draft and switch, or Esc to remain in the current library. Switch back to review a retained draft. The incoming library starts in its Inbox with a fresh editor and its own index and private drafts. A failed open leaves the current buffer available. CLI selection remains per invocation through `--library`.
+Press Ctrl+L in the terminal editor and enter the directory of an existing library. Enter opens it and Esc cancels. A dirty buffer is saved in its original library before the switch. If saving is blocked, press `k` to keep a verified private draft and switch, or Esc to remain in the current library. Switch back to review a retained draft. The incoming library starts at Home with its own buffers, index and private drafts. A failed open leaves the current buffer available. CLI selection remains per invocation through `--library`.
 
 ## Inspect and restore revisions
 
@@ -489,6 +493,8 @@ Run these commands with `mnemode --library PATH`.
 | `index rebuild` | Build and verify a fresh database. Follow the file counts on stderr. Press Ctrl+C to cancel before publication and retain the previous cache. |
 
 Status, doctor and rebuild give tab-separated counts and status on stdout. They give path-specific diagnostics on stderr. A current cache can have incomplete coverage when a source is unreadable or has a conflicting ID. Use `doctor` to locate the paths and compare the originals before making a repair. `index list` shows the usable notes and warns when coverage is incomplete. Direct capture and checked saves still use the authoritative files and store validation.
+
+Add `--json` for structured output on any of these commands. In the terminal, **Check library health** shows counts, coverage and current issues without changing library files.
 
 The local registry under `$XDG_STATE_HOME/mnemode/registry` shares the library key with draft storage. The cache uses `$XDG_CACHE_HOME/mnemode/indexes/<key>/current/index.sqlite`, with `$HOME/.cache` as the cache default. Copies with the same library ID at different roots receive distinct keys. When all clients for that library are closed, the `current` directory and any SQLite sidecars in it can be set aside to test reconstruction. Keep the registry and private durable state. An interrupted rebuild may leave an inactive `.index-*` directory in the cache scope.
 

@@ -10,7 +10,7 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Revision {
     pub operation: String,
     pub saved: String,

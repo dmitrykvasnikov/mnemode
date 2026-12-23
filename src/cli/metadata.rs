@@ -1,4 +1,4 @@
-use super::Failure;
+use super::{Failure, diagnostic, json_flag};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use mnemode::{Library, PropertyType, TagAction, index};
 use serde::Serialize;
@@ -48,7 +48,11 @@ pub(super) fn property_command() -> Command {
     Command::new("property")
         .about("Manage library field definitions and note values")
         .subcommand_required(true)
-        .subcommand(Command::new("list").about("List the exact field names and types"))
+        .subcommand(
+            Command::new("list")
+                .about("List the exact field names and types")
+                .arg(json_flag()),
+        )
         .subcommand(
             Command::new("define")
                 .about("Define a field or change its type if existing values fit")
@@ -110,6 +114,7 @@ pub(super) fn tag_command() -> Command {
     let change = |name, about| {
         Command::new(name)
             .about(about)
+            .arg(json_flag())
             .arg(required("from"))
             .arg(required("to"))
             .arg(
@@ -131,6 +136,7 @@ pub(super) fn tag_command() -> Command {
         .subcommand(filters(
             Command::new("complete")
                 .about("List tags and counts matching a prefix")
+                .arg(json_flag())
                 .arg(Arg::new("prefix")),
         ))
         .subcommand(change("rename", "Preview or confirm renaming a tag"))
@@ -156,7 +162,7 @@ pub(super) fn run_metadata(
                     .unwrap_or(index::DEFAULT_PREVIEW_LENGTH),
             )?;
             for detail in note.diagnostics() {
-                eprintln!("mnemode: note {}: {detail}", note.id);
+                diagnostic(&format!("note {}: {detail}", note.id));
             }
             write_json(
                 output,
@@ -196,7 +202,15 @@ pub(super) fn run_property(
     let (command, args) = args.subcommand().expect("required property command");
     match command {
         "list" => {
-            for (name, kind) in library.property_types()? {
+            let types = library.property_types()?;
+            if args.get_flag("json") {
+                let rows: Vec<_> = types
+                    .iter()
+                    .map(|(name, kind)| serde_json::json!({"name": name, "type": kind.to_string()}))
+                    .collect();
+                return Ok(write_json(output, &rows)?);
+            }
+            for (name, kind) in types {
                 writeln!(output, "{name:?}\t{kind}")?;
             }
         }
@@ -240,6 +254,9 @@ pub(super) fn run_tag(
             let prefix = args.get_one::<String>("prefix").map_or("", String::as_str);
             let snapshot = index::complete_tags(library.path(), filter(args, &tags, None), prefix)?;
             super::warn_coverage(&snapshot.report);
+            if args.get_flag("json") {
+                return Ok(write_json(output, &snapshot.facets)?);
+            }
             for facet in snapshot.facets {
                 writeln!(output, "{:?}\t{}", facet.tag, facet.count)?;
             }
@@ -253,11 +270,17 @@ pub(super) fn run_tag(
             let from = get(args, "from");
             let to = get(args, "to");
             if let Some(expected) = args.get_one::<String>("expect") {
-                if let Some(operation) = library.apply_tag(action, from, to, expected)? {
+                let operation = library.apply_tag(action, from, to, expected)?;
+                if args.get_flag("json") {
+                    write_json(output, &serde_json::json!({ "operation": operation }))?;
+                } else if let Some(operation) = operation {
                     writeln!(output, "{operation}")?;
                 }
             } else {
                 let preview = library.preview_tag(action, from, to)?;
+                if args.get_flag("json") {
+                    return Ok(write_json(output, &preview)?);
+                }
                 writeln!(output, "{}", preview.expected)?;
                 writeln!(
                     output,

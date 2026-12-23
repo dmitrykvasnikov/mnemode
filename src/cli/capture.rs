@@ -168,6 +168,10 @@ fn input(args: &ArgMatches, optional: bool) -> Result<String, Failure> {
             ))
         };
     }
+    read_stdin(&stdin)
+}
+
+pub(super) fn read_stdin(stdin: &io::Stdin) -> Result<String, Failure> {
     let mut text = String::new();
     if let Err(error) = stdin.lock().read_to_string(&mut text) {
         if error.kind() == io::ErrorKind::InvalidData {

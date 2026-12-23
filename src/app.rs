@@ -70,6 +70,17 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub(crate) const DEFAULT_REVISION_LIMIT: NonZeroUsize = NonZeroUsize::new(20).unwrap();
 
+/// A library candidate found by inspecting its companion without opening it.
+pub struct LibraryLocation {
+    pub id: String,
+    pub path: PathBuf,
+}
+
+pub struct LibraryDiscovery {
+    pub libraries: Vec<LibraryLocation>,
+    pub issues: Vec<Error>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Scope {
     path: PathBuf,
@@ -215,6 +226,38 @@ impl Library {
         Self::open(parent.path.join(name))
     }
 
+    /// Find library companions one level below an explicit directory, without recovery.
+    pub fn discover(parent: impl AsRef<Path>) -> Result<LibraryDiscovery, Error> {
+        let parent = Directory::open(parent.as_ref())?;
+        let mut result = LibraryDiscovery {
+            libraries: Vec::new(),
+            issues: Vec::new(),
+        };
+        for (name, kind) in parent.entries()? {
+            if kind != FileType::Directory || is_stage(&name, ".init") || is_stage(&name, ".new") {
+                continue;
+            }
+            let candidate = (|| {
+                let root = parent.child(name)?;
+                if !root.exists(OsStr::new("library.json"))? {
+                    return Ok(None);
+                }
+                let companion = read_companion(&root)?;
+                root.child("notes")?;
+                Ok(Some(LibraryLocation {
+                    id: companion.id,
+                    path: root.path,
+                }))
+            })();
+            match candidate {
+                Ok(Some(library)) => result.libraries.push(library),
+                Ok(None) => (),
+                Err(error) => result.issues.push(error),
+            }
+        }
+        Ok(result)
+    }
+
     /// Open a format-v1 library and validate its Inbox before returning a handle.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let root = Directory::open(path.as_ref())?;
@@ -274,10 +317,18 @@ impl Library {
         .map(|captured| captured.note)
     }
 
-    /// Read by full note ID or by an unambiguous leading substring.
-    pub fn read_note(&self, id: &str) -> Result<Note, Error> {
+    /// Read by full ID, unique ID prefix or absolute virtual path to an ordinary note.
+    pub fn read_note(&self, target: &str) -> Result<Note, Error> {
         let (_root, _guard, companion, mut inventory) = self.scan(false)?;
-        Ok(self.snapshot(inventory.lookup(id, &companion)?))
+        let entry = if target.starts_with('/') {
+            let index = capture::ordinary_note(&inventory, &companion, target)?;
+            let id = &inventory.active[index].doc.id;
+            inventory.lookup_index(id, &companion)?;
+            inventory.active.swap_remove(index)
+        } else {
+            inventory.lookup(target, &companion)?
+        };
+        Ok(self.snapshot(entry))
     }
 
     /// List active note snapshots in full ID order.

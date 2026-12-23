@@ -1,4 +1,4 @@
-use super::{Failure, find};
+use super::{Failure, find, json_flag, metadata::write_json};
 use clap::{Arg, ArgMatches, Command};
 use mnemode::{Library, SwitchMatch};
 use std::io::Write;
@@ -10,6 +10,7 @@ pub(super) fn switch_command() -> Command {
         .subcommand(
             Command::new("list")
                 .about("Rank matches or list recent notes")
+                .arg(json_flag())
                 .arg(Arg::new("query").value_name("QUERY").default_value("")),
         )
         .subcommand(
@@ -29,7 +30,11 @@ pub(super) fn bookmark_command() -> Command {
     Command::new("bookmark")
         .about("Manage the library's ordered bookmarks")
         .subcommand_required(true)
-        .subcommand(Command::new("list").about("List bookmarks including unavailable targets"))
+        .subcommand(
+            Command::new("list")
+                .about("List bookmarks including unavailable targets")
+                .arg(json_flag()),
+        )
         .subcommand(
             Command::new("add")
                 .about("Bookmark an ordinary note")
@@ -46,7 +51,11 @@ pub(super) fn search_command() -> Command {
     Command::new("search")
         .about("Manage and run named searches in this library")
         .subcommand_required(true)
-        .subcommand(Command::new("list").about("List saved IDs, names and query text"))
+        .subcommand(
+            Command::new("list")
+                .about("List saved IDs, names and query text")
+                .arg(json_flag()),
+        )
         .subcommand(
             Command::new("save")
                 .about("Save a named search")
@@ -76,7 +85,9 @@ pub(super) fn search_command() -> Command {
                 .arg(target()),
         ))
         .subcommand(
-            Command::new("history").about("List recently run query text in this local library"),
+            Command::new("history")
+                .about("List recently run query text in this local library")
+                .arg(json_flag()),
         )
 }
 
@@ -107,7 +118,11 @@ pub(super) fn run_switch(
     let (command, args) = args.subcommand().expect("required subcommand");
     match command {
         "list" => {
-            for note in library.quick_switch(argument(args, "query"))? {
+            let notes = library.quick_switch(argument(args, "query"))?;
+            if args.get_flag("json") {
+                return Ok(write_json(output, &notes)?);
+            }
+            for note in notes {
                 print_note(output, &note)?;
             }
         }
@@ -129,7 +144,11 @@ pub(super) fn run_bookmark(
     let (command, args) = args.subcommand().expect("required subcommand");
     match command {
         "list" => {
-            for entry in library.bookmarks()? {
+            let bookmarks = library.bookmarks()?;
+            if args.get_flag("json") {
+                return Ok(write_json(output, &bookmarks)?);
+            }
+            for entry in bookmarks {
                 if let Some(note) = entry.note {
                     print_note(output, &note)?;
                 } else {
@@ -151,7 +170,11 @@ pub(super) fn run_search(
     let (command, args) = args.subcommand().expect("required subcommand");
     match command {
         "list" => {
-            for entry in library.saved_searches()? {
+            let searches = library.saved_searches()?;
+            if args.get_flag("json") {
+                return Ok(write_json(output, &searches)?);
+            }
+            for entry in searches {
                 writeln!(output, "{}\t{:?}\t{:?}", entry.id, entry.name, entry.query)?;
             }
         }
@@ -170,7 +193,11 @@ pub(super) fn run_search(
             );
         }
         "history" => {
-            for query in library.search_history()? {
+            let history = library.search_history()?;
+            if args.get_flag("json") {
+                return Ok(write_json(output, &history)?);
+            }
+            for query in history {
                 writeln!(output, "{query:?}")?;
             }
         }

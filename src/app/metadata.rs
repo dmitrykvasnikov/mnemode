@@ -30,7 +30,7 @@ pub enum TagAction {
     Merge,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct TagPreview {
     pub expected: String,
     pub destination: String,

@@ -53,6 +53,8 @@ pub(super) enum Command {
     CycleFocus,
     OpenLibrary,
     CreateLibrary,
+    Tour,
+    Health,
     Bookmarks,
     Tags,
     Missing,
@@ -78,8 +80,8 @@ impl Command {
     pub fn available(self, library: bool, note: bool, scratch: bool) -> bool {
         use Command::*;
         match self {
-            OpenLibrary | CreateLibrary | Quit | Color | Settings | KeyHelp | ReloadSettings
-            | ResetUserSettings => true,
+            OpenLibrary | CreateLibrary | Tour | Quit | Color | Settings | KeyHelp
+            | ReloadSettings | ResetUserSettings => true,
             ExternalEdit | VimPrompt | Capture(capture::Command::Save) => note,
             Save => note || scratch,
             Editor(_) | Outline | FoldDepth | ToggleTask => note,
@@ -165,6 +167,8 @@ pub(super) const COMMANDS: &[(Command, &str)] = {
         (CycleFocus, "Cycle focus"),
         (OpenLibrary, "Open library"),
         (CreateLibrary, "Create library"),
+        (Tour, "Keyboard tour"),
+        (Health, "Check library health"),
         (Bookmarks, "Open bookmarks"),
         (Tags, "Browse tags"),
         (Missing, "Missing notes"),
@@ -374,9 +378,63 @@ pub(super) fn home(loaded: bool) -> View {
         shortcuts(&[
             (OpenLibrary, "Open library"),
             (CreateLibrary, "Create library"),
+            (Tour, "Keyboard tour"),
         ])
     };
     View::new("Home", rows)
+}
+
+pub(super) fn keyboard_tour(loaded: bool) -> View {
+    let first = if loaded {
+        "Home: use Up/Down and Enter to open Inbox or Tasks."
+    } else {
+        "Home: choose Create library or Open library, then enter its path."
+    };
+    View::new(
+        "Keyboard tour",
+        [
+            first,
+            "F1 opens the palette. Type part of a command and press Enter.",
+            "Try Quick switcher for names or Search library for passages.",
+            "Try Open Scratch for private text. F2 lists open buffers.",
+            "Show active key bindings lists this profile's shortcuts.",
+            "Toggle editor color keeps text labels and focus markers.",
+            "Esc returns. Ctrl+Q saves pending work and requests exit.",
+        ]
+        .into_iter()
+        .map(Row::text)
+        .collect(),
+    )
+}
+
+pub(super) fn health(library: &Library) -> Result<View, Error> {
+    let report = index::doctor(library.path())?;
+    let mut rows = vec![
+        Row::text(format!("Index: {}", report.state.as_str())),
+        Row::text(format!(
+            "Active: {}  Templates: {}  Trash: {}  Files: {}",
+            report.active, report.templates, report.trash, report.files
+        )),
+        Row::text(if report.complete {
+            "Coverage: complete"
+        } else {
+            "Coverage: incomplete"
+        }),
+    ];
+    if report.pending_recovery {
+        rows.push(Row::text(
+            "Recovery pending. See the recovery guide before repairs.",
+        ));
+    } else if report.state != index::State::Current {
+        rows.push(Row::text(
+            "To refresh the cache, run mnemode --library PATH index rebuild.",
+        ));
+    }
+    rows.extend(report.issues.into_iter().map(|issue| {
+        let detail = issue.detail.replace(char::is_control, " ");
+        Row::text(format!("{:?}: {detail}", issue.path))
+    }));
+    Ok(View::new("Library health", rows))
 }
 
 pub(super) fn sidebar(library: &Library) -> Result<View, Error> {

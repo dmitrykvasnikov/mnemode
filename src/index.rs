@@ -107,7 +107,7 @@ pub struct Snapshot {
     pub facets: Vec<TagFacet>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct TagFacet {
     pub tag: String,
     pub count: usize,

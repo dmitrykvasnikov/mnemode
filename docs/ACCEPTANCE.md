@@ -19,4 +19,6 @@ Use a fresh throwaway library per scenario. The examples describe expected behav
 
 W8 is split across Tasks [31](../tasks/31.md) and [32](../tasks/32.md). Verify the import preview, source integrity, selection, duplicates, cancellation and recovery in 31. Verify portable output and transfer in 32.
 
+Run the [W10 terminal and CLI checks](COMMANDS.md#verify-w10) for Task [34](../tasks/34.md).
+
 Do not report a planned scenario as passed. For a limitation, record what was tested, what remains unverified, who can resolve it and the exact next step.

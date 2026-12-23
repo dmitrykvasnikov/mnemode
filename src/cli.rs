@@ -1,5 +1,6 @@
 use clap::{Arg, ArgMatches, Command, value_parser};
 use mnemode::{Error, Library, index, settings::Settings};
+use serde_json::json;
 use std::{
     io::{self, IsTerminal, Write},
     num::NonZeroUsize,
@@ -52,31 +53,45 @@ pub(crate) fn run() -> ExitCode {
         .subcommand(discovery::switch_command())
         .subcommand(discovery::bookmark_command())
         .subcommand(discovery::search_command())
-        .subcommand(Command::new("doctor").about("Check library health and index freshness without writing"))
+        .subcommand(Command::new("doctor").about("Check library health and index freshness without writing")
+            .arg(json_flag()))
         .subcommand(
             Command::new("library")
                 .about("Manage libraries")
                 .subcommand_required(true)
                 .subcommand(Command::new("create").about("Create a library at a fresh path"))
                 .subcommand(Command::new("open").about("Open the selected library in the terminal editor"))
+                .subcommand(Command::new("list").about("Discover libraries directly inside a directory without opening them")
+                    .arg(Arg::new("directory").value_name("DIRECTORY").default_value(".")
+                        .value_parser(value_parser!(PathBuf)))
+                    .arg(json_flag()))
                 .subcommand(Command::new("capture-target")
                     .about("Set the quick capture note, or omit NOTE to reset to Inbox")
                     .arg(Arg::new("note"))),
         )
         .subcommand(capture::capture_command())
-        .subcommand(
-            Command::new("show")
-                .about("Write the Markdown body of a note")
-                .arg(Arg::new("id").help("Note ID or unique prefix (defaults to Inbox)")),
-        )
-        .subcommand(Command::new("list").about("List active note IDs, folder IDs and titles"))
-        .after_help("Open Home in a terminal: mnemode --library ./notes\nPipe capture: printf '%s\\n' 'A thought' | mnemode --library ./notes capture")
-        .get_matches();
+        .subcommand(navigation::show_command())
+        .subcommand(navigation::list_command())
+        .after_help("Create: mnemode --library ./notes library create\nOpen Home: mnemode --library ./notes\nCapture: printf '%s\\n' 'A thought' | mnemode --library ./notes capture\nSearch: mnemode --library ./notes find --json 'A thought'")
+        .try_get_matches();
+    let matches = match matches {
+        Ok(matches) => matches,
+        Err(error) if error.use_stderr() => {
+            eprint!("{}", escape_controls(&error.to_string(), true));
+            return ExitCode::from(2);
+        }
+        Err(error) => {
+            return match write!(io::stdout().lock(), "{error}") {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
+    };
 
     match execute(&matches) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure { code, detail }) => {
-            eprintln!("mnemode: {detail}");
+            diagnostic(&detail);
             ExitCode::from(code)
         }
     }
@@ -93,12 +108,37 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
             args,
             selected_path.map(PathBuf::as_path),
             &mut io::stdout().lock(),
-        )
-        .map_err(|mut failure| {
-            // Diagnostics may quote keys from an untrusted archive.
-            failure.detail = failure.detail.replace(char::is_control, " ");
-            failure
-        });
+        );
+    }
+    if let Some(("library", args)) = command
+        && let Some(("list", args)) = args.subcommand()
+    {
+        if selected_path.is_some() {
+            return Err(Failure::usage(
+                "library list takes DIRECTORY instead of --library",
+            ));
+        }
+        let parent = args
+            .get_one::<PathBuf>("directory")
+            .expect("default directory");
+        let found = Library::discover(parent)?;
+        for issue in found.issues {
+            diagnostic(&format!("{issue}"));
+        }
+        let mut output = io::stdout().lock();
+        if args.get_flag("json") {
+            let rows: Vec<_> = found
+                .libraries
+                .iter()
+                .map(|library| json!({"id": library.id, "path": library.path.to_string_lossy()}))
+                .collect();
+            metadata::write_json(&mut output, &rows)?;
+        } else {
+            for library in found.libraries {
+                writeln!(output, "{}\t{:?}", library.id, library.path)?;
+            }
+        }
+        return Ok(output.flush()?);
     }
     if let Some(("settings", args)) = command {
         let library = selected_path.map(Library::open).transpose()?;
@@ -133,13 +173,14 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         }
         let library = Library::open(path)?;
         if let Err(error) = index::refresh_if_present(path) {
-            eprintln!("mnemode: index refresh failed: {error}");
+            diagnostic(&format!("index refresh failed: {error}"));
         }
         return Ok(crate::tui::run(Some(library), overrides)?);
     }
     let (command, args) = command.expect("noninteractive command");
     if command == "note"
         && let Some(("edit", args)) = args.subcommand()
+        && !args.get_flag("stdin")
     {
         if !interactive {
             return Err(Failure::usage(
@@ -147,11 +188,12 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
             ));
         }
         let library = Library::open(path)?;
+        let note = library.read_note(args.get_one::<String>("note").expect("required note"))?;
         let settings = Settings::load(Some(&library), overrides);
         preferences::warn(&settings.diagnostics);
         return navigation::external_edit(
             &library.with_revision_limit(settings.revision_limit.value),
-            args.get_one::<String>("note").expect("required note"),
+            &note,
             settings.editor.value.as_ref(),
         );
     }
@@ -178,7 +220,7 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "attachment" => attachments::run(&open()?, args, &mut output)?,
         "reference" => relationships::run_reference(&open()?, args, &mut output)?,
         "link" => references::run(path, open, args, &mut output)?,
-        "doctor" => index_report(&index::doctor(path)?, &mut output)?,
+        "doctor" => index_report(&index::doctor(path)?, args.get_flag("json"), &mut output)?,
         "index" => run_index(path, args, &mut output)?,
         "find" => find::run(path, args, &mut output)?,
         "tasks" => tasks::run(&open()?, args, &mut output)?,
@@ -187,30 +229,34 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "search" => discovery::run_search(&open()?, args, &mut output)?,
         "capture" => capture::run_capture(&open()?, args, &mut output)?,
         "template" => capture::run_template(&open()?, args, &mut output)?,
-        "show" => {
-            let library = open()?;
-            let note = match args.get_one::<String>("id") {
-                Some(id) => library.read_note(id)?,
-                None => library.inbox()?,
-            };
-            output.write_all(note.body().as_bytes())?;
-        }
-        "list" => {
-            for note in open()?.list_notes()? {
-                let mut title = String::new();
-                for ch in note.title().chars() {
-                    if ch.is_control() || ch == '\\' {
-                        title.extend(ch.escape_debug());
-                    } else {
-                        title.push(ch);
-                    }
-                }
-                writeln!(output, "{}\t{}\t{title}", note.id(), note.folder())?;
-            }
-        }
+        "show" => navigation::run_show(&open()?, args, &mut output)?,
+        "list" => navigation::run_list(&open()?, args, &mut output)?,
         _ => unreachable!("clap validates subcommands"),
     }
     Ok(output.flush()?)
+}
+
+fn json_flag() -> Arg {
+    Arg::new("json")
+        .long("json")
+        .action(clap::ArgAction::SetTrue)
+        .help("Write one JSON document")
+}
+
+fn escape_controls(text: &str, multiline: bool) -> String {
+    let mut safe = String::new();
+    for ch in text.chars() {
+        if ch.is_control() && !(multiline && ch == '\n') {
+            safe.extend(ch.escape_debug());
+        } else {
+            safe.push(ch);
+        }
+    }
+    safe
+}
+
+fn diagnostic(text: &str) {
+    eprintln!("mnemode: {}", escape_controls(text, false));
 }
 
 fn index_command() -> Command {
@@ -218,14 +264,19 @@ fn index_command() -> Command {
         .about("Inspect and rebuild the disposable index")
         .subcommand_required(true)
         .subcommand(
-            Command::new("status").about("Compare the index with source files without writing"),
+            Command::new("status")
+                .about("Compare the index with source files without writing")
+                .arg(json_flag()),
         )
         .subcommand(
-            Command::new("rebuild").about("Rebuild the index from source; press Ctrl+C to cancel"),
+            Command::new("rebuild")
+                .about("Rebuild the index from source; press Ctrl+C to cancel")
+                .arg(json_flag()),
         )
         .subcommand(metadata::filters(
             Command::new("list")
                 .about("Refresh and list discoverable notes with source paths")
+                .arg(json_flag())
                 .arg(
                     Arg::new("phrase")
                         .long("phrase")
@@ -248,7 +299,7 @@ fn run_index(
 ) -> Result<(), Failure> {
     let (command, args) = args.subcommand().expect("required index command");
     match command {
-        "status" => index_report(&index::status(path)?, output)?,
+        "status" => index_report(&index::status(path)?, args.get_flag("json"), output)?,
         "rebuild" => {
             use signal_hook::consts::{SIGINT, SIGTERM};
             let cancelled = Arc::new(AtomicBool::new(false));
@@ -267,7 +318,7 @@ fn run_index(
                 }
                 !cancelled.load(Ordering::Relaxed)
             })?;
-            index_report(&report, output)?;
+            index_report(&report, args.get_flag("json"), output)?;
         }
         "list" => {
             let phrase = args.get_one::<String>("phrase").map(String::as_str);
@@ -283,11 +334,24 @@ fn run_index(
                 (false, None) => index::refresh(path)?,
             };
             warn_coverage(&snapshot.report);
-            for note in snapshot
+            let notes = snapshot
                 .notes
                 .iter()
-                .filter(|note| note.kind == index::NoteKind::Active)
-            {
+                .filter(|note| note.kind == index::NoteKind::Active);
+            if args.get_flag("json") {
+                let notes: Vec<_> = notes.map(|note| json!({
+                    "id": note.data.id, "folder": note.data.folder, "folder_path": note.folder_path,
+                    "path": note.path.to_string_lossy(), "title": note.data.title, "digest": note.digest
+                })).collect();
+                return Ok(metadata::write_json(
+                    output,
+                    &json!({
+                        "notes": notes, "facets": if facets { snapshot.facets.as_slice() } else { &[] },
+                        "complete": snapshot.report.complete
+                    }),
+                )?);
+            }
+            for note in notes {
                 writeln!(
                     output,
                     "{}\t{}\t{:?}\t{:?}",
@@ -311,7 +375,30 @@ fn warn_coverage(report: &index::Report) {
     }
 }
 
-fn index_report(report: &index::Report, output: &mut impl Write) -> io::Result<()> {
+fn index_report(
+    report: &index::Report,
+    json_output: bool,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    for issue in &report.issues {
+        diagnostic(&format!("{:?}: {}", issue.path, issue.detail));
+    }
+    if json_output {
+        let issues: Vec<_> = report
+            .issues
+            .iter()
+            .map(|issue| json!({"path": issue.path.to_string_lossy(), "detail": issue.detail}))
+            .collect();
+        return metadata::write_json(
+            output,
+            &json!({
+                "index": report.state.as_str(), "complete": report.complete, "files": report.files,
+                "active": report.active, "templates": report.templates, "trash": report.trash,
+                "pending_recovery": report.pending_recovery, "conflicted_ids": report.conflicted_ids,
+                "issues": issues
+            }),
+        );
+    }
     writeln!(output, "index\t{}", report.state.as_str())?;
     writeln!(
         output,
@@ -327,9 +414,6 @@ fn index_report(report: &index::Report, output: &mut impl Write) -> io::Result<(
     writeln!(output, "templates\t{}", report.templates)?;
     writeln!(output, "trash\t{}", report.trash)?;
     writeln!(output, "pending_recovery\t{}", report.pending_recovery)?;
-    for issue in &report.issues {
-        eprintln!("mnemode: {:?}: {}", issue.path, issue.detail);
-    }
     Ok(())
 }
 
@@ -348,10 +432,15 @@ fn history_command() -> Command {
     Command::new("history")
         .about("Inspect and reverse saved edits")
         .subcommand_required(true)
-        .subcommand(Command::new("list").about("List retained groups, newest first"))
+        .subcommand(
+            Command::new("list")
+                .about("List retained groups, newest first")
+                .arg(json_flag()),
+        )
         .subcommand(
             Command::new("preview")
                 .arg(operation())
+                .arg(json_flag())
                 .about("Print a restore token and the affected note versions"),
         )
         .subcommand(
@@ -388,7 +477,11 @@ fn history_command() -> Command {
 fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Result<(), Failure> {
     let (command, args) = args.subcommand().expect("required history command");
     if command == "list" {
-        for revision in library.revisions()? {
+        let revisions = library.revisions()?;
+        if args.get_flag("json") {
+            return Ok(metadata::write_json(output, &revisions)?);
+        }
+        for revision in revisions {
             let kind = if revision.transfer {
                 "transfer"
             } else if revision.companion {
@@ -450,8 +543,22 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
         }
         "preview" => {
             let preview = library.preview_revision(op)?;
-            writeln!(output, "{}", preview.expected)?;
-            writeln!(output, "note\tbefore\tsaved\tcurrent")?;
+            let json_output = args.get_flag("json");
+            let mut rows = Vec::new();
+            if !json_output {
+                writeln!(output, "{}", preview.expected)?;
+                writeln!(output, "note\tbefore\tsaved\tcurrent")?;
+            }
+            let mut row = |id: &str, before: String, saved: String, current: String| {
+                if json_output {
+                    rows.push(
+                        json!({"note": id, "before": before, "saved": saved, "current": current}),
+                    );
+                    Ok(())
+                } else {
+                    writeln!(output, "{id}\t{before}\t{saved}\t{current}")
+                }
+            };
             let hash = |note: Option<&mnemode::Note>| {
                 note.map_or_else(
                     || "-".into(),
@@ -482,18 +589,24 @@ fn history(library: &Library, args: &ArgMatches, output: &mut impl Write) -> Res
                 } else {
                     current
                 };
-                writeln!(
-                    output,
-                    "{}\t{}\t{}\t{}",
+                row(
                     entry.after.id(),
                     entry.original().map_or_else(absent, |n| hash(Some(n))),
                     entry.saved().map_or_else(absent, |n| hash(Some(n))),
-                    current
+                    current,
                 )?;
             }
             if let Some(change) = preview.companion {
                 let [before, after, current] = change.digests();
-                writeln!(output, "library.json\t{before}\t{after}\t{current}")?;
+                row("library.json", before, after, current)?;
+            }
+            if json_output {
+                metadata::write_json(
+                    output,
+                    &json!({
+                        "expected": preview.expected, "revision": preview.revision, "entries": rows
+                    }),
+                )?;
             }
         }
         "restore" => {

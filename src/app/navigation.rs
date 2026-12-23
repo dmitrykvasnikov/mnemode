@@ -37,7 +37,8 @@ pub enum BranchEdit<'a> {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NavigationImpact {
     Folder {
         id: String,
@@ -75,7 +76,7 @@ pub enum NavigationImpact {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct BranchPreview {
     pub expected: String,
     pub impacts: Vec<NavigationImpact>,

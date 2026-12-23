@@ -14,7 +14,8 @@ impl Workspace {
         if matches!(&self.active().content, Content::Note(note) if note.modal())
             && !matches!(
                 command,
-                Command::Settings
+                Command::Tour
+                    | Command::Settings
                     | Command::KeyHelp
                     | Command::ReloadSettings
                     | Command::ResetUserSettings
@@ -229,6 +230,13 @@ impl Workspace {
             }
             OpenLibrary => self.prompt(command, "Open library"),
             CreateLibrary => self.prompt(command, "Create library"),
+            Tour => {
+                self.overlay = Some(Overlay::Help(views::keyboard_tour(self.library.is_some())))
+            }
+            Health => match views::health(self.library()) {
+                Ok(view) => self.overlay = Some(Overlay::Help(view)),
+                Err(error) => self.message = format!("Health check failed. {error}"),
+            },
             Color => {
                 self.color = !self.color;
                 self.color_override = Some(self.color);

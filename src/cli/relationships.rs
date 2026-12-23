@@ -7,8 +7,9 @@ use mnemode::{ExternalReference, Library, RelatedAction};
 use std::io::{self, IsTerminal, Write};
 
 pub(super) fn related_command() -> Command {
-    let change = |name| {
+    let change = |name, about| {
         Command::new(name)
+            .about(about)
             .arg(required("note"))
             .arg(required("target"))
             .arg(
@@ -34,16 +35,30 @@ pub(super) fn related_command() -> Command {
     Command::new("related")
         .about("List and edit curated note relationships")
         .subcommand_required(true)
-        .subcommand(Command::new("list").arg(required("note")))
-        .subcommand(change("add"))
-        .subcommand(change("remove"))
+        .subcommand(
+            Command::new("list")
+                .about("List curated target IDs as JSON")
+                .arg(required("note")),
+        )
+        .subcommand(change(
+            "add",
+            "Add a related note with an optional reciprocal entry",
+        ))
+        .subcommand(change(
+            "remove",
+            "Remove an entry with an optional reciprocal removal",
+        ))
 }
 
 pub(super) fn reference_command() -> Command {
     Command::new("reference")
         .about("List and edit external citations")
         .subcommand_required(true)
-        .subcommand(Command::new("list").arg(required("note")))
+        .subcommand(
+            Command::new("list")
+                .about("List external citations as JSON")
+                .arg(required("note")),
+        )
         .subcommand(
             Command::new("set")
                 .about("Replace the ordered reference list with a JSON array")

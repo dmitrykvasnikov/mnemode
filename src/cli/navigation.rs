@@ -1,12 +1,13 @@
-use super::Failure;
+use super::{Failure, json_flag, metadata::write_json};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use mnemode::{
-    BranchEdit, Library, MergeChoices, MergeOverview, MergeSide, NavigationImpact, NoteEdit,
+    BranchEdit, Library, MergeChoices, MergeOverview, MergeSide, NavigationImpact, Note, NoteEdit,
     Transfer, TransferRange,
     external::{EditCopy, Editor},
     settings::EditorCommand,
 };
-use std::io::Write;
+use serde_json::{Value, json};
+use std::io::{self, IsTerminal, Write};
 
 fn required(name: &'static str) -> Arg {
     Arg::new(name).required(true)
@@ -18,6 +19,7 @@ fn option(name: &'static str) -> Arg {
 
 fn branch(command: Command) -> Command {
     command
+        .arg(json_flag())
         .arg(required("folder"))
         .arg(
             option("expect")
@@ -45,15 +47,13 @@ pub(super) fn folder_command() -> Command {
         )
         .subcommand(branch(
             Command::new("rename")
-                .about("Preview or confirm a branch rename")
-                .arg(required("name")),
-        ))
+                .about("Preview or confirm a branch rename"),
+        ).arg(required("name")))
         .subcommand(branch(
             Command::new("move")
-                .about("Preview or confirm a branch move")
-                .arg(required("parent").help("Destination folder or / for the root"))
-                .arg(option("name").help("Choose a different sibling name")),
-        ))
+                .about("Preview or confirm a branch move"),
+        ).arg(required("parent").help("Destination folder or / for the root"))
+         .arg(option("name").help("Choose a different sibling name")))
         .subcommand(branch(
             Command::new("demote")
                 .about("Preview rehoming the overview, other notes and child folders before removing the folder")
@@ -78,6 +78,22 @@ pub(super) fn tree_command() -> Command {
     Command::new("tree")
         .about("Show the virtual hierarchy, including empty folders and overviews")
         .arg(Arg::new("folder").help("Folder ID, unique prefix or absolute virtual path"))
+        .arg(json_flag())
+}
+
+pub(super) fn show_command() -> Command {
+    Command::new("show")
+        .about("Write the Markdown body of a note")
+        .arg(
+            Arg::new("note")
+                .help("Note ID, unique ID prefix or absolute virtual path (defaults to Inbox)"),
+        )
+}
+
+pub(super) fn list_command() -> Command {
+    Command::new("list")
+        .about("List active note IDs, folder IDs and titles")
+        .arg(json_flag())
 }
 
 pub(super) fn note_command() -> Command {
@@ -101,6 +117,8 @@ pub(super) fn note_command() -> Command {
     Command::new("note")
         .about("Create notes and change their titles or virtual homes")
         .subcommand_required(true)
+        .subcommand(show_command())
+        .subcommand(list_command())
         .subcommand(
             transfer(
                 "promote",
@@ -180,18 +198,20 @@ pub(super) fn note_command() -> Command {
         ))
         .subcommand(
             Command::new("edit")
-                .about("Edit a private note copy in the trusted external editor")
-                .arg(required("note")),
+                .about("Edit a private copy in the trusted editor or replace its body from stdin")
+                .arg(required("note").help("Note ID, unique ID prefix or absolute virtual path"))
+                .arg(option("stdin").action(ArgAction::SetTrue).help("Read a complete UTF-8 Markdown body from a pipe"))
+                .after_help("Example: printf '%s\\n' 'Revised body' | mnemode --library ./notes note edit /Inbox/Inbox --stdin"),
         )
         .subcommand(
             Command::new("rename")
-                .about("Rename a note by ID or unique prefix")
+                .about("Rename a note by ID, unique ID prefix or absolute virtual path")
                 .arg(required("note"))
                 .arg(required("title")),
         )
         .subcommand(
             Command::new("move")
-                .about("Move a note by ID or unique prefix")
+                .about("Move a note by ID, unique ID prefix or absolute virtual path")
                 .arg(required("note"))
                 .arg(required("folder"))
                 .arg(option("title").help("Choose a different destination title")),
@@ -200,12 +220,11 @@ pub(super) fn note_command() -> Command {
 
 pub(super) fn external_edit(
     library: &Library,
-    target: &str,
+    note: &Note,
     command: Option<&EditorCommand>,
 ) -> Result<(), Failure> {
     let editor = Editor::resolve(command, library)?;
-    let note = library.read_note(target)?;
-    let copy = EditCopy::prepare(&note, note.body())?;
+    let copy = EditCopy::prepare(note, note.body())?;
     let retained = |mut failure: Failure| {
         failure
             .detail
@@ -216,7 +235,7 @@ pub(super) fn external_edit(
         crate::tui::run_external_editor(&copy, &editor).map_err(|error| retained(error.into()))?;
     library
         .edit_note(
-            &note,
+            note,
             NoteEdit {
                 title: None,
                 body: Some(&body),
@@ -238,6 +257,24 @@ pub(super) fn run_note(
 ) -> Result<(), Failure> {
     let (command, args) = args.subcommand().expect("required note command");
     let note = match command {
+        "show" => return run_show(library, args, output),
+        "list" => return run_list(library, args, output),
+        "edit" => {
+            if io::stdin().is_terminal() {
+                return Err(Failure::usage(
+                    "note edit --stdin requires piped or redirected UTF-8 input",
+                ));
+            }
+            let base = library.read_note(get(args, "note").unwrap())?;
+            let body = super::capture::read_stdin(&io::stdin())?;
+            library.edit_note(
+                &base,
+                NoteEdit {
+                    title: None,
+                    body: Some(&body),
+                },
+            )?
+        }
         "promote" | "extract" | "refile" => return run_transfer(library, command, args, output),
         "merge" => return run_merge(library, args, output),
         "new" => return super::capture::run_new(library, args, output),
@@ -261,12 +298,62 @@ pub(super) fn run_note(
     Ok(())
 }
 
+pub(super) fn run_show(
+    library: &Library,
+    args: &ArgMatches,
+    output: &mut impl Write,
+) -> Result<(), Failure> {
+    let note = match get(args, "note") {
+        Some(target) => library.read_note(target)?,
+        None => library.inbox()?,
+    };
+    Ok(output.write_all(note.body().as_bytes())?)
+}
+
+fn note_summary(note: &Note) -> Value {
+    json!({"id": note.id(), "folder": note.folder(), "title": note.title()})
+}
+
+pub(super) fn run_list(
+    library: &Library,
+    args: &ArgMatches,
+    output: &mut impl Write,
+) -> Result<(), Failure> {
+    let notes = library.list_notes()?;
+    if args.get_flag("json") {
+        return Ok(write_json(
+            output,
+            &notes.iter().map(note_summary).collect::<Vec<_>>(),
+        )?);
+    }
+    for note in notes {
+        let mut title = String::new();
+        for ch in note.title().chars() {
+            if ch.is_control() || ch == '\\' {
+                title.extend(ch.escape_debug());
+            } else {
+                title.push(ch);
+            }
+        }
+        writeln!(output, "{}\t{}\t{title}", note.id(), note.folder())?;
+    }
+    Ok(())
+}
+
 pub(super) fn run_tree(
     library: &Library,
     args: &ArgMatches,
     output: &mut impl Write,
 ) -> Result<(), Failure> {
-    for folder in library.tree(get(args, "folder"))? {
+    let folders = library.tree(get(args, "folder"))?;
+    if args.get_flag("json") {
+        let rows: Vec<_> = folders.iter().map(|folder| json!({
+            "id": folder.id, "path": folder.path, "depth": folder.depth, "overview": folder.overview,
+            "notes": folder.notes.iter().map(note_summary).collect::<Vec<_>>()
+        })).collect();
+        return Ok(write_json(output, &rows)?);
+    }
+    for folder in folders {
         let indent = "  ".repeat(folder.depth);
         writeln!(output, "{indent}folder\t{}\t{:?}", folder.id, folder.path)?;
         for note in folder.notes {
@@ -326,12 +413,18 @@ pub(super) fn run_folder(
         .map(|p| (p[0], p[1]))
         .collect::<Vec<_>>();
     if let Some(expected) = get(args, "expect") {
-        if let Some(operation) = library.apply_branch(folder, edit, &updates, expected)? {
+        let operation = library.apply_branch(folder, edit, &updates, expected)?;
+        if args.get_flag("json") {
+            write_json(output, &json!({ "operation": operation }))?;
+        } else if let Some(operation) = operation {
             writeln!(output, "{operation}")?;
         }
         return Ok(());
     }
     let preview = library.preview_branch(folder, edit, &updates)?;
+    if args.get_flag("json") {
+        return Ok(write_json(output, &preview)?);
+    }
     writeln!(output, "{}", preview.expected)?;
     if let Some(reason) = preview.blocked {
         writeln!(output, "blocked\t{reason}")?;
