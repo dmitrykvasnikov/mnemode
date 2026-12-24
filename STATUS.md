@@ -1,6 +1,6 @@
 # Session ledger
 
-Tasks **00–37** are complete. Local `master` includes Task 36 at `c141706`. Task 37 is on `task/37` awaiting owner approval to commit and integrate. **Release on hold.** The [acceptance review](docs/RELEASE-REVIEW.md) records the purge repair and collision gaps, incomplete cancellation, 10,000-note CLI latency misses and pending desktop checks. Use the [Task 37 restart prompt](sessions/37.md#pasteable-restart-prompt). Task 38 waits for first-release acceptance. The later F-series is optional.
+Tasks **00–37** are complete on local master through `fbb08f3`. **Release on hold.** The [acceptance review](docs/RELEASE-REVIEW.md) found three failed and three unverified decisions. Start with [R01](tasks/R01.md) and follow R01–R06 in order. See the [planning handoff](sessions/release-plan.md). Task 38 waits for first-release acceptance. The F-series remains optional.
 
 The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow.
 
@@ -46,6 +46,12 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [35 · Stress, recovery and accessibility audit](tasks/35.md) | Release | GPT-6.3 Astra | Extra high | done | [W11, W12 and handoff](sessions/35.md) · [Quality audit](docs/QUALITY.md) |
 | [36 · Package for Linux and document upgrades](tasks/36.md) | Release | GPT-6.2 Sol | Extra high | done | [Linux install and upgrade](docs/INSTALL.md) · [Verification and handoff](sessions/36.md) |
 | [37 · First release acceptance review](tasks/37.md) | Release | GPT-6.3 Astra | Medium | done | [Release review · HOLD](docs/RELEASE-REVIEW.md) · [Handoff](sessions/37.md) |
+| [R01 · Repair references after permanent deletion](tasks/R01.md) | Release repair | GPT-6.3 Astra | Extra high | ready | — |
+| [R02 · Resolve title collisions without losing input](tasks/R02.md) | Release repair | GPT-6.2 Sol | Extra high | queued | — |
+| [R03 · Reduce search and switch latency](tasks/R03.md) | Release repair | GPT-6.3 Astra | Extra high | queued | — |
+| [R04 · Show progress and cancel long operations](tasks/R04.md) | Release repair | GPT-6.3 Astra | Extra high | queued | — |
+| [R05 · Verify Linux desktop and accessibility](tasks/R05.md) | Release repair | GPT-6.2 Sol | Extra high | queued | — |
+| [R06 · Recheck first release acceptance](tasks/R06.md) | Release repair | GPT-6.3 Astra | Extra high | queued | — |
 | [38 · Smart-folder shortcuts](tasks/38.md) | Follow-up | GPT-6.2 Sol | Extra high | queued | — |
 | [F01 · Research and Inbox review](tasks/F01.md) | Future | GPT-6.2 Sol | Medium | deferred | — |
 | [F02 · Schemas and labeled relationships](tasks/F02.md) | Future | GPT-6.3 Astra | Medium | deferred | — |
