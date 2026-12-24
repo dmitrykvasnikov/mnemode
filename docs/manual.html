@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mnemode · User manual</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#193f39;--green:#216355;--paper:#fcfbf6;--line:#d6ded4;--rust:#a34327}
+body{margin:0;background:var(--paper);color:#293e39;font:17px/1.65 system-ui,sans-serif}
+.layout{display:grid;grid-template-columns:235px minmax(0,800px);gap:clamp(36px,6vw,92px);max-width:1220px;margin:auto;padding:0 4vw 80px}
+aside{position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto;padding:42px 0}
+a{color:var(--green);text-underline-offset:4px}
+a:hover{color:var(--rust)}
+:focus-visible{outline:3px solid #cd622b;outline-offset:3px}
+.brand{display:flex;align-items:center;gap:12px;color:var(--ink);font:bold 29px Georgia,serif;text-decoration:none}
+.label,nav span,h2 span{font: bold 12px/1.4 monospace;letter-spacing:.11em;text-transform:uppercase;color:var(--rust)}
+aside .label{margin:45px 0 14px 12px}
+nav a{display:flex;align-items:center;gap:14px;padding:10px 12px;border-radius:7px;font-size:15px;text-decoration:none;font-weight:550}
+nav a:hover,nav a[aria-current]{background:#e2eee5;color:var(--ink)}
+nav span{font-size:11px}
+.tip{border-top:1px solid var(--line);margin:28px 12px;padding-top:20px;font-size:14px}
+main{min-width:0;padding-top:36px}
+header{position:relative;overflow:hidden;background:#e6efe6;border-radius:18px;padding:38px 6% 46px;isolation:isolate}
+header svg{position:absolute;bottom:0;right:0;width:58%;z-index:-1}
+header p{max-width:51%;margin:12px 0 23px;font-size:16px}
+h1,h2,h3{color:var(--ink);line-height:1.15}
+h1,h2{font-family:Georgia,serif;font-weight:normal;letter-spacing:-.035em}
+h1{font-size:clamp(44px,5vw,68px);margin:15px 0}
+h2{font-size:clamp(31px,4vw,42px);margin:0 0 20px}
+h2 span{display:block;margin-bottom:10px}
+h3{font-size:20px;margin:1.6em 0 .6em}
+.start{display:inline-block;background:var(--ink);color:white;border-radius:7px;padding:10px 18px;font-size:15px;text-decoration:none;font-weight:bold}
+.start:hover{background:var(--green);color:white}
+section{padding:42px 0 28px;border-bottom:1px solid var(--line)}
+p{margin:.65em 0 1em}
+li{margin-bottom:10px}
+ol,ul{padding-left:1.45em}
+li::marker{font-weight:bold;color:var(--rust)}
+kbd,code,pre{font: .9em/1.6 ui-monospace,monospace}
+kbd,code{background:#e9eee6;padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}
+kbd{white-space:nowrap;border:1px solid #becbbf;border-bottom-width:2px;background:#fff;font-size:.81em}
+pre{padding:17px 20px;background:#173d37;color:#f1faf0;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}
+pre.sample{background:#edf1e8;color:var(--ink)}
+.notice{background:#fbefd9;border-left:4px solid #cc693c;padding:14px 18px;font-size:15px;border-radius:0 8px 8px 0}
+details{border-bottom:1px solid var(--line);padding:14px 0}
+summary{cursor:pointer;font-weight:650;color:var(--green)}
+dt{font-weight:bold;color:var(--ink)}
+dd{margin:4px 0 18px}
+table{width:100%;border-collapse:collapse;font-size:16px}
+td,th{text-align:left;padding:10px 5px;border-bottom:1px solid var(--line)}
+th{color:var(--green)}
+footer{padding-top:25px;font-size:15px}
+@media(max-width:950px){
+.layout{display:block;max-width:820px}aside{position:static;max-height:none;padding:22px 0 0}
+nav{display:grid;grid-template-columns:1fr 1fr}aside .label,.tip{display:none}nav a{font-size:14px;padding:6px;gap:7px}
+.brand{margin-bottom:16px}main{padding-top:18px}}
+@media(max-width:610px){
+body{font-size:16px}header{padding:25px 22px 125px}header p{max-width:none}header svg{width:72%;max-width:300px}
+nav a{line-height:1.3}section{padding-top:30px}pre{padding:13px;font-size:13px}td{font-size:14px}}
+@media print{
+aside,header svg,.start,footer{display:none}.layout{display:block;padding:0}body{font-size:11pt}
+main,header,section{padding:10px 0}header p{max-width:none}pre{color:black;border:1px solid #aaa}
+h2,h3,summary{break-after:avoid}pre,tr,.notice{break-inside:avoid}}
+</style>
+</head>
+<body id="top">
+<div class="layout">
+<aside>
+<a class="brand" href="#top">
+<svg width="37" height="40" viewBox="0 0 37 40" aria-hidden="true">
+<rect x="1" y="2" width="35" height="36" rx="8" fill="#193f39"/>
+<path d="M8 28V12l10 10 10-10v16" stroke="#fcfbf6" stroke-width="3" fill="none"/>
+<circle cx="18" cy="12" r="3" fill="#ffb16d"/></svg>Mnemode</a>
+<div class="label">In this manual</div>
+<nav aria-label="Chapters">
+<a href="#start"><span>01</span>First steps</a>
+<a href="#write"><span>02</span>Write &amp; edit</a>
+<a href="#find"><span>03</span>Find a note</a>
+<a href="#organize"><span>04</span>Organize &amp; link</a>
+<a href="#tasks"><span>05</span>Track tasks</a>
+<a href="#files"><span>06</span>Files &amp; sharing</a>
+<a href="#backup"><span>07</span>Backup &amp; recovery</a>
+<a href="#keys"><span>08</span>Keyboard guide</a>
+<a href="#help"><span>09</span>Troubleshooting</a>
+</nav>
+<p class="tip">Stuck in Mnemode?<br>Press <kbd>F1</kbd> and type the name of an action.</p>
+</aside>
+<main>
+<header>
+<div class="label">User manual · Linux</div>
+<h1>Mnemode</h1>
+<p>Keep notes in your terminal, in plain Markdown, on your own computer. Try planning a weekend hike to learn the basics.</p>
+<a class="start" href="#start">Take the tour &nbsp; ↓</a>
+<svg viewBox="0 0 440 300" aria-hidden="true">
+<defs><path id="pine" d="M0 0l-10 26h5l-11 21h7l-12 24h18v10h6V71h18L9 47h7L5 26h5Z"/></defs>
+<circle cx="295" cy="94" r="54" fill="#efa473"/>
+<path d="M100 222L217 96l39 42 39-23 47 28 77-89 38 28v240H100Z" fill="#a5c4b8"/>
+<path d="M164 153l53-57 39 42-32-16-7 12-9-13Z" fill="#fdf9ea"/>
+<path d="M44 277l135-107 63 18 105-65 93 40v137H44Z" fill="#62998a"/>
+<path d="M0 300Q122 189 252 211T440 180v120Z" fill="#387466"/>
+<path d="M279 213q-90 16-33 33t-55 54h75q68-39-5-58t18-29" fill="#f9da9b"/>
+<g fill="#204e43"><path d="M273 300q90-69 167-83v83Z"/>
+<use href="#pine" transform="translate(405 92) scale(2)"/><use href="#pine" transform="translate(357 162) scale(1.3)"/>
+<use href="#pine" x="318" y="203"/><use href="#pine" x="136" y="215"/><use href="#pine" transform="translate(101 188) scale(1.4)"/>
+<path d="M0 300q90-52 192 0Z"/></g>
+<path d="M172 66q9-2 16 6 6-10 16-10m4-18q7 0 11 5 5-7 12-7" fill="none" stroke="#204e43" stroke-width="3"/>
+</svg>
+</header>
+<section id="start">
+<h2><span>01 / First steps</span>Your first five minutes</h2>
+<p>A <strong>library</strong> is a directory that holds your notes, folders and history. Each library comes with an <strong>Inbox</strong> for thoughts you want to save quickly. You can organize them later.</p>
+<p class="notice"><strong>Practice with sample notes.</strong> Version 0.1.0 is still under review. Use a fresh library for this tour and keep your original files somewhere safe.</p>
+<h3>1. Open a terminal</h3>
+<p>On Linux, open your terminal and run the line below. Press <kbd>Enter</kbd> after each command in a dark box. You should see the installed version.</p>
+<pre>mnemode --version</pre>
+<details><summary>My terminal says “command not found”</summary>
+<p>If you have the project source, open a terminal in its root directory. With Rust and Cargo 1.96, a C compiler, linker and development headers installed, run the following in Bash. The first build may need internet access.</p>
+<pre>cargo build --locked
+export PATH="$PWD/target/debug:$PATH"
+mnemode --version</pre>
+<p>This adds the local build to this terminal session. For a permanent installation, see <a href="INSTALL.md">the Linux installation guide</a> in the project.</p>
+</details>
+<h3>2. Make a practice library</h3>
+<p>Run this once. It creates a directory called <code>hike-notes</code> in your home folder. If it already exists, choose another unused name throughout the tour.</p>
+<pre>mnemode --library ~/hike-notes library create</pre>
+<h3>3. Save a thought and read it back</h3>
+<pre>mnemode --library ~/hike-notes capture "Meet at Pine Lake on Saturday."
+mnemode --library ~/hike-notes show</pre>
+<p>The first command prints a long identifier for your Inbox. The second shows the saved sentence under a timestamp. You can close the terminal now and the thought will still be there.</p>
+<h3>4. Open your workspace</h3>
+<pre>mnemode --library ~/hike-notes</pre>
+<p>On Home, use the arrow keys to select <strong>Inbox</strong> and press <kbd>Enter</kbd>. Look for your sentence. You’re ready to edit.</p>
+<p>From here on, bold action names like <strong>New note</strong> are available through the command menu. Press <kbd>F1</kbd>, type the action name and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to back out of a menu.</p>
+</section>
+<section id="write">
+<h2><span>02 / Write &amp; edit</span>Make a packing list</h2>
+<p>In Inbox, press <kbd>Ctrl</kbd> + <kbd>End</kbd> to reach the end. Start a new line and type the following text. To paste from your browser, use your terminal’s paste shortcut, often <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>.</p>
+<pre class="sample">## Saturday hike
+- [ ] TODO Pack the backpack
+  - [ ] Water
+  - [ ] Map
+  - [ ] Термос</pre>
+<p>Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save. With the default settings, notes also save after two seconds without typing. Use <kbd>Ctrl</kbd> + <kbd>Z</kbd> to undo a mistake while the note is open.</p>
+<h3>What do those symbols mean?</h3>
+<p>Markdown uses plain characters to give text structure. The two hashes make a heading. The indented checkboxes are steps in a task. Try <strong>Read only</strong> to see a cleaner view, <strong>Raw edit</strong> to see every character, or <strong>Styled edit</strong> to keep writing with formatting visible.</p>
+<h3>Where should the next thought go?</h3>
+<dl>
+<dt>“Check the weather”</dt><dd>Choose <strong>Quick capture</strong>, enter the reminder, preview it and confirm. It goes to Inbox unless you’ve changed the destination.</dd>
+<dt>A route you’ll use again</dt><dd>Choose <strong>New note</strong>. Give it the title <em>Lake route</em>, follow the prompts and add a sentence about the trail. Save it for the linking exercise.</dd>
+<dt>A rough draft</dt><dd>Choose <strong>Open Scratch</strong> for private working text. Scratch stays out of normal searches, tasks and exports. A full backup includes it.</dd>
+</dl>
+</section>
+<section id="find">
+<h2><span>03 / Find a note</span>Get back to the trail</h2>
+<p>Remember the title? Choose <strong>Quick switcher</strong>, type <code>Lake route</code> and press <kbd>Enter</kbd> on the match. Use <strong>Toggle bookmark</strong> to keep it handy in <strong>Open bookmarks</strong>.</p>
+<p>Remember a phrase instead? Choose <strong>Search library</strong>. Try one query below, then select a result with <kbd>Enter</kbd> to jump straight to the passage.</p>
+<table>
+<thead><tr><th>Type in search</th><th>What it finds</th></tr></thead>
+<tbody>
+<tr><td><code>"Pine Lake"</code></td><td>Both words together, in that order</td></tr>
+<tr><td><code>map OR термос</code></td><td>Either packing item</td></tr>
+<tr><td><code>hike -winter</code></td><td>Notes with “hike” that exclude “winter”</td></tr>
+<tr><td><code>tag:outdoors</code></td><td>Notes you’ve tagged in the next chapter</td></tr>
+</tbody></table>
+<p>Search matches whole words. Use <code>lake</code> instead of <code>lak</code>. For one open note, use <kbd>Ctrl</kbd> + <kbd>F</kbd> and <kbd>F3</kbd> to move to the next match.</p>
+</section>
+<section id="organize">
+<h2><span>04 / Organize &amp; link</span>Connect the plan to the route</h2>
+<ol>
+<li>Open <em>Lake route</em> using <strong>Quick switcher</strong>. Choose <strong>Edit metadata</strong> and add the tag <code>outdoors</code>. Save your changes. Try <code>tag:outdoors</code> in <strong>Search library</strong>.</li>
+<li>Return to Inbox. Place the cursor on a fresh line below the list and choose <strong>Insert link</strong>. Select <em>Lake route</em> as the target, choose <strong>Whole note</strong> and save the note.</li>
+<li>Move onto the link and choose <strong>Follow link at cursor</strong>. In the route note, choose <strong>Backlinks</strong> to see where you came from. Press <kbd>F4</kbd> to go back in the default profile.</li>
+</ol>
+<p>Use <strong>Browse folders</strong> to group notes by project. Folders in Mnemode are virtual, so organize notes inside the app. A note can live in one folder and carry several tags.</p>
+<p>For longer plans, use <strong>Open outline</strong> to jump between headings. To reuse a packing list, make a clean note with unchecked items, choose <strong>Save as template</strong>, then <strong>Use a template</strong> for your next trip.</p>
+</section>
+<section id="tasks">
+<h2><span>05 / Track tasks</span>Check off the packing</h2>
+<p>Choose <strong>Open Tasks</strong>. Find <em>Pack the backpack</em> and press <kbd>Enter</kbd> to visit it. Move to the Water line and choose <strong>Toggle task or checklist item</strong>. The parent task now shows one step complete.</p>
+<p>Finish the map and thermos the same way. When Mnemode offers to complete the parent, press <kbd>Enter</kbd> to accept or <kbd>Esc</kbd> to leave it open.</p>
+<p>In Tasks, press <kbd>c</kbd> to include completed items, <kbd>f</kbd> to filter, <kbd>r</kbd> to refresh or <kbd>Space</kbd> to change the selected task’s state.</p>
+<p class="notice"><strong>Why isn’t Water in Tasks?</strong> Only explicit tasks like <code>- [ ] TODO Pack</code> or <code>## TODO Pack</code> appear there. A plain checkbox stays in the note as a local step.</p>
+</section>
+<section id="files">
+<h2><span>06 / Files &amp; sharing</span>Bring a map or share a plan</h2>
+<h3>Attach a map</h3>
+<p>Open the route note and choose <strong>Attachments</strong>. Import a file to keep a managed copy inside the library. Link an external file to keep it where it is. If you move an external file, the link may stop working. Back up external files separately.</p>
+<h3>Bring in existing Markdown</h3>
+<p>Try <strong>Import Markdown</strong> with a small copy of a folder. Check the preview for duplicates, missing files and link changes. Select the notes and attachments you want, then confirm. Open the imported notes and follow a few links before doing a larger import.</p>
+<h3>Give someone a reading copy</h3>
+<p>Save the route, choose <strong>Export Markdown</strong> and check that only the route is selected. A blank selection exports the whole library. Pick a fresh destination, enter <code>portable</code> and choose the files to include. Enter <code>none</code> to leave out attachments.</p>
+<p>Review the preview, choose <strong>Write reviewed export</strong> and inspect the output before sharing. For transfer to another Mnemode library, choose <code>original</code>. For history and private state, make a full backup.</p>
+</section>
+<section id="backup">
+<h2><span>07 / Backup &amp; recovery</span>Give yourself a way back</h2>
+<p>Save your work, press <kbd>Ctrl</kbd> + <kbd>Q</kbd> to quit and close other editors using the library. Run these commands in the terminal with the same account you used for the tour. Choose unused names for the backup and recovered library.</p>
+<h3>Make and verify a backup</h3>
+<pre>mnemode --library ~/hike-notes backup create ~/hike-backup
+mnemode backup verify ~/hike-backup</pre>
+<p>Check the reported counts and copy any external files separately. Keep the entire backup together on separate storage and verify it again after copying. Leave the backup itself closed in Mnemode.</p>
+<p class="notice"><strong>Keep backups private.</strong> They contain readable copies of notes, Trash, history, drafts and Scratch. They are unencrypted. Restore only from a trusted copy.</p>
+<h3>Test a restore</h3>
+<p>Use a new path that doesn’t exist yet. Restore makes a separate library so you can check the result without overwriting the original.</p>
+<pre>mnemode restore ~/hike-backup ~/hike-recovered
+mnemode --library ~/hike-recovered doctor
+mnemode --library ~/hike-recovered show</pre>
+<p>Look for the Pine Lake sentence and your packing list. Review any issues in the health report. Open the recovered library to check the route link and tasks before relying on it.</p>
+<h3>Recover one deleted note</h3>
+<p>Choose <strong>Open Trash</strong>, select the note by title and former folder, then restore it. If the title is taken, choose a new one. Avoid permanent deletion in this preview because references to purged notes can be hard to repair.</p>
+</section>
+<section id="keys">
+<h2><span>08 / Keyboard guide</span>Keep these keys nearby</h2>
+<p>These shortcuts use the default profile. Choose <strong>Show active key bindings</strong> to see what works in your setup.</p>
+<table>
+<thead><tr><th>Action</th><th>Keys</th></tr></thead>
+<tbody>
+<tr><td>Find an action or keyboard tour</td><td><kbd>F1</kbd></td></tr>
+<tr><td>Switch between open views</td><td><kbd>F2</kbd></td></tr>
+<tr><td>Back / forward</td><td><kbd>F4</kbd> / <kbd>F5</kbd></td></tr>
+<tr><td>Switch libraries</td><td><kbd>Ctrl+L</kbd></td></tr>
+<tr><td>Select text</td><td><kbd>Shift</kbd> + arrows</td></tr>
+<tr><td>Copy / cut / paste inside Mnemode</td><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+X</kbd> / <kbd>Ctrl+V</kbd></td></tr>
+<tr><td>Find in this note</td><td><kbd>Ctrl+F</kbd></td></tr>
+<tr><td>Undo / redo</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+R</kbd></td></tr>
+<tr><td>Save / quit safely</td><td><kbd>Ctrl+S</kbd> / <kbd>Ctrl+Q</kbd></td></tr>
+</tbody></table>
+<p>Prefer Emacs or Vim? Add <code>--profile emacs</code> or <code>--profile vim</code> when opening the library. In Emacs, save with <kbd>Ctrl+X</kbd> then <kbd>Ctrl+S</kbd>. In Vim, press <kbd>i</kbd> to type, then <kbd>Esc</kbd> and <code>:w</code> followed by <kbd>Enter</kbd> to save.</p>
+</section>
+<section id="help">
+<h2><span>09 / Troubleshooting</span>When something goes wrong</h2>
+<details open><summary>I closed the terminal while editing</summary>
+<p>Reopen the same library and note under the same account. If a draft appears, press <kbd>Tab</kbd> to compare it with the saved copy. For a matching draft, press <kbd>r</kbd> to resume and <kbd>Ctrl+S</kbd> to save. For a conflict, <kbd>Ctrl+N</kbd> keeps the draft as a separate note. If unsure, <kbd>Ctrl+Q</kbd> keeps the draft for later review.</p>
+</details>
+<details><summary>A command is missing even though the version matches</summary>
+<p>Several builds report 0.1.0. In your terminal, run <code>command -v mnemode</code> to check which executable you opened and <code>mnemode --help</code> to look for <code>tasks</code> and <code>backup</code>. If either is missing, use the newer package or rebuild from the current source as described in <a href="#start">First steps</a>.</p>
+</details>
+<details><summary>My note doesn’t appear in search</summary>
+<p>Check the library, spelling and filters. Look in Trash or Scratch. Choose <strong>Check library health</strong> to see whether the search index is current. If the only issue is a stale or missing index, quit and run the following in a terminal.</p>
+<pre>mnemode --library ~/hike-notes index rebuild</pre>
+<p>If the report lists damaged files or duplicate IDs, preserve both copies before attempting repairs. Rebuilding the index won’t restore missing text.</p>
+</details>
+<details><summary>The screen feels crowded</summary>
+<p>Choose <strong>Toggle focus mode</strong> to hide both sidebars. For monochrome text, quit and reopen with <code>mnemode --library ~/hike-notes --color false</code>.</p>
+</details>
+<details><summary>I want to see earlier versions</summary>
+<p>Save and quit, then list revisions. Use the preview instructions in the build guide before undoing a saved change, since one revision may affect several notes.</p>
+<pre>mnemode --library ~/hike-notes history list</pre>
+</details>
+<h3>More help</h3>
+<p>Run <code>mnemode --help</code> for commands. In the project’s <code>docs</code> folder, see the <a href="COMMANDS.md">command reference</a>, <a href="BUILD.md#inspect-and-restore-revisions">revision guide</a> and <a href="RECOVERY.md">recovery guide</a>. These companion files are separate from this offline manual.</p>
+</section>
+<footer><a href="#top">↑ Back to the top</a></footer>
+</main>
+</div>
+<script>
+const chapters = [...document.querySelectorAll('section')];
+const links = document.querySelectorAll('nav a');
+function highlightChapter() {
+  let index = 0;
+  chapters.forEach((section, i) => {
+    if (section.getBoundingClientRect().top <= innerHeight * 0.3) index = i;
+  });
+  if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) index = chapters.length - 1;
+  links.forEach((link, i) => {
+    if (i === index) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  });
+}
+addEventListener('scroll', highlightChapter, {passive:true});
+addEventListener('resize', highlightChapter);
+highlightChapter();
+let collapsed = [];
+addEventListener('beforeprint', () => {
+  collapsed = [...document.querySelectorAll('details:not([open])')];
+  collapsed.forEach(item => item.open = true);
+});
+addEventListener('afterprint', () => collapsed.forEach(item => item.open = false));
+</script>
+</body>
+</html>
