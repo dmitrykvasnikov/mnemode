@@ -1,6 +1,6 @@
 # Session ledger
 
-Tasks **00–36** are complete. Local `master` includes Task 35 at `9d794a0`. The verified Task 36 changes are on `task/36` pending owner approval to commit and merge. Continue with **37** after integration using the [Task 36 restart prompt](sessions/36.md#pasteable-restart-prompt). Release acceptance remains open. The [quality audit](docs/QUALITY.md) records the 10,000-note CLI latency misses. Complete the numbered sequence in order, reopening this project for each session. The later F-series is optional.
+Tasks **00–37** are complete. Local `master` includes Task 36 at `c141706`. Task 37 is on `task/37` awaiting owner approval to commit and integrate. **Release on hold.** The [acceptance review](docs/RELEASE-REVIEW.md) records the purge repair and collision gaps, incomplete cancellation, 10,000-note CLI latency misses and pending desktop checks. Use the [Task 37 restart prompt](sessions/37.md#pasteable-restart-prompt). Task 38 waits for first-release acceptance. The later F-series is optional.
 
 The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow.
 
@@ -45,7 +45,7 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [34 · CLI and TUI contract audit](tasks/34.md) | Release | GPT-6.2 Sol | Extra high | done | [W10, verification and handoff](sessions/34.md) · [Command reference](docs/COMMANDS.md) |
 | [35 · Stress, recovery and accessibility audit](tasks/35.md) | Release | GPT-6.3 Astra | Extra high | done | [W11, W12 and handoff](sessions/35.md) · [Quality audit](docs/QUALITY.md) |
 | [36 · Package for Linux and document upgrades](tasks/36.md) | Release | GPT-6.2 Sol | Extra high | done | [Linux install and upgrade](docs/INSTALL.md) · [Verification and handoff](sessions/36.md) |
-| [37 · First release acceptance review](tasks/37.md) | Release | GPT-6.3 Astra | Medium | queued | — |
+| [37 · First release acceptance review](tasks/37.md) | Release | GPT-6.3 Astra | Medium | done | [Release review · HOLD](docs/RELEASE-REVIEW.md) · [Handoff](sessions/37.md) |
 | [38 · Smart-folder shortcuts](tasks/38.md) | Follow-up | GPT-6.2 Sol | Extra high | queued | — |
 | [F01 · Research and Inbox review](tasks/F01.md) | Future | GPT-6.2 Sol | Medium | deferred | — |
 | [F02 · Schemas and labeled relationships](tasks/F02.md) | Future | GPT-6.3 Astra | Medium | deferred | — |
