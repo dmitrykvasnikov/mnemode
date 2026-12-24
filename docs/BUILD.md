@@ -38,7 +38,7 @@ See the [quality audit](QUALITY.md) for the W11 crash, storage and terminal chec
 
 ## CLI capture and retrieval
 
-Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. With terminal input and output, omit the subcommand to open Home. Omit the library path too if you want to open or create a library from Home. Batch invocations require a subcommand. Packaging checks will cover the short `mn` name.
+Use `--library PATH` for each library operation. The path applies to one invocation. Run `mnemode --help` for usage and `mnemode --version` for the package version. With terminal input and output, omit the subcommand to open Home. Omit the library path too if you want to open or create a library from Home. Batch invocations require a subcommand. The [Linux package](INSTALL.md) also installs the executable under the short name `mn`.
 
 See the [command reference and keyboard tour](COMMANDS.md) for output formats, terminal equivalents and the optional demo library.
 

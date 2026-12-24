@@ -1,6 +1,6 @@
 # Mnemode command reference
 
-Run `mnemode --help` for the command list, `mnemode note edit --help` for an operation's options and `mnemode --version` for the package version. Use `--library PATH` to select the working library for that invocation. A bare terminal invocation opens Home and offers to create or open a library. With `--library PATH`, it opens Home in that library. The short `mn` name depends on the [Linux packaging check](../tasks/36.md).
+Run `mnemode --help` for the command list, `mnemode note edit --help` for an operation's options and `mnemode --version` for the package version. Use `--library PATH` to select the working library for that invocation. A bare terminal invocation opens Home and offers to create or open a library. With `--library PATH`, it opens Home in that library. The [Linux package](INSTALL.md) supplies `mn` as a short name for the same executable.
 
 ## Start with a separate demo library
 
