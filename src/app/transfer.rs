@@ -194,7 +194,7 @@ impl Inventory {
         checksum(&serde_json::to_vec(&(companion.map(|c| checksum(&c.source)), sources)).unwrap())
     }
 
-    fn ordinary(&self, companion: &Companion, target: &str) -> Result<&Entry, Error> {
+    pub(super) fn ordinary(&self, companion: &Companion, target: &str) -> Result<&Entry, Error> {
         let entry = &self.active[self.lookup_index(target, companion)?];
         if companion.template_folders.contains(&entry.doc.folder) {
             return Err(Error::conflict("Choose an ordinary note outside Templates"));

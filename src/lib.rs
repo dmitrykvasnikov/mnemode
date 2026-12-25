@@ -22,6 +22,7 @@ pub use app::{
     TrashRestore, TrashSource, early_message,
 };
 pub use app::{BackupCounts, BackupManifest, restore_backup, verify_backup};
+pub use domain::ReferenceField;
 pub use error::Error;
 pub use format::companion::SavedSearch;
 pub use format::markdown;

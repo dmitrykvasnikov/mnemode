@@ -15,8 +15,8 @@ pub use query::{
     FindOptions, FindResult, SearchHit, SearchPassage, find, has_predicates, with_tag_filter,
 };
 pub use references::{
-    BacklinkSource, Backlinks, LinkOccurrence, LinkStatus, Mention, MissingTopic, ReferenceQueries,
-    ReferenceSource,
+    BacklinkSource, Backlinks, LinkOccurrence, LinkStatus, Mention, MissingTopic,
+    ReferenceOccurrence, ReferenceQueries, ReferenceSource,
 };
 pub(crate) use references::{matches_name, word_boundaries};
 pub(crate) use tasks::list_tasks;

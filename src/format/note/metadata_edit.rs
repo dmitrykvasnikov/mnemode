@@ -2,7 +2,7 @@ use super::{
     Attachment, Document, ExternalReference, PropertyType, decode_scalar, name_key, properties,
     quoted,
 };
-use crate::Error;
+use crate::{Error, ReferenceField, ScalarType};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 use yaml_edit::{Mapping, YamlFile, YamlNode};
@@ -266,39 +266,12 @@ impl Document {
                 expected_metadata = Some(before);
             }
         }
-        let mut header = source_patch.unwrap_or_else(|| yaml.to_string());
-        let old_header = &self.source[self.header.clone()];
-        let line_end = if old_header
-            .split_inclusive('\n')
-            .all(|line| line.ends_with("\r\n"))
-        {
-            header = header.replace("\r\n", "\n").replace('\n', "\r\n");
-            "\r\n"
-        } else {
-            "\n"
-        };
-        if !header.ends_with('\n') {
-            header.push_str(line_end);
-        }
-        let mut proposed = self.source.clone();
-        proposed.replace_range(self.header.clone(), &header);
-        let edited = Self::parse(path, proposed.into_bytes())?;
-        if edited.id != self.id
-            || edited.title != self.title
-            || edited.folder != self.folder
-            || edited.created != self.created
-            || edited.modified != self.modified
-            || edited.body() != self.body()
-        {
-            return Err(invalid(
-                "metadata edit changed the note identity, timestamps or body",
-            ));
-        }
-        if self.untouched_metadata(field, expected_property.map(|(name, _)| name))
-            != edited.untouched_metadata(field, expected_property.map(|(name, _)| name))
-        {
-            return Err(invalid("metadata edit would change untouched YAML fields"));
-        }
+        let edited = self.checked_metadata(
+            path,
+            source_patch.unwrap_or_else(|| yaml.to_string()),
+            field,
+            expected_property.map(|(name, _)| name),
+        )?;
         if let Some(expected) = expected_metadata {
             let actual = edited.metadata.as_ref().map_err(|detail| invalid(detail))?;
             if actual != &expected {
@@ -334,6 +307,179 @@ impl Document {
         edited
             .edit(path, &self.title, self.body(), timestamp)
             .map(Some)
+    }
+
+    /// Patch one reviewed scalar or sequence element, then verify the complete
+    /// ordered field. Repeated note IDs are valid in typed lists.
+    pub(crate) fn repair_reference(
+        &self,
+        path: &Path,
+        types: &BTreeMap<String, PropertyType>,
+        field: &ReferenceField,
+        old: &str,
+        replacement: Option<&str>,
+        timestamp: &str,
+    ) -> Result<Self, Error> {
+        let stale = || {
+            Error::conflict(
+                "reference field, type or recorded ID changed. Review Broken links again",
+            )
+        };
+        let (key, name, index) = match field {
+            ReferenceField::Related { index } => ("related", None, Some(*index)),
+            ReferenceField::Property { name, index } => ("properties", Some(name.as_str()), *index),
+        };
+        let read_ids = |doc: &Self| -> Result<Vec<String>, Error> {
+            let Some(name) = name else {
+                return Ok(doc
+                    .metadata
+                    .as_ref()
+                    .map_err(|detail| Error::invalid(Some(path), *detail))?
+                    .related
+                    .clone());
+            };
+            let kind = if index.is_some() {
+                PropertyType::List(ScalarType::Note)
+            } else {
+                PropertyType::Scalar(ScalarType::Note)
+            };
+            if types.get(name) != Some(&kind) {
+                return Err(stale());
+            }
+            let value = doc
+                .property_results(types, Some(name))
+                .remove(name)
+                .and_then(Result::ok)
+                .ok_or_else(stale)?;
+            Ok(value.note_ids().map(str::to_owned).collect())
+        };
+        let mut ids = read_ids(self)?;
+        let at = index.unwrap_or(0);
+        if ids.get(at).map(String::as_str) != Some(old) {
+            return Err(stale());
+        }
+        // Unset a scalar or keep an explicitly empty list through the normal property edit.
+        if replacement.is_none()
+            && ids.len() == 1
+            && let Some(name) = name
+        {
+            let empty = Value::Array(Vec::new());
+            let edit = MetadataEdit::Property {
+                name,
+                value: index.map(|_| &empty),
+            };
+            return self
+                .edit_metadata(path, edit, types, timestamp)?
+                .ok_or_else(stale);
+        }
+
+        let yaml = self.yaml();
+        let mapping = yaml
+            .documents()
+            .next()
+            .and_then(|doc| doc.as_mapping())
+            .expect("validated note mapping");
+        let node = mapping.get(key).ok_or_else(stale)?;
+        let value = match name {
+            Some(name) => properties::fields(&node).remove(name).ok_or_else(stale)?,
+            None => node,
+        };
+        let header = if let Some(id) = replacement {
+            if name.is_none() && (id == self.id || ids.iter().any(|other| other == id)) {
+                return Err(Error::invalid(
+                    Some(path),
+                    "choose a distinct note not already in Related notes",
+                ));
+            }
+            ids[at] = id.to_owned();
+            let item = match index {
+                Some(i) => value
+                    .as_sequence()
+                    .and_then(|seq| seq.get(i))
+                    .ok_or_else(stale)?,
+                None => value,
+            };
+            let range = item.byte_range();
+            let mut header = self.source[self.header.clone()].to_owned();
+            let start = range.start as usize;
+            let raw = header.get(start..range.end as usize).ok_or_else(stale)?;
+            let literal = raw.trim_end_matches([' ', '\t']);
+            if literal.contains(['\n', '\r'])
+                || item
+                    .as_scalar()
+                    .is_none_or(|s| s.value() != raw || s.is_block())
+            {
+                return Err(Error::invalid(
+                    Some(path),
+                    "cannot safely patch this reference scalar",
+                ));
+            }
+            let end = start + literal.len();
+            let replacement = if literal == old {
+                id.to_owned()
+            } else {
+                quoted(id)
+            };
+            header.replace_range(start..end, &replacement);
+            header
+        } else {
+            ids.remove(at);
+            if ids.is_empty() {
+                mapping.set(key, value_node("[]"));
+            } else {
+                value.as_sequence().ok_or_else(stale)?.remove(at);
+            }
+            yaml.to_string()
+        };
+        let edited = self.checked_metadata(path, header, key, name)?;
+        if read_ids(&edited)? != ids {
+            return Err(Error::invalid(
+                Some(path),
+                "reference edit failed round-trip validation",
+            ));
+        }
+        edited.edit(path, &self.title, self.body(), timestamp)
+    }
+
+    fn checked_metadata(
+        &self,
+        path: &Path,
+        mut header: String,
+        field: &str,
+        property: Option<&str>,
+    ) -> Result<Self, Error> {
+        let invalid = |detail: &str| Error::invalid(Some(path), detail);
+        let old_header = &self.source[self.header.clone()];
+        let line_end = if old_header
+            .split_inclusive('\n')
+            .all(|line| line.ends_with("\r\n"))
+        {
+            header = header.replace("\r\n", "\n").replace('\n', "\r\n");
+            "\r\n"
+        } else {
+            "\n"
+        };
+        if !header.ends_with('\n') {
+            header.push_str(line_end);
+        }
+        let mut proposed = self.source.clone();
+        proposed.replace_range(self.header.clone(), &header);
+        let edited = Self::parse(path, proposed.into_bytes())?;
+        if edited.id != self.id
+            || edited.title != self.title
+            || edited.folder != self.folder
+            || edited.created != self.created
+            || edited.modified != self.modified
+            || edited.body() != self.body()
+        {
+            return Err(invalid(
+                "metadata edit changed the note identity, timestamps or body",
+            ));
+        }
+        if self.untouched_metadata(field, property) != edited.untouched_metadata(field, property) {
+            return Err(invalid("metadata edit would change untouched YAML fields"));
+        }
+        Ok(edited)
     }
 
     fn untouched_metadata(&self, field: &str, property: Option<&str>) -> Vec<String> {
@@ -527,6 +673,7 @@ fn attachment_values(node: Option<&YamlNode>) -> Vec<String> {
 }
 
 fn untouched_entries(mapping: &Mapping, field: &str) -> Vec<String> {
+    let flow = mapping.to_string().trim_start().starts_with('{');
     mapping
         .entries()
         .filter_map(|entry| {
@@ -537,7 +684,16 @@ fn untouched_entries(mapping: &Mapping, field: &str) -> Vec<String> {
                     .as_ref()
                     .expect("validated string key"),
             );
-            (name != field).then(|| entry.to_string().trim_end_matches(['\r', '\n']).to_owned())
+            (name != field).then(|| {
+                // In a flow map the separator belongs to the preceding entry.
+                // Adding or removing its neighbor can change just that suffix.
+                let raw = entry.to_string();
+                let text = raw.trim_end_matches(['\r', '\n']);
+                if flow && let Some(value) = text.trim_end_matches([' ', '\t']).strip_suffix(',') {
+                    return value.to_owned();
+                }
+                text.to_owned()
+            })
         })
         .collect()
 }

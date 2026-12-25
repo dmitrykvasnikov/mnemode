@@ -3,6 +3,14 @@ use caseless::Caseless;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+/// Location within a reviewed header. Sequence positions are zero-based.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReferenceField {
+    Related { index: usize },
+    Property { name: String, index: Option<usize> },
+}
+
 pub(crate) fn valid_short_id(id: &str) -> bool {
     id.len() == 8
         && id.as_bytes()[0].is_ascii_lowercase()

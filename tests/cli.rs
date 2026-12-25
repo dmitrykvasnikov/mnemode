@@ -1938,6 +1938,315 @@ fn trash_requires_confirmation_and_preserves_note_identity() {
 }
 
 #[test]
+fn repair_purged_references_by_field_and_occurrence() {
+    use serde_json::{Value, json};
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("library");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "library"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let read = |args: &[&str]| -> Value { serde_json::from_str(&success(run(args))).unwrap() };
+    success(run(&["library", "create"]));
+    let new = |name, body| {
+        success(run(&["note", "new", name, "--text", body]))
+            .trim()
+            .to_owned()
+    };
+    let old = new("Цель", "");
+    let related = new("Проба", "$x^2$");
+    let scalar = new("Поле", "Текст");
+    let list = new("Список", "Текст");
+    let prose = format!("См. [[{old}|Пример]] и [[Категории]].");
+    let mixed = new("Вместе", &prose);
+    success(run(&["property", "define", "автор", "note"]));
+    success(run(&["property", "define", "книги", "list<note>"]));
+    for id in [&related, &mixed] {
+        success(run(&["related", "add", id, &old, "--one-way"]));
+    }
+    success(run(&[
+        "property",
+        "set",
+        &scalar,
+        "автор",
+        &json!(old).to_string(),
+    ]));
+    success(run(&[
+        "property",
+        "set",
+        &list,
+        "книги",
+        &json!([old, related, old]).to_string(),
+    ]));
+    let file = root.join(format!("notes/вместе--{mixed}.md"));
+    let header = format!(
+        "x-extra: 'данные' # оставить\nproperties:\n  автор: {old}\n  книги:\n    - {old}\n    - '{related}' # сохранить\n    - {old}\n"
+    );
+    fs::write(
+        &file,
+        fs::read_to_string(&file)
+            .unwrap()
+            .replacen("---\n", &format!("---\n{header}"), 1),
+    )
+    .unwrap();
+    let links = |what| read(&["link", what]);
+    let backlinks = |id| read(&["link", "backlinks", id])["sources"].clone();
+    let before = backlinks(&old);
+    let missing = links("missing");
+    assert_eq!(before.as_array().unwrap().len(), 4);
+    let move_note = || {
+        let plan = read(&["trash", "preview", "move", &old]);
+        assert_eq!(plan["notes"][0]["incoming_count"], 4);
+        success(run(&[
+            "trash",
+            "move",
+            &old,
+            "--expect",
+            plan["expected"].as_str().unwrap(),
+        ]));
+    };
+    move_note();
+    let trashed = links("trashed");
+    assert_eq!(trashed.as_array().unwrap().len(), 9);
+    assert!(
+        trashed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "trashed" && r["target"]["Note"]["id"] == old)
+    );
+    assert_eq!(links("broken"), json!([]));
+    success(run(&["trash", "restore", &old]));
+    assert_eq!(backlinks(&old), before);
+    assert_eq!(links("trashed"), json!([]));
+    move_note();
+    let plan = read(&["trash", "preview", "purge", &old]);
+    success(run(&[
+        "trash",
+        "purge",
+        &old,
+        "--expect",
+        plan["expected"].as_str().unwrap(),
+        "--confirm",
+    ]));
+    let broken = links("broken");
+    let replacement = new("Цель", "# Другое");
+    assert_ne!(replacement, old);
+    assert_eq!(backlinks(&replacement), json!([]));
+    rebuild(&sandbox, "library");
+    assert_eq!(links("broken"), broken);
+    assert_eq!(links("missing"), missing);
+    let rows = broken.as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    assert!(
+        rows.iter()
+            .all(|r| r["status"] == "broken" && r["target"]["Note"]["id"] == old)
+    );
+    let fields = |id: &str| {
+        rows.iter()
+            .filter(|r| r["source"]["id"] == id)
+            .map(|r| r["field"].clone())
+            .collect::<Vec<_>>()
+    };
+    let rel = json!({"kind":"related","index":0});
+    let author = json!({"kind":"property","name":"автор","index":null});
+    let books = |i| json!({"kind":"property","name":"книги","index":i});
+    assert_eq!(fields(&related), std::slice::from_ref(&rel));
+    assert_eq!(fields(&scalar), std::slice::from_ref(&author));
+    assert_eq!(fields(&list), [books(0), books(2)]);
+    assert_eq!(
+        fields(&mixed),
+        [Value::Null, rel, author, books(0), books(2)]
+    );
+
+    let source = |id| read(&["link", "source", id]);
+    let path = |id| root.join(source(id)["path"].as_str().unwrap());
+    let repair = |id: &str, digest: &str, args: &[&str]| {
+        let mut command = vec!["link", "repair", id, &old, "--expect", digest];
+        command.extend_from_slice(args);
+        run(&command)
+    };
+    let snapshot = source(&mixed);
+    let digest = snapshot["digest"].as_str().unwrap();
+    let unchanged = library_bytes(&root);
+    for args in [
+        &["--related", "0"][..],
+        &["--related", "0", "--to", "Цель"],
+        &["--related", "0", "--to", &replacement[..3]],
+        &["--related", "0", "--to", &mixed],
+        &["--property", "книги", "--index", "1", "--remove"],
+        &["--property", "книги", "--remove"],
+        &["--property", "автор", "--index", "0", "--remove"],
+    ] {
+        assert!(!repair(&mixed, digest, args).status.success(), "{args:?}");
+        assert_eq!(library_bytes(&root), unchanged);
+    }
+    assert_eq!(file, path(&mixed));
+    let original = fs::read(&file).unwrap();
+    let applied: Value = serde_json::from_str(&success(repair(
+        &mixed,
+        digest,
+        &["--property", "книги", "--index", "2", "--to", &replacement],
+    )))
+    .unwrap();
+    let after = library_bytes(&root);
+    assert_eq!(
+        repair(&mixed, digest, &["--related", "0", "--remove"])
+            .status
+            .code(),
+        Some(4)
+    );
+    assert_eq!(library_bytes(&root), after);
+    assert_eq!(backlinks(&replacement)[0]["properties"], json!(["книги"]));
+    assert_eq!(
+        read(&["metadata", "show", &mixed])["properties"]["книги"]["value"],
+        json!([
+            {"type":"note","value":old},{"type":"note","value":related},{"type":"note","value":replacement}
+        ])
+    );
+    assert_eq!(success(run(&["show", &mixed])), prose);
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("x-extra: 'данные' # оставить"));
+    assert!(saved.contains(&format!("    - '{related}' # сохранить")));
+    assert_eq!(links("broken").as_array().unwrap().len(), 8);
+    success(run(&[
+        "history",
+        "undo",
+        applied["operation"].as_str().unwrap(),
+    ]));
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert_eq!(links("broken"), broken);
+    // A heading repair may also allocate an anchor. Undo must restore both exact files.
+    let inline = rows.iter().find(|row| row.get("span").is_some()).unwrap();
+    let (start, end, digest) = link_bytes(inline);
+    let target = source(&replacement);
+    let target_file = path(&replacement);
+    let target_bytes = fs::read(&target_file).unwrap();
+    let result = read(&[
+        "link",
+        "retarget",
+        &mixed,
+        &start,
+        &end,
+        &replacement,
+        "--expect",
+        digest,
+        "--heading",
+        &target["headings"][0]["byte"].to_string(),
+        "--heading-expect",
+        target["digest"].as_str().unwrap(),
+    ]);
+    assert!(success(run(&["show", &mixed])).contains(&format!("[[{replacement}#")));
+    assert_eq!(read(&["link", "outgoing", &mixed])[0]["label"], "Пример");
+    success(run(&[
+        "history",
+        "undo",
+        result["operation"].as_str().unwrap(),
+    ]));
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert_eq!(fs::read(target_file).unwrap(), target_bytes);
+    for (id, args) in [
+        (&related, &["--related", "0", "--remove"][..]),
+        (&scalar, &["--property", "автор", "--to", &replacement]),
+        (&list, &["--property", "книги", "--index", "0", "--remove"]),
+        (&mixed, &["--related", "0", "--to", &replacement]),
+        (&mixed, &["--property", "автор", "--remove"]),
+    ] {
+        success(repair(id, source(id)["digest"].as_str().unwrap(), args));
+    }
+    assert_eq!(success(run(&["show", &related])), "$x^2$");
+    assert_eq!(success(run(&["show", &mixed])), prose);
+    assert_eq!(backlinks(&old).as_array().unwrap().len(), 2);
+    assert_eq!(backlinks(&replacement).as_array().unwrap().len(), 2);
+    assert_eq!(links("broken").as_array().unwrap().len(), 4);
+    assert_eq!(links("missing")[0]["topic"], "Категории");
+    let doctor = run(&["doctor", "--json"]);
+    assert!(doctor.status.success());
+    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(report["issues"].as_array().unwrap().len(), 2);
+    for id in [&mixed, &list] {
+        assert!(
+            report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue["path"] == source(id)["path"]
+                    && issue["detail"] == format!("unresolved note reference {old}"))
+        );
+    }
+}
+
+#[test]
+fn repairs_recheck_types_and_preserve_neighboring_flow_fields() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "library"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    success(run(&["library", "create"]));
+    let note = success(run(&["note", "new", "Поля"]));
+    let id = note.trim();
+    let old = "a1111111";
+    success(run(&["property", "define", "one", "note"]));
+    success(run(&["property", "define", "many", "list<note>"]));
+    success(run(&["property", "set", id, "many", r#"["a1111111"]"#]));
+    success(run(&["property", "set", id, "one", r#""a1111111""#]));
+    let broken = || link_json(&sandbox, &["broken"]);
+    let snapshot = broken();
+    let digest = snapshot[0]["source"]["digest"].as_str().unwrap();
+    let remove = || {
+        run(&[
+            "link",
+            "repair",
+            id,
+            old,
+            "--property",
+            "one",
+            "--remove",
+            "--expect",
+            digest,
+        ])
+    };
+    success(run(&["property", "define", "one", "text"]));
+    let root = sandbox.0.join("library");
+    let unchanged = library_bytes(&root);
+    assert_eq!(remove().status.code(), Some(4));
+    assert_eq!(library_bytes(&root), unchanged);
+    assert_eq!(broken().as_array().unwrap().len(), 1);
+    success(run(&["property", "define", "one", "note"]));
+    success(remove());
+    let snapshot = broken();
+    assert_eq!(snapshot[0]["field"]["name"], "many");
+    success(run(&[
+        "link",
+        "repair",
+        id,
+        old,
+        "--property",
+        "many",
+        "--index",
+        "0",
+        "--remove",
+        "--expect",
+        snapshot[0]["source"]["digest"].as_str().unwrap(),
+    ]));
+    assert_eq!(broken(), serde_json::json!([]));
+    let data: serde_json::Value =
+        serde_json::from_str(&success(run(&["metadata", "show", id]))).unwrap();
+    assert_eq!(
+        data["properties"],
+        serde_json::json!({"many":{"type":"list","value":[]}})
+    );
+    assert_eq!(
+        link_json(&sandbox, &["backlinks", old])["sources"],
+        serde_json::json!([])
+    );
+    success(run(&["doctor", "--json"]));
+}
+
+#[test]
 fn trash_preview_and_purge_keep_stable_links_and_folder_roles_consistent() {
     let sandbox = Sandbox::new();
     let root = seed_library(&sandbox, "library");
@@ -1996,7 +2305,7 @@ fn trash_preview_and_purge_keep_stable_links_and_folder_roles_consistent() {
     assert_eq!(plan["managed_files"][0]["active_notes"], 2);
     assert!(!impact["retained_revisions"].as_array().unwrap().is_empty());
     assert_eq!(fs::read(&trashed).unwrap(), original_bytes);
-    assert_eq!(read(&["link", "trashed"]).as_array().unwrap().len(), 3);
+    assert_eq!(read(&["link", "trashed"]).as_array().unwrap().len(), 5);
     assert_eq!(read(&["link", "broken"]), serde_json::json!([]));
     assert!(
         read(&["trash", "list"])
@@ -2075,7 +2384,7 @@ fn trash_preview_and_purge_keep_stable_links_and_folder_roles_consistent() {
     ]));
     assert_ne!(replacement.trim(), id);
     let broken = read(&["link", "broken"]);
-    assert_eq!(broken.as_array().unwrap().len(), 3);
+    assert_eq!(broken.as_array().unwrap().len(), 5);
     assert!(
         broken
             .as_array()

@@ -76,6 +76,11 @@ impl Library {
     ) -> Result<RelatedEdit, Error> {
         let (_, _guard, companion, mut inventory) = self.scan(false)?;
         let source = inventory.lookup_index(source, &companion)?;
+        if action == RelatedAction::Remove && companion.retired.contains(target) {
+            return Err(Error::missing(format!(
+                "{target} was purged. Review link broken and use link repair to remove the recorded entry"
+            )));
+        }
         let target = inventory.lookup_index(target, &companion)?;
         if source == target {
             return Err(Error::invalid(

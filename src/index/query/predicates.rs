@@ -173,7 +173,7 @@ impl<'a> Scope<'a> {
                             .references()
                             .broken()
                             .into_iter()
-                            .map(|link| link.source.id)
+                            .map(|link| link.source().id)
                             .collect();
                         Box::new(move |note| broken.contains(note.data.id.as_str()))
                     }

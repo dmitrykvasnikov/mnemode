@@ -126,8 +126,9 @@ pub struct NoteEdit<'a> {
     pub body: Option<&'a str>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum EditMode {
+#[derive(Clone, Copy)]
+enum EditMode<'a> {
+    Repair(&'a Companion),
     Save,
     Autosave,
     Exact,
@@ -488,7 +489,7 @@ impl Library {
         self.save_body(base, body, mode)
     }
 
-    fn save_body(&self, base: &Note, body: &str, mode: EditMode) -> Result<Note, Error> {
+    fn save_body(&self, base: &Note, body: &str, mode: EditMode<'_>) -> Result<Note, Error> {
         let (root, _guard, companion, inventory) = self.scan(true)?;
         let edit = NoteEdit {
             title: None,
@@ -511,7 +512,7 @@ impl Library {
         companion: &Companion,
         mut inventory: Inventory,
         edits: &[(&Note, NoteEdit<'_>)],
-        mode: EditMode,
+        mode: EditMode<'_>,
     ) -> Result<ChangeSet, Error> {
         // Remove all participants before validating their final titles. This
         // allows swaps while still rejecting duplicate IDs and collisions.
@@ -547,7 +548,7 @@ impl Library {
         root: &Directory,
         remaining: &Inventory,
         current: Vec<(Entry, NoteEdit<'_>)>,
-        mode: EditMode,
+        mode: EditMode<'_>,
     ) -> Result<ChangeSet, Error> {
         let targets = matches!(mode, EditMode::Save | EditMode::Autosave).then(|| {
             references::SaveTargets::new(
@@ -602,6 +603,8 @@ impl Library {
         }
         let operation = if versions.is_empty() {
             None
+        } else if let EditMode::Repair(companion) = mode {
+            Some(self.publish_repair(root, remaining, companion, versions)?)
         } else {
             Some(root.publish(
                 self.id(),

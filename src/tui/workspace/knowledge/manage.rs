@@ -875,19 +875,39 @@ pub(in crate::tui) fn metadata_rows(library: &Library, id: &str) -> Result<Vec<R
 
 pub(in crate::tui) fn related_rows(library: &Library, id: &str) -> Result<Vec<Row>, Error> {
     let mut rows = vec![row("Add related note", Action::RelatedAdd(id.into()))];
-    for target in library.related_notes(id)? {
-        let title = match library.read_note(&target) {
-            Ok(note) => {
-                let path = folder(library, note.folder())?.path;
-                rows.push(Row::note(note.title(), &target, &path));
-                note.title().to_owned()
-            }
-            Err(_) => format!("Unavailable [{target}]"),
-        };
-        rows.push(row(
-            format!("Remove related · {title}"),
-            Action::RelatedRemove(id.into(), target),
-        ));
+    let related = library.related_notes(id)?;
+    if related.is_empty() {
+        return Ok(rows);
+    }
+    let snapshot = index::refresh(library.path())?;
+    let references = snapshot.references();
+    for target in related {
+        let (status, _) = references.target_label(&target, None);
+        if status == index::LinkStatus::Resolved {
+            let note = snapshot
+                .notes
+                .iter()
+                .find(|note| note.data.id == target)
+                .expect("resolved note");
+            rows.push(Row::note(
+                &note.data.title,
+                &target,
+                note.folder_path.as_deref().unwrap_or(""),
+            ));
+            rows.push(row(
+                format!("Remove related · {}", note.data.title),
+                Action::RelatedRemove(id.into(), target),
+            ));
+        } else {
+            let (label, command) = match status {
+                index::LinkStatus::Trashed => ("Deleted · Open Trash", views::Command::Trash),
+                _ => ("Unavailable · Broken links", views::Command::Broken),
+            };
+            rows.push(Row::new(
+                format!("{label} [{target}]"),
+                Target::Command(command),
+            ));
+        }
     }
     Ok(rows)
 }

@@ -1,6 +1,6 @@
 # Session ledger
 
-Tasks **00–37** are complete on local master through `fbb08f3`. **Release on hold.** The [acceptance review](docs/RELEASE-REVIEW.md) found three failed and three unverified decisions. Start with [R01](tasks/R01.md) and follow R01–R06 in order. See the [planning handoff](sessions/release-plan.md). Task 38 waits for first-release acceptance. The F-series remains optional.
+Tasks **00–37** are complete on local master through `fbb08f3`. **Release on hold.** The [acceptance review](docs/RELEASE-REVIEW.md) found three failed and three unverified decisions. [R01](sessions/R01.md) verified reference repairs across Trash, restore, purge and rebuild. Local integration awaits owner approval to commit. Next is [R02](tasks/R02.md) after integration. Follow the [repair plan](sessions/release-plan.md) through R06. Task 38 waits for first-release acceptance. The F-series remains optional.
 
 The [preview distribution build](sessions/dist.md) is done. Run [`./build.sh`](docs/INSTALL.md#build-a-preview-to-share) to rebuild the archive.
 
@@ -50,8 +50,8 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [35 · Stress, recovery and accessibility audit](tasks/35.md) | Release | GPT-6.3 Astra | Extra high | done | [W11, W12 and handoff](sessions/35.md) · [Quality audit](docs/QUALITY.md) |
 | [36 · Package for Linux and document upgrades](tasks/36.md) | Release | GPT-6.2 Sol | Extra high | done | [Linux install and upgrade](docs/INSTALL.md) · [Verification and handoff](sessions/36.md) |
 | [37 · First release acceptance review](tasks/37.md) | Release | GPT-6.3 Astra | Medium | done | [Release review · HOLD](docs/RELEASE-REVIEW.md) · [Handoff](sessions/37.md) |
-| [R01 · Repair references after permanent deletion](tasks/R01.md) | Release repair | GPT-6.3 Astra | Extra high | ready | — |
-| [R02 · Resolve title collisions without losing input](tasks/R02.md) | Release repair | GPT-6.2 Sol | Extra high | queued | — |
+| [R01 · Repair references after permanent deletion](tasks/R01.md) | Release repair | GPT-6.3 Astra | Extra high | done | [W2, repair checks and handoff](sessions/R01.md) · [Repair guide](docs/BUILD.md#repair-a-reference-after-purge) |
+| [R02 · Resolve title collisions without losing input](tasks/R02.md) | Release repair | GPT-6.2 Sol | Extra high | ready | — |
 | [R03 · Reduce search and switch latency](tasks/R03.md) | Release repair | GPT-6.3 Astra | Extra high | queued | — |
 | [R04 · Show progress and cancel long operations](tasks/R04.md) | Release repair | GPT-6.3 Astra | Extra high | queued | — |
 | [R05 · Verify Linux desktop and accessibility](tasks/R05.md) | Release repair | GPT-6.2 Sol | Extra high | queued | — |

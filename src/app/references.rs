@@ -1,9 +1,13 @@
 use super::{ChangeSet, EditMode, Entry, Inventory, Library, NoteEdit};
 use crate::{
-    Error,
+    Error, ReferenceField,
     domain::{allocate_anchor, checksum, name_key, valid_digest, valid_short_id},
+    format::companion::Companion,
     markdown::{Markdown, NativeLink, NativeTarget, SourceEdit, SourceMap, Span, escape_link_text},
-    store::Directory,
+    store::{
+        Directory,
+        history::{TransferGuard, Version, note_path},
+    },
 };
 use serde::Serialize;
 use std::{cell::OnceCell, collections::BTreeMap};
@@ -212,6 +216,75 @@ fn verifies_refresh(
 }
 
 impl Library {
+    /// Repair one dangling header occurrence. The former target must still be
+    /// absent, so there is no reciprocal edit to infer or apply.
+    pub fn repair_reference(
+        &self,
+        source: &str,
+        digest: &str,
+        field: &ReferenceField,
+        old: &str,
+        replacement: Option<&str>,
+    ) -> Result<String, Error> {
+        if !valid_short_id(old) || replacement.is_some_and(|id| !valid_short_id(id)) {
+            return Err(Error::invalid(
+                None,
+                "use full recorded and replacement note IDs",
+            ));
+        }
+        let (root, _guard, companion, inventory) = self.scan(true)?;
+        let entry = inventory.ordinary(&companion, source)?;
+        check_digest(entry, digest)?;
+        if inventory
+            .active
+            .iter()
+            .chain(&inventory.trash)
+            .any(|e| e.doc.id == old)
+        {
+            return Err(Error::conflict(
+                "target is active or in Trash. Review the reference again",
+            ));
+        }
+        if let Some(id) = replacement {
+            inventory.ordinary(&companion, id)?;
+        }
+        let after = entry.doc.repair_reference(
+            &root.path.join(&entry.path),
+            &companion.property_types,
+            field,
+            old,
+            replacement,
+            &super::now()?,
+        )?;
+        let version = Version {
+            path: note_path(&entry.path)?,
+            before: Some(entry.doc.clone()),
+            after,
+        };
+        self.publish_repair(&root, &inventory, &companion, vec![version])
+    }
+
+    // Reuse the exact inverse protocol so undo also restores timestamps and
+    // earlier reviewed offsets, even for an inline repair with a new anchor.
+    pub(super) fn publish_repair(
+        &self,
+        root: &Directory,
+        inventory: &Inventory,
+        companion: &Companion,
+        versions: Vec<Version>,
+    ) -> Result<String, Error> {
+        let ids = versions
+            .iter()
+            .map(|v| v.after.id.clone())
+            .collect::<Vec<_>>();
+        let guard = TransferGuard {
+            unaffected: inventory.transfer_dependencies(companion, false, &ids)?,
+            withdraw: false,
+            trash: None,
+        };
+        root.publish_transfer(self.id(), versions, None, guard, self.revision_limit)
+    }
+
     /// Apply a single reviewed occurrence edit. A first section link publishes
     /// its new anchor in the same revision as the referring note.
     pub fn edit_link(
@@ -235,6 +308,12 @@ impl Library {
         let body = source.doc.body();
         let markdown = Markdown::parse(body);
         let existing = markdown.native_links.iter().find(|link| link.span == span);
+        let mode = match existing.map(|link| &link.target) {
+            Some(NativeTarget::Note { id, .. }) if companion.retired.contains(id) => {
+                EditMode::Repair(&companion)
+            }
+            _ => EditMode::Exact,
+        };
         let existing_link =
             || existing.ok_or_else(|| Error::conflict("the selected range is not a native link"));
 
@@ -258,7 +337,7 @@ impl Library {
                 };
                 let updated = patch(body, std::slice::from_ref(&change))?;
                 validate_link(&markdown, existing, &updated, &change, expected.as_ref())?;
-                return self.publish_link(&root, &inventory, source, updated, None);
+                return self.publish_link(&root, &inventory, source, updated, None, mode);
             }
             LinkEdit::Insert(choice) if span.is_empty() => (choice, false, true),
             LinkEdit::Insert(_) => {
@@ -474,8 +553,17 @@ impl Library {
                     Some(&expected),
                 )?;
             }
+        } else if let Some(target) = target {
+            inventory.active.push(target);
         }
-        self.publish_link(&root, &inventory, source, updated_source, updated_target)
+        self.publish_link(
+            &root,
+            &inventory,
+            source,
+            updated_source,
+            updated_target,
+            mode,
+        )
     }
 
     fn publish_link(
@@ -485,6 +573,7 @@ impl Library {
         source: Entry,
         body: String,
         target: Option<(Entry, String)>,
+        mode: EditMode<'_>,
     ) -> Result<ChangeSet, Error> {
         let (target, target_body) = target.unzip();
         let mut edits = vec![(
@@ -503,7 +592,7 @@ impl Library {
                 },
             )
         }));
-        self.publish_edits(root, inventory, edits, EditMode::Exact)
+        self.publish_edits(root, inventory, edits, mode)
     }
 
     /// Show all changes a bulk fallback refresh would make to live sources.

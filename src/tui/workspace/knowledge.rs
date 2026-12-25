@@ -156,6 +156,7 @@ enum Submit {
 enum NoteIntent {
     Switch(mnemode::Switcher),
     Link(links::Pick),
+    Repair(links::Repair),
     Related(manage::Version),
     Refile(Jump),
     Merge(Jump),
@@ -410,6 +411,7 @@ impl Workspace {
                             NoteIntent::Refile(jump) => self.refile_target(jump.clone(), &id),
                             NoteIntent::Merge(jump) => self.merge_target(jump, &id),
                             NoteIntent::Link(pick) => self.link_destination(pick.clone(), &id),
+                            NoteIntent::Repair(repair) => self.review_replacement(repair, &id),
                             NoteIntent::Related(source) => self.pick_related(source, &id),
                         };
                         match result {
@@ -541,7 +543,7 @@ impl Dialog {
                     NoteIntent::Switch(_) => "Quick switcher",
                     NoteIntent::Refile(_) => "Refile into",
                     NoteIntent::Merge(_) => "Merge into",
-                    NoteIntent::Link(_) => "Choose link target",
+                    NoteIntent::Link(_) | NoteIntent::Repair(_) => "Choose link target",
                     NoteIntent::Related(_) => "Choose related note",
                 };
                 format!("{label}: {query}")

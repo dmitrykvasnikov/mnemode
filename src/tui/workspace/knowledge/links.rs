@@ -1,7 +1,7 @@
 use super::*;
 use mnemode::{
-    HeadingSelection, LinkChoice, LinkEdit, LinkSelection,
-    index::{LinkOccurrence, LinkStatus, LinkTarget},
+    HeadingSelection, LinkChoice, LinkEdit, LinkSelection, ReferenceField,
+    index::{LinkOccurrence, LinkStatus, LinkTarget, ReferenceOccurrence},
     markdown::Span,
 };
 
@@ -52,8 +52,34 @@ pub(in crate::tui) struct Destination {
 }
 
 #[derive(Clone)]
+pub(in crate::tui) struct Repair {
+    source: String,
+    digest: String,
+    field: ReferenceField,
+    old: String,
+}
+
+impl Repair {
+    fn label(&self) -> String {
+        let field = match &self.field {
+            ReferenceField::Related { index } => format!("related[{index}]"),
+            ReferenceField::Property { name, index: None } => format!("properties.{name}"),
+            ReferenceField::Property {
+                name,
+                index: Some(i),
+            } => format!("properties.{name}[{i}]"),
+        };
+        format!("[{}] · {field} → {}", self.source, self.old)
+    }
+}
+
+#[derive(Clone)]
 pub(in crate::tui) enum Action {
     OpenTopic(String),
+    InspectField(Repair),
+    ChooseReplacement(Repair),
+    RetargetField(Repair, String),
+    RemoveField(Repair),
     Inspect(Occurrence),
     Choose(Pick, String),
     Apply(Pick, Destination),
@@ -63,6 +89,7 @@ pub(in crate::tui) enum Action {
 }
 
 pub(super) enum Submit {
+    RemoveField(Repair),
     Convert(Occurrence),
     Remove(Occurrence),
     CreateTarget,
@@ -176,6 +203,30 @@ impl Workspace {
 
     pub(super) fn link_action(&mut self, action: Action) -> Result<(), Error> {
         match action {
+            Action::InspectField(repair) => {
+                let note = self.library().read_note(&repair.source)?;
+                require_version(&note, &repair.digest)?;
+                self.menu(
+                    repair.label(),
+                    vec![
+                        row(
+                            "Choose replacement target",
+                            Action::ChooseReplacement(repair.clone()),
+                        ),
+                        row("Remove reference", Action::RemoveField(repair)),
+                        Row::new("Open source note", Target::Note(note.id().into())),
+                    ],
+                );
+            }
+            Action::ChooseReplacement(repair) => {
+                self.note_picker(NoteIntent::Repair(repair), String::new())
+            }
+            Action::RetargetField(repair, id) => self.publish_repair(&repair, Some(&id))?,
+            Action::RemoveField(repair) => self.form(
+                format!("Remove {}", repair.label()),
+                [("Type yes to confirm", String::new())],
+                super::Submit::Link(Submit::RemoveField(repair)),
+            ),
             Action::OpenTopic(name) => {
                 if !self.flush() {
                     return Ok(());
@@ -234,6 +285,34 @@ impl Workspace {
         Ok(())
     }
 
+    pub(super) fn review_replacement(&mut self, repair: &Repair, id: &str) -> Result<(), Error> {
+        let note = self.library().read_note(id)?;
+        self.menu(
+            repair.label(),
+            vec![row(
+                format!("Retarget to [{id}] · {}", note.title()),
+                Action::RetargetField(repair.clone(), id.into()),
+            )],
+        );
+        Ok(())
+    }
+
+    fn publish_repair(&mut self, repair: &Repair, to: Option<&str>) -> Result<(), Error> {
+        if !self.flush() {
+            return Ok(());
+        }
+        self.library().repair_reference(
+            &repair.source,
+            &repair.digest,
+            &repair.field,
+            &repair.old,
+            to,
+        )?;
+        self.refresh_view();
+        self.message = "Saved link change".into();
+        Ok(())
+    }
+
     pub(super) fn link_destination(&mut self, pick: Pick, id: &str) -> Result<(), Error> {
         let target = self.library().read_note(id)?;
         let mut rows = vec![row(
@@ -274,14 +353,11 @@ impl Workspace {
     pub(super) fn submit_link(&mut self, submit: &Submit, values: &[&str]) -> Result<(), Error> {
         match submit {
             Submit::Convert(source) => self.publish_link(source, LinkEdit::ToTopic(values[0])),
-            Submit::Remove(source) => {
-                if values[0] != "yes" {
-                    return Err(invalid(
-                        "Type yes to remove this occurrence, or Esc to cancel.",
-                    ));
-                }
-                self.publish_link(source, LinkEdit::Remove)
-            }
+            Submit::Remove(_) | Submit::RemoveField(_) if values[0] != "yes" => Err(invalid(
+                "Type yes to remove this occurrence, or Esc to cancel.",
+            )),
+            Submit::Remove(source) => self.publish_link(source, LinkEdit::Remove),
+            Submit::RemoveField(repair) => self.publish_repair(repair, None),
             Submit::CreateTarget => {
                 let folder = (!values[1].trim().is_empty()).then_some(values[1]);
                 let note = self.library().create_note(values[0], folder, "")?;
@@ -345,23 +421,56 @@ pub(in crate::tui) fn missing_rows(library: &Library) -> Result<Vec<Row>, Error>
 }
 
 pub(in crate::tui) fn broken_rows(library: &Library) -> Result<Vec<Row>, Error> {
-    Ok(index::refresh(library.path())?
-        .references()
-        .broken()
-        .iter()
-        .map(|link| {
-            row(
-                format!(
-                    "{:?} · {} in {} L{}",
-                    link.status,
-                    link.label,
-                    link.source.title,
-                    link.context.line + 1
-                ),
-                Action::Inspect(Occurrence::new(link)),
-            )
-        })
-        .collect())
+    let snapshot = index::refresh(library.path())?;
+    let mut rows = Vec::new();
+    if !snapshot.report.complete {
+        rows.push(Row::text("Partial coverage. Run doctor for details."));
+    }
+    for occurrence in snapshot.references().broken() {
+        match occurrence {
+            ReferenceOccurrence::Inline(link) => {
+                let LinkTarget::Note { id, anchor } = link.target else {
+                    continue;
+                };
+                let target = anchor
+                    .as_ref()
+                    .map_or_else(|| id.clone(), |a| format!("{id}#{a}"));
+                rows.push(row(
+                    format!(
+                        "{:?} · {} [{target}] in {} [{}] L{}:{}",
+                        link.status,
+                        link.label,
+                        link.source.title,
+                        link.source.id,
+                        link.context.line + 1,
+                        link.context.column + 1
+                    ),
+                    Action::Inspect(Occurrence::new(&link)),
+                ));
+            }
+            ReferenceOccurrence::Metadata {
+                source,
+                field,
+                target: LinkTarget::Note { id, .. },
+                status,
+            } => {
+                let repair = Repair {
+                    source: source.id.into(),
+                    digest: source.digest.into(),
+                    field,
+                    old: id,
+                };
+                let label = format!("{status:?} · {} {}", source.title, repair.label());
+                rows.push(if status == LinkStatus::Conflicted {
+                    Row::text(format!("{label} · Check doctor"))
+                } else {
+                    row(label, Action::InspectField(repair))
+                });
+            }
+            ReferenceOccurrence::Metadata { .. } => unreachable!("metadata stores full IDs"),
+        }
+    }
+    Ok(rows)
 }
 
 pub(in crate::tui) fn backlink_rows(library: &Library, id: &str) -> Result<Vec<Row>, Error> {

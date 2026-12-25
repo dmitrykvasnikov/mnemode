@@ -1,6 +1,8 @@
 use super::{Failure, warn_coverage};
-use clap::{Arg, ArgMatches, Command, value_parser};
-use mnemode::{HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, index};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
+use mnemode::{
+    HeadingSelection, Library, LinkChoice, LinkEdit, LinkSelection, ReferenceField, index,
+};
 use serde::Serialize;
 use serde_json::json;
 use std::{io::Write, path::Path};
@@ -9,23 +11,24 @@ pub(super) fn command() -> Command {
     let source = || Arg::new("source").required(true).value_name("SOURCE");
     let target = || Arg::new("target").required(true).value_name("ID");
     let query = |name, about| Command::new(name).about(about);
+    let expect = || {
+        Arg::new("expect")
+            .long("expect")
+            .required(true)
+            .value_name("SOURCE_DIGEST")
+    };
     let edit = |name, about| {
         Command::new(name)
             .about(about)
             .arg(source())
-            .arg(byte("start", "START"))
-            .arg(
-                Arg::new("expect")
-                    .long("expect")
-                    .required(true)
-                    .value_name("SOURCE_DIGEST"),
-            )
+            .arg(position("start", "START"))
+            .arg(expect())
     };
     let choose = |command: Command| {
         command
             .arg(target())
             .arg(
-                byte("heading", "HEADING_BYTE")
+                position("heading", "HEADING_BYTE")
                     .long("heading")
                     .required(false)
                     .requires("heading-expect"),
@@ -62,18 +65,53 @@ pub(super) fn command() -> Command {
             "Insert a link at a reviewed byte position",
         )))
         .subcommand(choose(
-            edit("bind", "Bind a reviewed topic or mention").arg(byte("end", "END")),
+            edit("bind", "Bind a reviewed topic or mention").arg(position("end", "END")),
         ))
         .subcommand(choose(
-            edit("retarget", "Change a stable link destination").arg(byte("end", "END")),
+            edit("retarget", "Change a stable link destination").arg(position("end", "END")),
         ))
-        .subcommand(edit("remove", "Remove a reviewed link").arg(byte("end", "END")))
+        .subcommand(
+            query(
+                "repair",
+                "Remove or retarget one broken metadata reference from link broken",
+            )
+            .arg(source())
+            .arg(target().value_name("RECORDED_ID"))
+            .arg(expect())
+            .arg(
+                position("related", "INDEX")
+                    .long("related")
+                    .required(false)
+                    .help("Zero-based Related notes position"),
+            )
+            .arg(Arg::new("property").long("property").value_name("NAME"))
+            .arg(
+                position("index", "INDEX")
+                    .long("index")
+                    .required(false)
+                    .requires("property")
+                    .help("Zero-based list property position"),
+            )
+            .group(
+                ArgGroup::new("field")
+                    .args(["related", "property"])
+                    .required(true),
+            )
+            .arg(Arg::new("remove").long("remove").action(ArgAction::SetTrue))
+            .arg(Arg::new("to").long("to").value_name("NEW_ID"))
+            .group(
+                ArgGroup::new("change")
+                    .args(["remove", "to"])
+                    .required(true),
+            ),
+        )
+        .subcommand(edit("remove", "Remove a reviewed link").arg(position("end", "END")))
         .subcommand(
             edit(
                 "to-topic",
                 "Explicitly convert a link into an unresolved topic",
             )
-            .arg(byte("end", "END"))
+            .arg(position("end", "END"))
             .arg(Arg::new("topic").required(true)),
         )
         .subcommand(
@@ -85,7 +123,7 @@ pub(super) fn command() -> Command {
         )
 }
 
-fn byte(name: &'static str, value_name: &'static str) -> Arg {
+fn position(name: &'static str, value_name: &'static str) -> Arg {
     Arg::new(name)
         .required(true)
         .value_name(value_name)
@@ -151,6 +189,23 @@ pub(super) fn run(
                     "headings": headings,
                 }),
             )?;
+        }
+        "repair" => {
+            let field = match args.get_one::<usize>("related") {
+                Some(&index) => ReferenceField::Related { index },
+                None => ReferenceField::Property {
+                    name: text("property").to_owned(),
+                    index: args.get_one::<usize>("index").copied(),
+                },
+            };
+            let operation = open()?.repair_reference(
+                text("source"),
+                text("expect"),
+                &field,
+                text("target"),
+                args.get_one::<String>("to").map(String::as_str),
+            )?;
+            write_json(output, &json!({ "operation": operation }))?;
         }
         "refresh" => {
             let library = open()?;

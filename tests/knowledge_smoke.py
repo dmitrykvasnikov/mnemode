@@ -190,6 +190,119 @@ def reference_integrity(args):
         term.finish()
 
 
+def repair_purged_references(args):
+    cli(args, "library", "create")
+
+    def new(title, body=""):
+        return cli(args, "note", "new", title, "--text", body).decode().strip()
+
+    def choose_row(term, label):
+        term.expect_screen(label)
+        first = term.screen_text().splitlines()[1][2:].strip()
+        term.send(b"\x1b[H")
+        term.expect_screen(f"> {first}")
+        select(term, label)
+
+    def files():
+        root = Path(args[-1])
+        return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    old = new("Цель")
+    related = new("Проба", "$x^2$")
+    scalar = new("Поле")
+    sequence = new("Список")
+    mixed = new("Вместе", f"См. [[{old}|Пример]] и [[Категории]].")
+    for source in (related, mixed):
+        cli(args, "related", "add", source, old, "--one-way")
+    cli(args, "property", "define", "автор", "note")
+    cli(args, "property", "define", "книги", "list<note>")
+    cli(args, "property", "set", scalar, "автор", json.dumps(old))
+    cli(args, "property", "set", sequence, "книги", json.dumps([old, old]))
+    for action in ("move", "purge"):
+        preview = read(args, "trash", "preview", action, old)
+        assert preview["notes"][0]["incoming_count"] == 4
+        confirm = ["--confirm"] if action == "purge" else []
+        cli(args, "trash", action, old, "--expect", preview["expected"], *confirm)
+    replacement = new("Цель")
+    cli(args, "index", "rebuild")
+    with editor(args, home=True) as term:
+        term.expect_screen("Home")
+        command(term, "Broken links")
+        rel = f"Проба [{related}] · related[0]"
+        prop = f"Поле [{scalar}] · properties.автор"
+        book = f"Список [{sequence}] · properties.книги"
+        together = f"Вместе [{mixed}] · related[0]"
+        for label in (rel, prop, book + "[0]", book + "[1]", together):
+            term.expect_screen(f"{label} → {old}")
+        term.expect_screen(f"Пример [{old}]")
+        original = files()
+        choose_row(term, rel)
+        select(term, "Remove reference")
+        term.expect_screen("Type yes")
+        term.send(ESCAPE)
+        term.expect_screen(rel)
+        assert files() == original
+
+        choose_row(term, prop)
+        select(term, "Choose replacement target")
+        term.expect_screen("Choose link target:")
+        term.paste("Цель")
+        select(term, f"Цель [{replacement}]")
+        select(term, f"Retarget to [{replacement}]")
+        term.expect_screen("Saved link change")
+        assert read(args, "link", "backlinks", replacement)["sources"][0]["properties"] == ["автор"]
+
+        choose_row(term, book + "[1]")
+        select(term, "Remove reference")
+        field(term, "Type yes", "yes")
+        term.expect_screen("Saved link change")
+        term.expect_screen(book + "[0]")
+        assert book + "[1]" not in term.screen_text()
+
+        choose_row(term, together)
+        select(term, "Remove reference")
+        field(term, "Type yes", "yes")
+        term.expect_screen("Saved link change")
+        assert read(args, "related", "list", mixed) == []
+        assert old.encode() in cli(args, "show", mixed)
+        assert [r["topic"] for r in read(args, "link", "missing")] == ["Категории"]
+        choose_row(term, f"Пример [{old}]")
+        select(term, "Convert to unresolved topic")
+        field(term, "Topic:", "Замена")
+        term.expect_screen("Saved link change")
+        assert {r["topic"] for r in read(args, "link", "missing")} == {"Замена", "Категории"}
+
+        choose_row(term, rel)
+        select(term, "Remove reference")
+        term.expect_screen("Type yes")
+        cli(args, "tag", "add", related, "новое")
+        changed = files()
+        field(term, "Type yes", "yes")
+        term.expect_screen("changed since")
+        assert files() == changed
+        term.send(ESCAPE)
+        term.expect_screen("Ctrl+Q Quit")
+        term.send(QUIT)
+        term.finish()
+    with editor(args, home=True) as term:
+        term.expect_screen("Home")
+        switch(term, related, "Проба")
+        command(term, "Related notes")
+        select(term, f"Unavailable · Broken links [{old}]")
+        choose_row(term, rel)
+        select(term, "Remove reference")
+        field(term, "Type yes", "yes")
+        term.expect_screen("Saved link change")
+        term.send(QUIT)
+        term.finish()
+    assert cli(args, "show", related) == b"$x^2$"
+    remaining, = read(args, "link", "backlinks", old)["sources"]
+    assert remaining["source"]["id"] == sequence
+    assert remaining["properties"] == ["книги"]
+    issue, = read(args, "doctor", "--json")["issues"]
+    assert sequence in issue["path"] and old in issue["detail"]
+
+
 def test_navigation(args):
     cli(args, "library", "create")
     cli(args, "folder", "create", "Теория")
@@ -398,7 +511,7 @@ def management(args):
 
 if __name__ == "__main__":
     binary = str(Path(sys.argv[1]).resolve())
-    for test in (test_navigation, reference_integrity, management, switch_while_another_process_moves_a_note):
+    for test in (repair_purged_references, test_navigation, reference_integrity, management, switch_while_another_process_moves_a_note):
         with tempfile.TemporaryDirectory(prefix="mnemode-knowledge-") as tmp:
             args = [binary, "--library", str(Path(tmp) / "library")]
             test(args)

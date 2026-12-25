@@ -1,5 +1,7 @@
 use super::{IndexedNote, Link, LinkTarget, NoteKind, Snapshot, SourceContext};
-use crate::{Error, NoteCandidate, domain::name_key, markdown::Span};
+use crate::{
+    Error, NoteCandidate, PropertyValue, ReferenceField, domain::name_key, markdown::Span,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::char::is_combining_mark;
@@ -46,6 +48,28 @@ pub struct LinkOccurrence<'a> {
     pub fixed: bool,
     pub destination: Option<ReferenceSource<'a>>,
     pub heading: Option<&'a Span>,
+}
+
+/// Keep the inline JSON shape and identify header occurrences by field instead of a body span.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ReferenceOccurrence<'a> {
+    Inline(LinkOccurrence<'a>),
+    Metadata {
+        source: ReferenceSource<'a>,
+        field: ReferenceField,
+        target: LinkTarget,
+        status: LinkStatus,
+    },
+}
+
+impl<'a> ReferenceOccurrence<'a> {
+    pub fn source(&self) -> &ReferenceSource<'a> {
+        match self {
+            Self::Inline(link) => &link.source,
+            Self::Metadata { source, .. } => source,
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -277,24 +301,56 @@ impl<'a> ReferenceQueries<'a> {
         topics
     }
 
-    pub fn broken(&self) -> Vec<LinkOccurrence<'a>> {
+    pub fn broken(&self) -> Vec<ReferenceOccurrence<'a>> {
         self.with_status(&[LinkStatus::Broken, LinkStatus::Conflicted])
     }
 
-    pub fn trashed(&self) -> Vec<LinkOccurrence<'a>> {
+    pub fn trashed(&self) -> Vec<ReferenceOccurrence<'a>> {
         self.with_status(&[LinkStatus::Trashed])
     }
 
-    fn with_status(&self, statuses: &[LinkStatus]) -> Vec<LinkOccurrence<'a>> {
-        self.ordinary()
-            .flat_map(|note| {
+    fn with_status(&self, statuses: &[LinkStatus]) -> Vec<ReferenceOccurrence<'a>> {
+        let mut rows = Vec::new();
+        for note in self.ordinary() {
+            rows.extend(
                 note.data
                     .links
                     .iter()
-                    .map(move |link| self.occurrence(note, link))
-            })
-            .filter(|row| statuses.contains(&row.status))
-            .collect()
+                    .map(|link| self.occurrence(note, link))
+                    .filter(|row| statuses.contains(&row.status))
+                    .map(ReferenceOccurrence::Inline),
+            );
+            let mut add = |id: &str, field| {
+                let (status, _, _) = self.targets.resolve(id, None);
+                if statuses.contains(&status) {
+                    rows.push(ReferenceOccurrence::Metadata {
+                        source: note.into(),
+                        field,
+                        target: LinkTarget::Note {
+                            id: id.into(),
+                            anchor: None,
+                        },
+                        status,
+                    });
+                }
+            };
+            for (index, id) in note.data.metadata.related.iter().enumerate() {
+                add(id, ReferenceField::Related { index });
+            }
+            for (name, value) in &note.data.properties {
+                for (i, id) in value.note_ids().enumerate() {
+                    let index = matches!(value, PropertyValue::List(_)).then_some(i);
+                    add(
+                        id,
+                        ReferenceField::Property {
+                            name: name.clone(),
+                            index,
+                        },
+                    );
+                }
+            }
+        }
+        rows
     }
 
     /// Find title and alias matches in literal prose. A candidate is always explicit.

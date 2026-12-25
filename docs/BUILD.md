@@ -186,7 +186,7 @@ Run the following commands with `mnemode --library PATH`. Use the full operation
 
 Review every member with `history show` and compare against the live sources before using the token. Restore rechecks the operation, local library, current paths and raw digests under the write lock. If the preview is stale, review a fresh one. An absent note, different creation time, unexpected home, duplicate identity or conflicting title stops the edit. For a structural restore, the current companion must match one of the recorded versions. Undo requires the saved result. For ordinary edits, undo and restore preserve other current header fields, stamp changed notes with a fresh modification time and print the new operation ID. A request that would change nothing leaves history alone and reports a conflict. The history viewer has no Markdown execution or rendering step.
 
-[Transfers](#extract-promote-and-refile), [merge and demotion](#merge-notes-and-demote-folders) require the exact opposite side of the group, including note paths, plus unchanged library structure and other referring sources. A transfer inverse restores the exact reviewed files, including their original modification times. The new group has its own save time. A withdrawn extraction has a before image and an absent saved image. View it with `history show OP ID --before`. Each transfer or reversal counts separately towards the revision limit so a matching restored image cannot hide the previous undo step.
+[Transfers](#extract-promote-and-refile), [merge and demotion](#merge-notes-and-demote-folders) and [repairs after purge](#repair-a-reference-after-purge) require the exact opposite side of the group, including note paths, plus unchanged library structure and other referring sources. Undo restores the exact reviewed files, including their original modification times. The new group has its own save time. A withdrawn extraction has a before image and an absent saved image. View it with `history show OP ID --before`. Each transfer or reversal counts separately towards the revision limit so a matching restored image cannot hide the previous undo step.
 
 This disposable example restores the first capture after a second save, then undoes the restore.
 
@@ -401,7 +401,7 @@ Open commands with F1, type the command name and press Enter. In lists, use Up a
 | Find and bookmark a note | Press Ctrl+P or run **Quick switcher**. Type a title, alias, abbreviation, path or full ID. Choose by virtual path when labels match. Use **Toggle bookmark** in a note and **Open bookmarks** to browse the list. An empty switcher lists recent notes. |
 | Insert or follow a stable link | Use **Insert link** at the cursor. Choose a note by path, then **Whole note** or a heading by line. **Follow link at cursor** opens the destination. **Edit link at cursor** offers target selection, removal or conversion to an unresolved topic as applicable. **Edit link label** controls fixed wording. |
 | Review backlinks, related notes and References | Use the named commands or the corresponding inspector sections. Backlinks list each source and its reference kinds. Select an inline occurrence to jump to its passage. **Add related note** and **Remove related** offer reciprocal choices when applicable. **Add external reference** edits title, URL and comment. Select an existing reference to edit it or clear its URL to remove it. URLs remain inert. |
-| Resolve a missing topic or repair a broken link | Use **Missing notes**, open a topic and choose **Resolve in…** on the occurrence to edit. Choose an existing target by path and select the whole note or a heading. **Create target note** makes a regular note, then the chooser can bind the occurrence. In **Broken links**, open a row to reach its source, choose a replacement, remove it or explicitly convert it to a topic. |
+| Resolve a missing topic or repair a broken link | Use **Missing notes**, open a topic and choose **Resolve in…** on the occurrence to edit. Choose an existing target by path and select the whole note or a heading. **Create target note** makes a regular note, then the chooser can bind the occurrence. In **Broken links**, select a passage, Related notes entry or typed field. [Repair one occurrence](#repair-a-reference-after-purge) or convert an inline link to a topic. |
 | Filter by tags | Use **Browse tags** to start with a tag. **Folder actions → Filter tags in this branch** scopes the choices to a subtree. From results, **Search options → Add tag filter** lists remaining tags and counts among matching notes. **Browse tags** also offers reviewed rename and merge operations. |
 | Search and save a query | Run **Search library**. Tab opens completions for query fields, folder paths, tags and supported predicate values. Select a completion with Enter, then press Enter again to run the query. Results show paths and snippets. **Search options** can rerun, edit, add a tag or save the query by name. Open **Saved searches** to run it again, or use **Search options** on the selected saved search to edit, rename or delete it. |
 | Trash, restore or purge a note | In the active note, run **Move note to Trash** and review the referring sources. **Open Trash** lists notes by former home and title. Open a row to restore with an optional destination and title, or review permanent removal and type the full ID. The purge form accepts an optional backup path. |
@@ -642,15 +642,15 @@ Undeclared property values remain in the Markdown source. `doctor` and `metadata
 
 ## Follow and edit stable links
 
-Run these commands with `mnemode --library PATH`. Results are JSON. Reads accept full IDs and unique ID prefixes. Choose a full destination ID for a write. Each occurrence gives its source ID, virtual and physical paths, source digest, byte span, line, Unicode scalar column and excerpt. Coordinates address the entire note file, start at zero and use an exclusive end byte.
+Run these commands with `mnemode --library PATH`. Results are JSON. Reads accept full IDs and unique ID prefixes. Choose a full destination ID for a write. Each occurrence gives its source ID, virtual and physical paths and source digest. Inline rows include a byte span, line, Unicode scalar column and excerpt. Metadata rows identify the field and list position where applicable. Coordinates address the entire note file, start at zero and use an exclusive end byte.
 
 | Command | Result |
 |---|---|
 | `link outgoing SOURCE` | Read each native link in source order. The result gives its display label, status and available destination. A section destination includes its heading range. |
 | `link backlinks ID` | Group inline occurrences, related entries and typed property fields by distinct ordinary source. A full ID also finds incoming references to a deleted target. |
 | `link missing` | Group title-only topics by normalized spelling and rank by occurrence count. Each group gives its source count and candidates with IDs and virtual paths. |
-| `link broken` | List native references to absent IDs or anchors and mark ambiguous identities or anchors as conflicted. |
-| `link trashed` | List references to notes in Trash. Restoration with the same ID makes those links usable again. |
+| `link broken` | List each inline, Related notes and typed note-property occurrence with an absent ID or missing anchor. Ambiguous identities or anchors appear as conflicted. |
+| `link trashed` | List all three kinds of references to notes in Trash. Restoration with the same ID makes those links usable again. |
 | `link mentions [SOURCE]` | Suggest literal prose matching a title or alias. The result gives the range and each matching destination. Code, links and metadata are excluded from this scan. |
 | `link source SOURCE` | Read the digest, body range and start byte of each heading in an active note. |
 | `link insert SOURCE BYTE ID --expect DIGEST` | Insert a stable link at a body position. |
@@ -658,6 +658,8 @@ Run these commands with `mnemode --library PATH`. Results are JSON. Reads accept
 | `link retarget SOURCE START END ID --expect DIGEST` | Change the target of an existing stable link and preserve any fixed label. |
 | `link remove SOURCE START END --expect DIGEST` | Remove the selected native link. |
 | `link to-topic SOURCE START END TEXT --expect DIGEST` | Convert the selected link to an explicitly unresolved topic. |
+| `link repair SOURCE OLD --related INDEX --remove --expect DIGEST` | Remove one broken Related notes entry. Substitute `--to NEW_ID` for `--remove` to retarget it. |
+| `link repair SOURCE OLD --property FIELD [--index INDEX] --to NEW_ID --expect DIGEST` | Retarget a broken note property. Supply the index for a list. Substitute `--remove` for `--to NEW_ID` to remove that occurrence. |
 | `link refresh [--expect TOKEN]` | Preview stale automatic labels in live notes and templates. Repeat with the returned token to write the group. |
 
 Use the span and digest shown for the selected occurrence. For a section destination, add `--heading BYTE --heading-expect TARGET_DIGEST` to insert, bind or retarget. Get both values from `link source ID`. The placement identifies one heading even if its title repeats. The first incoming section link adds its anchor in the same revision. A stale selection or preview requires fresh coordinates and a digest.
@@ -666,8 +668,24 @@ Following a topic displays the candidate paths. To start a new topic, use `note 
 
 Automatic labels display the live note or heading title. A title or heading rename changes only the target note. A subsequent body save or capture refreshes representable colon fallbacks in the saved note. Bulk refresh previews the exact replacements and can be undone through its revision. Fixed labels and unresolved or unavailable targets retain their authored text. If a replacement would change Markdown interpretation, an existing fallback is retained. A new automatic link can use the bare ID form in that context.
 
-Use `Snapshot::references` on an unfiltered `index::refresh` snapshot for reads. Use `Library::edit_link`, `preview_fallback_refresh` and `apply_fallback_refresh` for checked writes. The mention view searches contiguous source prose. A phrase split by Markdown markup or a line break is outside that view.
+Use `Snapshot::references` on an unfiltered `index::refresh` snapshot for reads. Use `Library::edit_link`, `Library::repair_reference`, `preview_fallback_refresh` and `apply_fallback_refresh` for checked writes. The mention view searches contiguous source prose. A phrase split by Markdown markup or a line break is outside that view.
 
+### Repair a reference after purge
+
+Run `mnemode --library PATH link broken`. Each row identifies one occurrence in an ordinary source note. Copy `source.id` as SOURCE, `source.digest` as DIGEST and `target.Note.id` as OLD. Use the full recorded ID even if another note now has the same title. For a replacement, inspect `note list --json` and choose the full ID of an active note outside Templates. A title match never rebinds a reference.
+
+| Selected row | Action after `mnemode --library PATH` |
+|---|---|
+| `field.kind` is `related` | `link repair SOURCE OLD --related INDEX --remove --expect DIGEST` |
+| `field.kind` is `property` and `field.index` is null | `link repair SOURCE OLD --property 'автор' --to NEW_ID --expect DIGEST` |
+| A list property with a numeric `field.index` | `link repair SOURCE OLD --property 'книги' --index INDEX --remove --expect DIGEST` |
+| Inline passage with `span` | Use `link retarget`, `link remove` or `link to-topic` above with the exact start and end. |
+
+For a property, substitute the exact `field.name`. Positions use the zero-based `field.index` in the original sequence, including entries that still resolve. Each metadata command accepts either `--remove` or `--to NEW_ID`. Removing a scalar unsets it. Removing the last list item leaves an empty list. A repair changes only the chosen direction. Use normal Related notes actions to add a reverse entry separately.
+
+**Keyboard** — Press F1, choose **Broken links** and press Enter on the source and field or passage. Check the recorded ID. For metadata, choose **Remove reference** and type `yes`, or **Choose replacement target**, select the note by path and ID, then confirm **Retarget to [ID]**. Press Esc to cancel before applying. Inline links also offer **Convert to unresolved topic**. Only this explicit conversion adds an item to **Missing notes**.
+
+Run `link broken` again after each edit. A metadata repair stops if the digest or field type changed, or if the old ID is active or in Trash. Use `doctor` to investigate conflicted identities. Check remaining sources with `link backlinks OLD`. A repeated ID may have several broken rows and one diagnostic per source and target. Use `history undo OP` with the returned `operation` or find it in `history list`. Repairs after purge use the [exact inverse checks](#inspect-and-restore-revisions).
 
 ## Edit related notes and external references
 
@@ -683,7 +701,7 @@ Use `mnemode --library PATH` before these commands. Notes accept full IDs and un
 
 Pass `--reciprocal` for Yes or `--one-way` for No. Without a flag or remembered answer, commands that need a choice ask on a terminal and return exit 2 in batch mode. Use `--remember` with an explicit choice, or answer the terminal follow-up, to save an answer for this library and action. An explicit flag overrides the remembered choice for the current run. If a preference write fails after the edit, the diagnostic identifies the committed revision.
 
-Related edits check both selected notes before writing. A target that disappears after selection or whose contents change produces exit 4. A target missing at selection produces exit 3. A changed list prints its revision ID, and a reciprocal edit that changes two lists puts both in one undo group. Repeating an edit with the same choice has no effect after the requested entries reach their intended state. `link backlinks TARGET` shows any remaining inline links, curated entries and typed note-property references, grouped by source.
+Related edits check both selected notes before writing. A target that disappears after selection or whose contents change produces exit 4. A target missing at selection produces exit 3. For an absent ID use [the reviewed repair command](#repair-a-reference-after-purge). A changed list prints its revision ID, and a reciprocal edit that changes two lists puts both in one undo group. Repeating an edit with the same choice has no effect after the requested entries reach their intended state. `link backlinks TARGET` shows any remaining inline links, curated entries and typed note-property references, grouped by source.
 
 For example, set one entry with a URL, title and optional comment:
 
@@ -803,6 +821,6 @@ Use full note IDs or unique prefixes. A preview counts distinct source notes acr
 
 In a terminal, `trash move NOTE` and `trash purge NOTE` show the preview and ask for confirmation. Press Enter or decline to cancel with exit code 130. Purge requires typing `purge` at the prompt. With `--backup`, the destination must be a new directory outside the selected library. The command saves and syncs the exact selected Markdown and its preview before purging. These copies may contain private text. See [full-library backup and restore](RECOVERY.md#back-up-and-restore-a-library) for a complete recovery copy.
 
-Moving a note clears its overview and default-template assignments. The Inbox note is required. Restore preserves the body, creation time, anchors and unknown fields. Restore into an available home without changing the title to recover the exact source bytes. Set folder roles again explicitly if needed. Links to the restored ID resolve again. After purge, `link broken` lists affected inline links and `link backlinks ID` can still inspect metadata references. Title-only links stay in `link missing` until explicitly resolved. Purge reserves removed IDs, leaves retained revisions readable and covers note Trash only.
+Moving a note clears its overview and default-template assignments. The Inbox note is required. Restore preserves the body, creation time, anchors and unknown fields. Restore into an available home without changing the title to recover the exact source bytes. Set folder roles again explicitly if needed. Links to the restored ID resolve again. After purge, [repair affected references](#repair-a-reference-after-purge) in `link broken` or **Broken links**. The list includes inline links, Related notes and typed note properties. Use `link backlinks ID` for a summary by source. Title-only links stay in `link missing` until explicitly resolved. Purge reserves removed IDs, leaves retained revisions readable and covers note Trash only.
 
 Managed-file counts describe the current library. `active_notes` includes templates, `trashed_notes` counts restorable sources and `retained_revisions` counts each group once if either image references the digest. The move preview lists files losing their last active reference in `move_to_trash`. Restore reports referenced bytes in `trash/files/` for [individual recovery](RECOVERY.md) and flags missing or damaged bytes. Purging a note preserves managed bytes and retained revisions.
