@@ -2,6 +2,18 @@
 
 The local x86-64 GNU/Linux artifact is a `tar.gz` containing one executable and the relative `mn` symlink. Install it under your own account. The commands below keep builds in separate directories and select one through a `current` symlink. Keep collections and backups outside the installation prefix.
 
+## Run the unpacked preview
+
+Extract the archive and open a terminal in the directory containing `bin` and `docs`. Run `./bin/mnemode` to open Home. For the [offline tour](manual.html), run `export PATH="$PWD/bin:$PATH"` in that terminal first. Keep your library outside the extracted folder. You can move the executable by itself. Keep both names together if you use the `mn` symlink.
+
+## Build a preview to share
+
+From the repository root on x86-64 GNU/Linux, run `./build.sh` with the build tools below, grep and diffutils. Cargo can download missing locked dependencies. After staging the crates, use `CARGO_NET_OFFLINE=true ./build.sh` to stay offline.
+
+Share the printed `.tar.gz` file from `target/dist/`. The adjacent `.sha256` file is optional for verification. The script builds the current working tree in release mode, reads the version from the executable, copies the guides and generates `docs/help.txt`. It verifies the extracted archive with a disposable library before replacing the same version’s preview. If a build fails, any previous archive is still an older build. Rebuild after source or documentation changes.
+
+Recipients need the runtime libraries below. Rust, Cargo and project sources are only needed for development. Some guides link to repository fixtures, tests and design records that are outside the archive. The versioned upgrade examples below use separate historical builds.
+
 ## Requirements
 
 Use an x86-64 Linux system with a UTF-8 locale. The executable needs the GNU loader, glibc and `libgcc_s.so.1`. On Debian these are provided by `libc6` and `libgcc-s1`. On Arch they are provided by `glibc` and `libgcc`. The basic install commands use Bash, GNU coreutils, tar and gzip. Use a UTF-8 terminal for Home. Capture, search and backups work headlessly after installation. SQLite with FTS5 is compiled into the executable.
@@ -134,13 +146,16 @@ For a future incompatible format, preserve the upgraded collection and its later
 
 ## Remove the installed builds
 
-Close running instances, then use the exact installed build directory names. The commands remove the selector, the installed executables and alias links, and empty installation directories. List only directories you installed. A directory with extra files stays in place. Keep the backup archives, the collection, the XDG config and state directories, and any external files. Remove the PATH line from your shell startup file if added.
+Close running instances, then use the exact installed build directory names. The commands remove the selector, the installed executables and alias links, and empty installation directories. Preview documentation moves to a directory named after the build under your home directory. Check that the destination is unused before starting. List only directories you installed. A directory with extra files stays in place. Keep the backup archives, the collection, the XDG config and state directories, and any external files. Remove the PATH line from your shell startup file if added.
 
 ```sh
 test -L "$prefix/current"
 rm -- "$prefix/current"
 for release in "$previous" "$candidate"; do
     rm -- "$prefix/$release/bin/mnemode" "$prefix/$release/bin/mn"
+    if [[ -d "$prefix/$release/docs" ]]; then
+        mv -T -- "$prefix/$release/docs" "$HOME/$release-docs"
+    fi
     rmdir -- "$prefix/$release/bin" "$prefix/$release"
 done
 rmdir -- "$prefix"

@@ -2,6 +2,8 @@
 
 Tasks **00–37** are complete on local master through `fbb08f3`. **Release on hold.** The [acceptance review](docs/RELEASE-REVIEW.md) found three failed and three unverified decisions. Start with [R01](tasks/R01.md) and follow R01–R06 in order. See the [planning handoff](sessions/release-plan.md). Task 38 waits for first-release acceptance. The F-series remains optional.
 
+The [preview distribution build](sessions/dist.md) is done. Run [`./build.sh`](docs/INSTALL.md#build-a-preview-to-share) to rebuild the archive.
+
 The [offline user manual](docs/manual.html) covers the Linux preview. See the [manual handoff](sessions/manual.md).
 
 The [Git setup handoff](sessions/git-setup.md) records the ignore rules and task branch workflow.

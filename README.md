@@ -2,6 +2,8 @@
 
 A terminal-first Markdown knowledge system. Capture a thought, give it structure over time and find it again without depending on a server.
 
+Run [`./build.sh`](docs/INSTALL.md#build-a-preview-to-share) on x86-64 GNU/Linux to create a tested archive with the app and offline documentation in `target/dist/`.
+
 Start with the [illustrated user manual](docs/manual.html). Open `docs/manual.html` in a browser for an offline walkthrough, shortcuts and recovery steps.
 
 The first offline workflow is verified. The CLI can create a format-v1 library, capture text to Inbox and retrieve its Markdown. The terminal editor autosaves Inbox after two idle seconds. It can [recover a draft or compare competing edits](docs/BUILD.md#recover-an-interrupted-edit). Use [history](docs/BUILD.md#inspect-and-restore-revisions) to review saved versions, undo a grouped edit or restore an earlier version as a new change. See the [build and smoke test guide](docs/BUILD.md), [architecture](decisions/ARCHITECTURE.md), [durable format](decisions/FORMAT.md) and [golden examples](examples/format-v1/README.md).

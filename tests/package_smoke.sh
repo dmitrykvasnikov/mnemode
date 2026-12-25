@@ -154,6 +154,9 @@ snapshot > before-uninstall.sha256
 rm -- "$prefix/current"
 for release in "$previous" "$candidate"; do
     rm -- "$prefix/$release/bin/mnemode" "$prefix/$release/bin/mn"
+    if [[ -d "$prefix/$release/docs" ]]; then
+        mv -T -- "$prefix/$release/docs" "$work/profile/$release-docs"
+    fi
     rmdir -- "$prefix/$release/bin" "$prefix/$release"
 done
 rmdir -- "$prefix"
