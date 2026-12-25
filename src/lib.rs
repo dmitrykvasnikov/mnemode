@@ -23,7 +23,7 @@ pub use app::{
 };
 pub use app::{BackupCounts, BackupManifest, restore_backup, verify_backup};
 pub use domain::ReferenceField;
-pub use error::Error;
+pub use error::{Error, TitleCollision};
 pub use format::companion::SavedSearch;
 pub use format::markdown;
 pub use format::note::{

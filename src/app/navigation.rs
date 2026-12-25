@@ -404,9 +404,12 @@ impl Library {
             return Err(Error::conflict("note changed since it was read"));
         }
         let title = title.unwrap_or(&entry.doc.title);
-        name_key(title).map_err(|detail| Error::invalid(None, detail))?;
-        if entry.doc.folder == folder && entry.doc.title == title {
-            return Ok(self.snapshot(entry));
+        let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
+        if entry.doc.folder == folder {
+            if entry.doc.title == title {
+                return Ok(self.snapshot(entry));
+            }
+            inventory.check_title(&companion, folder, &key, Some(base.id()))?;
         }
         let mut draft = CompanionDraft::new(&companion);
         if entry.doc.folder != folder

@@ -192,7 +192,7 @@ impl Library {
         };
         let title = title.unwrap_or(&entry.doc.title);
         let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
-        if inventory.check_title(home, &key).is_err() {
+        if inventory.check_title(&companion, home, &key, None).is_err() {
             return Err(Error::conflict(format!(
                 "title {title:?} already exists in {:?}. Choose --title, --folder or cancel",
                 companion.folder_path(home),

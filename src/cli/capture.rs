@@ -1,6 +1,6 @@
 use super::Failure;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
-use mnemode::{CaptureDestination, CaptureRequest, Error, Library, TemplateChoice};
+use mnemode::{CaptureDestination, CaptureRequest, Error, Library, MergeChoices, TemplateChoice};
 use std::io::{self, IsTerminal, Read, Write};
 
 pub(super) fn capture_command() -> Command {
@@ -39,6 +39,18 @@ pub(super) fn choices(command: Command) -> Command {
                 .help("Print a JSON preview and token"),
         )
         .arg(option("expect").help("Save the reviewed preview using its token"))
+        .arg(
+            option("merge-into")
+                .help("Review merging a new note into the full ID of the note that owns its title"),
+        )
+        .arg(
+            option("choose")
+                .num_args(2)
+                .action(ArgAction::Append)
+                .requires("merge-into")
+                .value_names(["FIELD", "SIDE"])
+                .help("Choose source or destination for a merge field"),
+        )
 }
 
 pub(super) fn template_command() -> Command {
@@ -213,6 +225,7 @@ fn run_request(
                     output,
                 );
             }
+            Err(Error::TitleCollision(_)) => {}
             result => {
                 result?;
             }
@@ -236,14 +249,53 @@ fn complete_request(
     request: CaptureRequest<'_>,
     output: &mut impl Write,
 ) -> Result<(), Failure> {
-    if args.get_flag("preview") {
+    if let Some(id) = get(args, "merge-into") {
+        let mut choices = MergeChoices::default();
+        super::navigation::choose_merge_fields(args, &mut choices)?;
+        if let Some(expected) = get(args, "expect") {
+            json_line(
+                output,
+                &library
+                    .apply_capture_merge(request, id, &choices, expected)
+                    .map_err(capture_failure)?,
+            )?;
+        } else if args.get_flag("preview") {
+            json_line(
+                output,
+                &library
+                    .preview_capture_merge(request, id, &choices)
+                    .map_err(capture_failure)?,
+            )?;
+        } else {
+            return Err(Failure::usage(
+                "Use --preview or apply a reviewed merge with --expect TOKEN",
+            ));
+        }
+    } else if args.get_flag("preview") {
         let preview = library.preview_capture(request).map_err(capture_failure)?;
         json_line(output, &preview)?;
     } else {
-        let captured = library
-            .capture_to(request, get(args, "expect"))
-            .map_err(capture_failure)?;
-        writeln!(output, "{}", captured.note.id())?;
+        let expected = get(args, "expect");
+        let id = match library.capture_to(request, expected) {
+            Err(Error::TitleCollision(collision))
+                if expected.is_none() && super::collision::interactive() =>
+            {
+                super::collision::resolve(
+                    collision,
+                    |title| {
+                        library
+                            .capture_to(request.with_title(title), None)
+                            .map(|saved| saved.note.id().into())
+                    },
+                    |target, choices| library.preview_capture_merge(request, &target.id, choices),
+                    |target, choices, expected| {
+                        library.apply_capture_merge(request, &target.id, choices, expected)
+                    },
+                )?
+            }
+            result => result.map_err(capture_failure)?.note.id().to_owned(),
+        };
+        writeln!(output, "{id}")?;
     }
     Ok(())
 }

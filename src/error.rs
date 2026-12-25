@@ -3,10 +3,35 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The existing note competing for a folder-local title.
+#[derive(Clone, Debug)]
+pub struct TitleCollision {
+    pub id: String,
+    pub folder_path: String,
+    pub title: String,
+    pub digest: String,
+    pub can_merge: bool,
+}
+
+impl fmt::Display for TitleCollision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "title already exists in {:?}: {:?} [{}]. Choose a different title",
+            self.folder_path, self.title, self.id
+        )?;
+        if self.can_merge {
+            f.write_str(", review an explicit merge")?;
+        }
+        f.write_str(", or cancel")
+    }
+}
+
 /// An operation failure with the affected path, when known.
 #[derive(Debug)]
 pub enum Error {
     Cancelled,
+    TitleCollision(Box<TitleCollision>),
     ClipboardRequired,
     Query {
         /// Zero-based, half-open Unicode scalar offsets in the query.
@@ -62,6 +87,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TitleCollision(collision) => collision.fmt(f),
             Self::Cancelled => f.write_str("index rebuild cancelled"),
             Self::ClipboardRequired => f.write_str("This template requires clipboard text."),
             Self::Query { range, detail } => {

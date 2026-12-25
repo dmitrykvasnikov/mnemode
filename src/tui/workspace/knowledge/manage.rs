@@ -88,6 +88,8 @@ pub(in crate::tui) enum Action {
     SetOverview(String, Option<String>),
     FolderTags(String),
     NoteField(String, Field),
+    RetryTitle(Version),
+    MergeTitle(Version, Box<mnemode::TitleCollision>),
     RelatedAdd(String),
     RelatedRemove(String, String),
     ApplyRelated(Rc<RelatedEdit>, RelatedAction, bool, bool),
@@ -289,6 +291,27 @@ impl Workspace {
                 let path = folder(self.library(), &id)?.path;
                 self.folder_tag_search(&path)?;
             }
+            Action::RetryTitle(source) => self.form(
+                "Choose a different title",
+                [("Title", String::new())],
+                super::Submit::Manage(Submit::Field(source, Field::Title)),
+            ),
+            Action::MergeTitle(source, collision) => {
+                let base = source.read(self.library())?;
+                self.review_merge(
+                    &Jump {
+                        id: base.id().into(),
+                        digest: digest(&base),
+                        at: 0,
+                    },
+                    &Jump {
+                        id: collision.id,
+                        digest: collision.digest,
+                        at: 0,
+                    },
+                    mnemode::MergeChoices::default(),
+                )?;
+            }
             Action::NoteField(id, field) => self.note_field(&id, field)?,
             Action::RelatedAdd(id) => {
                 let source = Version::new(&self.library().read_note(&id)?);
@@ -432,7 +455,29 @@ impl Workspace {
                 let base = version.read(self.library())?;
                 let text = values[0];
                 match field {
-                    Field::Title => self.library().move_note(&base, base.folder(), Some(text))?,
+                    Field::Title => {
+                        match self.library().move_note(&base, base.folder(), Some(text)) {
+                            Err(Error::TitleCollision(collision)) => {
+                                let heading = format!(
+                                    "Title already exists · {} · {} [{}]",
+                                    collision.folder_path, collision.title, collision.id
+                                );
+                                let mut rows = vec![row(
+                                    "Choose a different title",
+                                    Action::RetryTitle(version.clone()),
+                                )];
+                                if collision.can_merge {
+                                    rows.push(row(
+                                        "Review explicit merge",
+                                        Action::MergeTitle(version.clone(), collision),
+                                    ));
+                                }
+                                self.menu(heading, rows);
+                                return Ok(());
+                            }
+                            result => result?,
+                        }
+                    }
                     Field::Move => self.library().move_note(&base, text, nonempty(values[1]))?,
                     Field::Aliases => self
                         .library()

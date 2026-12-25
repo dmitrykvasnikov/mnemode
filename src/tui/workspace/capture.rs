@@ -2,8 +2,8 @@ use super::{
     Content, DataCursor, Overlay, Position, Row, Target, View, Workspace, actions::edit_input,
 };
 use mnemode::{
-    CaptureDestination, CapturePreview, CaptureRequest, Captured, Error, TemplateChoice,
-    markdown::SourceMap,
+    CaptureDestination, CapturePreview, CaptureRequest, Captured, Error, MergeChoices,
+    TemplateChoice, TitleCollision, markdown::SourceMap,
 };
 use ratatui::{
     Frame,
@@ -29,7 +29,8 @@ pub(in crate::tui) enum Command {
     QuickTarget,
 }
 
-pub(super) struct Dialog {
+#[derive(Clone)]
+pub(in crate::tui) struct Dialog {
     command: Command,
     fields: Vec<(&'static str, String)>,
     selected: usize,
@@ -37,6 +38,7 @@ pub(super) struct Dialog {
     clipboard_needed: bool,
     source: Option<String>,
     preview: Option<CapturePreview>,
+    pub(super) collision: Option<Box<TitleCollision>>,
     scroll: u16,
 }
 
@@ -68,11 +70,12 @@ impl Dialog {
             clipboard_needed: false,
             source: None,
             preview: None,
+            collision: None,
             scroll: 0,
         }
     }
 
-    fn request(&self) -> CaptureRequest<'_> {
+    pub(super) fn request(&self) -> CaptureRequest<'_> {
         use Command::*;
         let value = |key| {
             self.fields
@@ -104,7 +107,13 @@ impl Dialog {
     }
 
     pub(super) fn help(&self) -> &'static str {
-        if self.preview.is_some() {
+        if let Some(collision) = &self.collision {
+            if collision.can_merge {
+                "r Different title   m Review merge   Esc Cancel"
+            } else {
+                "r Different title   Esc Cancel"
+            }
+        } else if self.preview.is_some() {
             "Enter Save   Backspace Edit   ↑/↓ Scroll   Esc Cancel"
         } else if self.clipboard_needed {
             "Ctrl+B Read template clipboard   Enter Preview   Esc Cancel"
@@ -127,6 +136,24 @@ impl Dialog {
 
     pub(super) fn render(&self, frame: &mut Frame, area: Rect, message: &str) -> Line<'static> {
         frame.render_widget(Clear, area);
+        if let Some(collision) = &self.collision {
+            let [heading, info, _] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(3),
+                Constraint::Fill(1),
+            ])
+            .areas(area);
+            frame.render_widget(Line::from("Title already exists").bold(), heading);
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Existing note · {} · {} [{}]",
+                    collision.folder_path, collision.title, collision.id
+                ))
+                .wrap(Wrap { trim: false }),
+                info,
+            );
+            return Line::from(message.to_owned());
+        }
         if let Some(preview) = &self.preview {
             let [heading, description, markdown] = Layout::vertical([
                 Constraint::Length(1),
@@ -280,13 +307,18 @@ impl Workspace {
         };
         match self.library().capture_to(request, None) {
             Ok(captured) => self.show_capture(captured),
-            Err(Error::ClipboardRequired) => {
+            Err(error @ (Error::ClipboardRequired | Error::TitleCollision(_))) => {
                 let mut dialog = Dialog::new(Command::Note);
                 dialog.fields[1].1 = title.into();
                 dialog.fields[2].1 = folder.unwrap_or_default().into();
-                dialog.clipboard_needed = true;
+                match error {
+                    Error::TitleCollision(collision) => dialog.collision = Some(collision),
+                    _ => {
+                        dialog.clipboard_needed = true;
+                        self.message = error.to_string();
+                    }
+                }
                 self.overlay = Some(Overlay::Capture(Box::new(dialog)));
-                self.message = Error::ClipboardRequired.to_string();
             }
             Err(error) => return Err(error),
         }
@@ -317,6 +349,11 @@ impl Workspace {
         match result {
             Ok(true) => return,
             Ok(false) => {}
+            Err(Error::TitleCollision(collision)) => {
+                dialog.preview = None;
+                dialog.collision = Some(collision);
+                self.message.clear();
+            }
             Err(error) => self.message = format!("Capture failed. {error}"),
         }
         self.overlay = Some(Overlay::Capture(dialog));
@@ -327,6 +364,29 @@ impl Workspace {
             Event::Key(key) => Some(*key),
             _ => None,
         };
+        if let Some(collision) = &dialog.collision {
+            match key.map(|key| (key.code, key.modifiers)) {
+                Some((KeyCode::Char('r'), KeyModifiers::NONE)) => {
+                    dialog.collision = None;
+                    dialog.selected = dialog
+                        .fields
+                        .iter()
+                        .position(|(label, _)| *label == TITLE)
+                        .expect("capture with a note title");
+                    dialog.fields[dialog.selected].1.clear();
+                    self.message.clear();
+                }
+                Some((KeyCode::Char('m'), KeyModifiers::NONE)) if collision.can_merge => {
+                    self.review_capture_merge(
+                        std::rc::Rc::new(dialog.clone()),
+                        MergeChoices::default(),
+                    )?;
+                    return Ok(true);
+                }
+                _ => {}
+            }
+            return Ok(false);
+        }
         if let Some(preview) = &dialog.preview {
             match key.map(|key| key.code) {
                 Some(KeyCode::Enter) => {

@@ -23,3 +23,11 @@ bin/mnemode --library "$library" show | grep -F 'Проверка сборки' 
 bin/mn --library "$library" find 'проверка' | grep -F 'Проверка' >/dev/null
 bin/mn link repair --help | grep -F -- '--related' >/dev/null
 grep -F 'link repair SOURCE OLD' docs/BUILD.md >/dev/null
+bin/mn note new --help | grep -F -- '--merge-into' >/dev/null
+bin/mn --library "$library" note new Проба --text первая >/dev/null
+code=0
+printf '%s\n' 'вторая' | bin/mn --library "$library" capture --note --title ПРОБА >collision.out 2>collision.err || code=$?
+test "$code" -eq 4
+test ! -s collision.out
+grep -F '/Inbox' collision.err | grep -F 'Проба' >/dev/null
+grep -F -- '--merge-into' docs/BUILD.md >/dev/null

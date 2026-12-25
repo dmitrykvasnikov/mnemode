@@ -41,7 +41,7 @@ pub struct CaptureRequest<'a> {
     pub clipboard: Option<&'a str>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CapturePreview {
     pub expected: String,
     pub target: Option<String>,
@@ -67,12 +67,45 @@ pub struct TemplateInfo {
     pub destination: Option<String>,
 }
 
-struct Plan {
-    preview: CapturePreview,
-    folder: String,
-    body: String,
+pub(super) struct Plan {
+    pub(super) preview: CapturePreview,
+    pub(super) folder: String,
+    pub(super) body: String,
     target: Option<usize>,
-    template: Option<usize>,
+    pub(super) template: Option<usize>,
+}
+
+impl Plan {
+    fn check_title(&self, companion: &Companion, inventory: &Inventory) -> Result<(), Error> {
+        if self.target.is_none() {
+            inventory.check_title(
+                companion,
+                &self.folder,
+                &name_key(&self.preview.title).map_err(|detail| Error::invalid(None, detail))?,
+                None,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl<'a> CaptureRequest<'a> {
+    pub fn with_title(self, title: &'a str) -> Self {
+        let destination = match self.destination {
+            CaptureDestination::NewNote {
+                folder, template, ..
+            } => CaptureDestination::NewNote {
+                title: Some(title),
+                folder,
+                template,
+            },
+            other => other,
+        };
+        Self {
+            destination,
+            ..self
+        }
+    }
 }
 
 impl Library {
@@ -209,9 +242,9 @@ impl Library {
     pub fn preview_capture(&self, request: CaptureRequest<'_>) -> Result<CapturePreview, Error> {
         let (_, _guard, companion, inventory) = self.scan(false)?;
         inventory.validate_ids(&companion)?;
-        Ok(self
-            .plan_capture(request, &companion, &inventory, &now()?)?
-            .preview)
+        let plan = self.plan_capture(request, &companion, &inventory, &now()?)?;
+        plan.check_title(&companion, &inventory)?;
+        Ok(plan.preview)
     }
 
     pub fn capture_to(
@@ -219,20 +252,10 @@ impl Library {
         request: CaptureRequest<'_>,
         expected: Option<&str>,
     ) -> Result<Captured, Error> {
-        let timestamp = if let Some(expected) = expected {
-            let at = expected
-                .split_once('/')
-                .map(|(at, _)| at)
-                .filter(|at| {
-                    OffsetDateTime::parse(at, &Rfc3339).is_ok_and(|time| time.offset().is_utc())
-                })
-                .ok_or_else(|| Error::conflict("invalid capture preview token"))?;
-            at.to_owned()
-        } else {
-            now()?
-        };
+        let timestamp = capture_time(expected)?;
         let (root, _guard, companion, mut inventory) = self.scan(true)?;
         let plan = self.plan_capture(request, &companion, &inventory, &timestamp)?;
+        plan.check_title(&companion, &inventory)?;
         if expected.is_some_and(|expected| expected != plan.preview.expected) {
             return Err(Error::conflict(
                 "capture preview changed; preview again before saving",
@@ -281,7 +304,7 @@ impl Library {
         })
     }
 
-    fn plan_capture(
+    pub(super) fn plan_capture(
         &self,
         request: CaptureRequest<'_>,
         companion: &Companion,
@@ -334,10 +357,7 @@ impl Library {
                 None if source.is_some() => source.unwrap().doc.title.clone(),
                 None => return Err(Error::invalid(None, "enter capture text or a note title")),
             };
-            inventory.check_title(
-                folder,
-                &name_key(&title).map_err(|detail| Error::invalid(None, detail))?,
-            )?;
+            name_key(&title).map_err(|detail| Error::invalid(None, detail))?;
             let mut expanded = String::new();
             if let Some(entry) = source {
                 (expanded, cursor) = expand(
@@ -432,6 +452,20 @@ impl Library {
                     .expect("template in inventory")
             }),
         })
+    }
+}
+
+pub(super) fn capture_time(expected: Option<&str>) -> Result<String, Error> {
+    match expected {
+        Some(expected) => expected
+            .split_once('/')
+            .map(|(at, _)| at)
+            .filter(|at| {
+                OffsetDateTime::parse(at, &Rfc3339).is_ok_and(|time| time.offset().is_utc())
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| Error::conflict("invalid capture preview token")),
+        None => now(),
     }
 }
 

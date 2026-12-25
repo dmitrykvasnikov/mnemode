@@ -644,7 +644,7 @@ impl From<Error> for Failure {
             Error::Cancelled => 130,
             Error::Query { .. } => 2,
             Error::Missing { .. } => 3,
-            Error::Conflict { .. } => 4,
+            Error::Conflict { .. } | Error::TitleCollision(_) => 4,
             Error::Io { source, .. } if source.kind() == io::ErrorKind::NotFound => 3,
             _ => 1,
         };
@@ -666,6 +666,7 @@ impl From<io::Error> for Failure {
 mod attachments;
 mod backup;
 mod capture;
+mod collision;
 mod discovery;
 mod export;
 mod find;

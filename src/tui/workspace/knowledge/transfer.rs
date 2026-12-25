@@ -1,5 +1,9 @@
 use super::*;
-use mnemode::{MergeChoices, MergeOverview, MergeSide, Transfer, TransferRange};
+use crate::tui::workspace::capture::Dialog as CaptureDialog;
+use mnemode::{
+    AppliedTransfer, MergeChoices, MergeOverview, MergePreview, MergeSide, Transfer, TransferRange,
+};
+use std::rc::Rc;
 
 #[derive(Clone)]
 pub(in crate::tui) enum Action {
@@ -8,6 +12,9 @@ pub(in crate::tui) enum Action {
     Apply(String, Transfer, String),
     ReviewMerge(Jump, Jump, MergeChoices),
     ApplyMerge(String, String, MergeChoices, String),
+    ReviewCaptureMerge(Rc<CaptureDialog>, MergeChoices),
+    ApplyCaptureMerge(Rc<CaptureDialog>, MergeChoices, String, Vec<String>),
+    BackToCapture(Rc<CaptureDialog>),
     Undo(String),
 }
 
@@ -173,7 +180,7 @@ impl Workspace {
         self.review_merge(source, &dest, MergeChoices::default())
     }
 
-    fn review_merge(
+    pub(super) fn review_merge(
         &mut self,
         source: &Jump,
         dest: &Jump,
@@ -186,77 +193,47 @@ impl Workspace {
             return Err(invalid("A selected note changed. Choose the notes again."));
         }
         self.check_participants(&preview.affected)?;
-        let review = |choices| Action::ReviewMerge(source.clone(), dest.clone(), choices);
-        let mut rows = vec![
-            if preview.conflicts.iter().all(|field| field.choice.is_some()) {
-                row(
-                    "Apply reviewed merge",
-                    Action::ApplyMerge(
-                        source.id.clone(),
-                        dest.id.clone(),
-                        choices.clone(),
-                        preview.expected,
-                    ),
-                )
-            } else {
-                Row::text("Choose a value for every conflicting field")
-            },
-        ];
-        rows.extend([
-            Row::text(format!(
-                "Source → Trash · {} · {} [{}]",
-                preview.source.folder_path, preview.source.title, source.id
-            )),
-            Row::text(format!(
-                "Keep destination · {} · {} [{}]",
-                preview.destination.folder_path, preview.destination.title, dest.id
-            )),
-        ]);
-        for conflict in preview.conflicts {
-            let selection = match conflict.choice {
-                Some(MergeSide::Source) => "source selected",
-                Some(MergeSide::Destination) => "destination selected",
-                None => "choose a value",
-            };
-            rows.push(Row::text(format!("{} · {selection}", conflict.field)));
-            for (side, label, value) in [
-                (MergeSide::Source, "Source", conflict.source),
-                (MergeSide::Destination, "Destination", conflict.destination),
-            ] {
-                let mut next = choices.clone();
-                next.fields.insert(conflict.field.clone(), side);
-                rows.push(row(format!("Use {label} · {value}"), review(next)));
-            }
+        let apply = Action::ApplyMerge(
+            source.id.clone(),
+            dest.id.clone(),
+            choices.clone(),
+            preview.expected.clone(),
+        );
+        let rows = merge_rows(preview, choices, apply, |choices| {
+            Action::ReviewMerge(source.clone(), dest.clone(), choices)
+        });
+        self.menu("Review merge", rows);
+        Ok(())
+    }
+
+    pub(in crate::tui::workspace) fn review_capture_merge(
+        &mut self,
+        dialog: Rc<CaptureDialog>,
+        choices: MergeChoices,
+    ) -> Result<(), Error> {
+        let target = dialog.collision.as_ref().expect("capture collision");
+        let preview =
+            self.library()
+                .preview_capture_merge(dialog.request(), &target.id, &choices)?;
+        if preview.destination.digest != target.digest {
+            return Err(invalid(
+                "The existing note changed. Return to the form or cancel.",
+            ));
         }
-        for (overview, label) in [
-            (MergeOverview::Keep, "Keep destination overview designation"),
-            (MergeOverview::Set, "Make destination the folder overview"),
-            (
-                MergeOverview::Clear,
-                "Clear destination overview designation",
-            ),
-        ] {
-            if choices.overview == overview {
-                rows.push(Row::text(format!("Selected · {label}")));
-            } else {
-                let next = MergeChoices {
-                    overview,
-                    ..choices.clone()
-                };
-                rows.push(row(label, review(next)));
-            }
-        }
-        rows.extend(preview.companion_changes.into_iter().map(Row::text));
-        for (old, new) in preview.anchors {
-            rows.push(Row::text(format!("#{old} → #{new}")));
-        }
-        for (id, count) in preview.inline_referrers {
-            rows.push(Row::text(format!("Redirect {count} link(s) in {id}")));
-        }
-        for (id, fields) in preview.metadata_referrers {
-            rows.push(Row::text(format!("Redirect {} in {id}", fields.join(", "))));
-        }
-        rows.extend(preview.markdown.lines().map(Row::text));
+        self.check_participants(&preview.affected)?;
+        let apply = Action::ApplyCaptureMerge(
+            dialog.clone(),
+            choices.clone(),
+            preview.expected.clone(),
+            preview.affected.clone(),
+        );
+        let mut rows = merge_rows(preview, choices, apply, |choices| {
+            Action::ReviewCaptureMerge(dialog.clone(), choices)
+        });
+        rows.insert(
+            1,
+            row("Back to title choices", Action::BackToCapture(dialog)),
+        );
         self.menu("Review merge", rows);
         Ok(())
     }
@@ -357,17 +334,38 @@ impl Workspace {
                 let saved = self
                     .library()
                     .apply_merge(&source, &dest, &choices, &expected)?;
-                self.transfers.push(saved.operation);
-                self.reload_transfer();
-                let note = self.library().read_note(&dest)?;
-                let cursor = SourceMap::new(note.body())
-                    .position(saved.offset)
-                    .map(|p| DataCursor(p.line, p.column));
-                self.visit(note, cursor, None);
+                self.finish_merge(saved)?;
                 if let Some(id) = self.note_id(&source) {
                     self.remove(id);
                 }
                 self.message = "Merge saved · source moved to Trash".into();
+            }
+            Action::ReviewCaptureMerge(dialog, choices) => {
+                if let Err(error) = self.review_capture_merge(dialog.clone(), choices) {
+                    self.restore_capture_collision(&dialog);
+                    return Err(error);
+                }
+            }
+            Action::BackToCapture(dialog) => self.restore_capture_collision(&dialog),
+            Action::ApplyCaptureMerge(dialog, choices, expected, affected) => {
+                let target = dialog.collision.as_ref().expect("capture collision");
+                match self.check_participants(&affected).and_then(|()| {
+                    self.library().apply_capture_merge(
+                        dialog.request(),
+                        &target.id,
+                        &choices,
+                        &expected,
+                    )
+                }) {
+                    Ok(saved) => {
+                        self.finish_merge(saved)?;
+                        self.message = "Merge saved".into();
+                    }
+                    Err(error) => {
+                        self.restore_capture_collision(&dialog);
+                        return Err(error);
+                    }
+                }
             }
             Action::Apply(id, transfer, expected) => {
                 let saved = self.library().apply_transfer(&id, &transfer, &expected)?;
@@ -403,6 +401,21 @@ impl Workspace {
         Ok(())
     }
 
+    fn restore_capture_collision(&mut self, dialog: &CaptureDialog) {
+        self.overlay = Some(Overlay::Capture(Box::new(dialog.clone())));
+    }
+
+    fn finish_merge(&mut self, saved: AppliedTransfer) -> Result<(), Error> {
+        self.transfers.push(saved.operation);
+        self.reload_transfer();
+        let note = self.library().read_note(&saved.destination)?;
+        let cursor = SourceMap::new(note.body())
+            .position(saved.offset)
+            .map(|p| DataCursor(p.line, p.column));
+        self.visit(note, cursor, None);
+        Ok(())
+    }
+
     pub(super) fn reload_transfer(&mut self) {
         let library = self.library.as_ref().unwrap();
         for buffer in self.buffers.values_mut() {
@@ -415,4 +428,83 @@ impl Workspace {
         }
         self.refresh_view();
     }
+}
+
+fn merge_rows(
+    preview: MergePreview,
+    choices: MergeChoices,
+    apply: Action,
+    review: impl Fn(MergeChoices) -> Action,
+) -> Vec<Row> {
+    let mut rows = vec![
+        if preview.conflicts.iter().all(|field| field.choice.is_some()) {
+            row("Apply reviewed merge", apply)
+        } else {
+            Row::text("Choose a value for every conflicting field")
+        },
+    ];
+    let source = if preview.source.id.is_empty() {
+        format!(
+            "Proposed note · {} · {}",
+            preview.source.folder_path, preview.source.title
+        )
+    } else {
+        format!(
+            "Source → Trash · {} · {} [{}]",
+            preview.source.folder_path, preview.source.title, preview.source.id
+        )
+    };
+    rows.extend([
+        Row::text(source),
+        Row::text(format!(
+            "Keep destination · {} · {} [{}]",
+            preview.destination.folder_path, preview.destination.title, preview.destination.id,
+        )),
+    ]);
+    for conflict in preview.conflicts {
+        let selection = match conflict.choice {
+            Some(MergeSide::Source) => "source selected",
+            Some(MergeSide::Destination) => "destination selected",
+            None => "choose a value",
+        };
+        rows.push(Row::text(format!("{} · {selection}", conflict.field)));
+        for (side, label, value) in [
+            (MergeSide::Source, "Source", conflict.source),
+            (MergeSide::Destination, "Destination", conflict.destination),
+        ] {
+            let mut next = choices.clone();
+            next.fields.insert(conflict.field.clone(), side);
+            rows.push(row(format!("Use {label} · {value}"), review(next)));
+        }
+    }
+    for (overview, label) in [
+        (MergeOverview::Keep, "Keep destination overview designation"),
+        (MergeOverview::Set, "Make destination the folder overview"),
+        (
+            MergeOverview::Clear,
+            "Clear destination overview designation",
+        ),
+    ] {
+        if choices.overview == overview {
+            rows.push(Row::text(format!("Selected · {label}")));
+        } else {
+            let next = MergeChoices {
+                overview,
+                ..choices.clone()
+            };
+            rows.push(row(label, review(next)));
+        }
+    }
+    rows.extend(preview.companion_changes.into_iter().map(Row::text));
+    for (old, new) in preview.anchors {
+        rows.push(Row::text(format!("#{old} → #{new}")));
+    }
+    for (id, count) in preview.inline_referrers {
+        rows.push(Row::text(format!("Redirect {count} link(s) in {id}")));
+    }
+    for (id, fields) in preview.metadata_referrers {
+        rows.push(Row::text(format!("Redirect {} in {id}", fields.join(", "))));
+    }
+    rows.extend(preview.markdown.lines().map(Row::text));
+    rows
 }

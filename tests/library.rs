@@ -297,7 +297,7 @@ fn title_comparison_and_rename_collision_are_folder_local() {
     let alias = "STRASSE Е\u{308}Ж Cafe\u{301}";
     assert!(matches!(
         library.create_note(alias, None, ""),
-        Err(Error::Conflict { .. })
+        Err(Error::TitleCollision(_))
     ));
     let note = library.read_note("t2j7v4p6").unwrap();
     let rename = NoteEdit {
@@ -306,7 +306,7 @@ fn title_comparison_and_rename_collision_are_folder_local() {
     };
     assert!(matches!(
         library.edit_note(&note, rename),
-        Err(Error::Conflict { .. })
+        Err(Error::TitleCollision(_))
     ));
     assert_eq!(fixture.bytes(STUDY), note.source().as_bytes());
     assert_eq!(

@@ -2,6 +2,8 @@
 
 Run `mnemode --help` for the command list, `mnemode note edit --help` for an operation's options and `mnemode --version` for the package version. Use `--library PATH` to select the working library for that invocation. A bare terminal invocation opens Home and offers to create or open a library. With `--library PATH`, it opens Home in that library. The [Linux package](INSTALL.md) supplies `mn` as a short name for the same executable.
 
+For a duplicate note title, see [resolve a title collision](BUILD.md#resolve-a-title-collision) for retries, merge review and batch commands.
+
 ## Start with a separate demo library
 
 From the repository root, build using the [offline prerequisites](BUILD.md#prepare-the-build-environment). This example runs in a subshell with fresh configuration, cache and state directories. The setup script accepts an explicit executable and a fresh destination. It seeds a reading note, a task, a tag and an Inbox link.

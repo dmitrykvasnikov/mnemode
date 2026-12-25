@@ -45,7 +45,7 @@ pub use trash::{
 };
 
 use crate::{
-    Error,
+    Error, TitleCollision,
     domain::{allocate_short_id, digest, name_key, random_hex_id, slug, valid_short_id},
     format::{
         companion::Companion,
@@ -424,7 +424,7 @@ impl Library {
             source,
         } = new;
         let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
-        inventory.check_title(folder, &key)?;
+        inventory.check_title(companion, folder, &key, None)?;
         inventory.reserve_retained(root)?;
         let id = match reserved {
             Some(id) if inventory.reserves(id, companion) => {
@@ -540,12 +540,13 @@ impl Library {
             }
             current.push((entry, *edit));
         }
-        self.publish_edits(root, &inventory, current, mode)
+        self.publish_edits(root, companion, &inventory, current, mode)
     }
 
     fn publish_edits(
         &self,
         root: &Directory,
+        companion: &Companion,
         remaining: &Inventory,
         current: Vec<(Entry, NoteEdit<'_>)>,
         mode: EditMode<'_>,
@@ -580,7 +581,7 @@ impl Library {
                 .or(edit.body)
                 .unwrap_or_else(|| entry.doc.body());
             let key = name_key(title).map_err(|detail| Error::invalid(None, detail))?;
-            remaining.check_title(&entry.doc.folder, &key)?;
+            remaining.check_title(companion, &entry.doc.folder, &key, Some(&entry.doc.id))?;
             if !names.insert((entry.doc.folder.clone(), key)) {
                 return Err(Error::conflict("duplicate folder-local title in edit"));
             }
@@ -853,16 +854,34 @@ impl Inventory {
         Ok(index)
     }
 
-    fn check_title(&self, folder: &str, key: &str) -> Result<(), Error> {
-        if let Some(entry) = self
-            .active
-            .iter()
-            .find(|entry| entry.doc.folder == folder && entry.doc.title_key == key)
-        {
-            return Err(Error::conflict(format!(
-                "title already exists in this folder at {}",
-                entry.path.display()
-            )));
+    fn check_title(
+        &self,
+        companion: &Companion,
+        folder: &str,
+        key: &str,
+        source: Option<&str>,
+    ) -> Result<(), Error> {
+        let mut matches = self.active.iter().filter(|entry| {
+            entry.doc.folder == folder
+                && entry.doc.title_key == key
+                && Some(entry.doc.id.as_str()) != source
+        });
+        if let Some(entry) = matches.next() {
+            if matches.next().is_some() {
+                return Err(Error::conflict(format!(
+                    "multiple existing notes claim this title in {:?}; resolve those duplicates first",
+                    companion.folder_path(folder)
+                )));
+            }
+            self.lookup_index(&entry.doc.id, companion)?;
+            return Err(Error::TitleCollision(Box::new(TitleCollision {
+                id: entry.doc.id.clone(),
+                folder_path: companion.folder_path(folder),
+                title: entry.doc.title.clone(),
+                digest: crate::domain::checksum(entry.doc.source.as_bytes()),
+                can_merge: !companion.template_folders.contains(folder)
+                    && source != Some(companion.inbox_note.as_str()),
+            })));
         }
         Ok(())
     }

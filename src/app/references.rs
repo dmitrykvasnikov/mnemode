@@ -337,7 +337,13 @@ impl Library {
                 };
                 let updated = patch(body, std::slice::from_ref(&change))?;
                 validate_link(&markdown, existing, &updated, &change, expected.as_ref())?;
-                return self.publish_link(&root, &inventory, source, updated, None, mode);
+                return self.publish_link(
+                    (&root, &companion, &inventory),
+                    source,
+                    updated,
+                    None,
+                    mode,
+                );
             }
             LinkEdit::Insert(choice) if span.is_empty() => (choice, false, true),
             LinkEdit::Insert(_) => {
@@ -557,8 +563,7 @@ impl Library {
             inventory.active.push(target);
         }
         self.publish_link(
-            &root,
-            &inventory,
+            (&root, &companion, &inventory),
             source,
             updated_source,
             updated_target,
@@ -568,8 +573,7 @@ impl Library {
 
     fn publish_link(
         &self,
-        root: &Directory,
-        inventory: &Inventory,
+        context: (&Directory, &Companion, &Inventory),
         source: Entry,
         body: String,
         target: Option<(Entry, String)>,
@@ -592,7 +596,8 @@ impl Library {
                 },
             )
         }));
-        self.publish_edits(root, inventory, edits, mode)
+        let (root, companion, inventory) = context;
+        self.publish_edits(root, companion, inventory, edits, mode)
     }
 
     /// Show all changes a bulk fallback refresh would make to live sources.
@@ -604,7 +609,7 @@ impl Library {
 
     /// Recompute and compare the plan under the library write lock.
     pub fn apply_fallback_refresh(&self, expected: &str) -> Result<ChangeSet, Error> {
-        let (root, _guard, _, mut inventory) = self.scan(true)?;
+        let (root, _guard, companion, mut inventory) = self.scan(true)?;
         let (preview, bodies) = self.plan_fallbacks(&root, &inventory)?;
         if expected != preview.expected {
             return Err(Error::conflict(
@@ -622,7 +627,7 @@ impl Library {
                 (entry, NoteEdit { title: None, body })
             })
             .collect();
-        self.publish_edits(&root, &inventory, edits, EditMode::Exact)
+        self.publish_edits(&root, &companion, &inventory, edits, EditMode::Exact)
     }
 
     fn plan_fallbacks(

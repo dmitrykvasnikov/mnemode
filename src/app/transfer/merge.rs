@@ -1,4 +1,7 @@
-use super::{AppliedTransfer, Choices, Inventory, Library, entry_path, parse_proposal, passage};
+use super::{
+    AppliedTransfer, Choices, Entry, Inventory, Library, entry_path, parse_proposal, passage,
+};
+use crate::app::capture::{CaptureDestination, CaptureRequest, capture_time, ordinary_note};
 use crate::{
     Error, PropertyValue,
     domain::{checksum, name_key},
@@ -67,6 +70,11 @@ pub struct MergePreview {
     pub markdown: String,
 }
 
+enum MergeInput<'a> {
+    Saved(&'a str),
+    Draft(CaptureRequest<'a>, &'a str),
+}
+
 struct Plan {
     preview: MergePreview,
     versions: Vec<Version>,
@@ -89,7 +97,7 @@ impl Library {
                 &root,
                 &companion,
                 inventory,
-                (source, destination),
+                (MergeInput::Saved(source), destination),
                 choices,
                 None,
             )?
@@ -108,10 +116,56 @@ impl Library {
             &root,
             &companion,
             inventory,
-            (source, destination),
+            (MergeInput::Saved(source), destination),
             choices,
             Some(expected),
         )?;
+        self.publish_merge(&root, plan)
+    }
+
+    /// Review merging a proposed capture into the note that owns its title.
+    pub fn preview_capture_merge(
+        &self,
+        request: CaptureRequest<'_>,
+        destination: &str,
+        choices: &MergeChoices,
+    ) -> Result<MergePreview, Error> {
+        let (root, _guard, companion, inventory) = self.scan(false)?;
+        let timestamp = capture_time(None)?;
+        let mut plan = self.plan_merge(
+            &root,
+            &companion,
+            inventory,
+            (MergeInput::Draft(request, &timestamp), destination),
+            choices,
+            None,
+        )?;
+        plan.preview.expected = format!("{timestamp}/{}", plan.preview.expected);
+        Ok(plan.preview)
+    }
+
+    pub fn apply_capture_merge(
+        &self,
+        request: CaptureRequest<'_>,
+        destination: &str,
+        choices: &MergeChoices,
+        expected: &str,
+    ) -> Result<AppliedTransfer, Error> {
+        let timestamp = capture_time(Some(expected))?;
+        let (_, expected) = expected.split_once('/').expect("checked capture token");
+        let (root, _guard, companion, inventory) = self.scan(true)?;
+        let plan = self.plan_merge(
+            &root,
+            &companion,
+            inventory,
+            (MergeInput::Draft(request, &timestamp), destination),
+            choices,
+            Some(expected),
+        )?;
+        self.publish_merge(&root, plan)
+    }
+
+    fn publish_merge(&self, root: &Directory, plan: Plan) -> Result<AppliedTransfer, Error> {
         if plan
             .preview
             .conflicts
@@ -122,7 +176,9 @@ impl Library {
                 "Choose a side for every merge conflict and preview again",
             ));
         }
-        root.ensure_child("trash")?.ensure_child("notes")?;
+        if plan.guard.trash.is_some() {
+            root.ensure_child("trash")?.ensure_child("notes")?;
+        }
         let operation = root.publish_transfer(
             self.id(),
             plan.versions,
@@ -142,18 +198,41 @@ impl Library {
         root: &Directory,
         companion: &Companion,
         mut inventory: Inventory,
-        targets: (&str, &str),
+        targets: (MergeInput<'_>, &str),
         selected: &MergeChoices,
         expected: Option<&str>,
     ) -> Result<Plan, Error> {
+        inventory.validate_ids(companion)?;
         inventory.validate_navigation(companion, &[])?;
+        let (input, target) = targets;
+        let draft = match input {
+            MergeInput::Saved(_) => None,
+            MergeInput::Draft(request, timestamp) => {
+                if !matches!(request.destination, CaptureDestination::NewNote { .. }) {
+                    return Err(Error::invalid(
+                        None,
+                        "Only a new note can merge a proposed capture",
+                    ));
+                }
+                Some((
+                    self.plan_capture(request, companion, &inventory, timestamp)?,
+                    timestamp,
+                ))
+            }
+        };
+        let saved = match input {
+            MergeInput::Saved(source) => Some(source),
+            MergeInput::Draft(..) => None,
+        };
         let intent = checksum(
             &serde_json::to_vec(&(
                 "merge",
                 self.scope.directory,
                 self.path().as_os_str().as_encoded_bytes(),
                 inventory.fingerprint(Some(companion), |_| true),
-                targets,
+                saved,
+                draft.as_ref().map(|(plan, _)| &plan.preview.expected),
+                target,
                 selected,
             ))
             .unwrap(),
@@ -161,11 +240,45 @@ impl Library {
         let mut choices = Choices::for_intent(&intent, expected)?;
         inventory.reserve_retained(root)?;
         let resolve = |target| {
-            super::super::capture::ordinary_note(&inventory, companion, target)
-                .map(|index| &inventory.active[index])
+            ordinary_note(&inventory, companion, target).map(|index| &inventory.active[index])
         };
-        let source = resolve(targets.0)?;
-        let destination = resolve(targets.1)?;
+        let destination = resolve(target)?;
+        let proposed;
+        let source = if let Some((plan, timestamp)) = draft {
+            let key =
+                name_key(&plan.preview.title).map_err(|detail| Error::invalid(None, detail))?;
+            if !crate::domain::valid_short_id(target)
+                || destination.doc.folder != plan.folder
+                || destination.doc.title_key != key
+            {
+                return Err(Error::conflict(
+                    "Choose the full ID of the note that owns the proposed title in this folder",
+                ));
+            }
+            // Give the merge planner a document to inspect without ever publishing
+            // that document, reserving its ID, or adding it to Trash.
+            let template = plan.template.map(|index| &inventory.active[index].doc);
+            let id = choices.choose(true, |id| {
+                inventory.reserves(id, companion)
+                    || plan.body.contains(id)
+                    || plan.preview.title.contains(id)
+            })?;
+            let path = root.path.join("notes");
+            let title = &plan.preview.title;
+            let doc = match template {
+                Some(template) => {
+                    template.copy_source(&path, &id, title, &plan.body, &plan.folder, timestamp)?
+                }
+                None => Document::parse(
+                    &path,
+                    Document::new_source(&id, title, &plan.folder, timestamp, &plan.body),
+                )?,
+            };
+            proposed = Entry { path, doc };
+            &proposed
+        } else {
+            resolve(saved.expect("saved merge source"))?
+        };
         if source.doc.id == destination.doc.id || source.doc.id == companion.inbox_note {
             return Err(Error::conflict(
                 "Choose a different source note outside the required Inbox note",
@@ -186,7 +299,14 @@ impl Library {
         };
         let mut preview = MergePreview {
             expected: String::new(),
-            source: describe(&source.doc),
+            source: if saved.is_some() {
+                describe(&source.doc)
+            } else {
+                MergeNote {
+                    id: String::new(),
+                    ..describe(&source.doc)
+                }
+            },
             destination: describe(&destination.doc),
             conflicts: vec![],
             anchors: bodies.anchors,
@@ -254,12 +374,15 @@ impl Library {
                 &timestamp,
             )?);
         }
-        versions.push(Version {
-            path: entry_path(source)?,
-            before: None,
-            after: source.doc.clone(),
-        });
-        inventory.validate_navigation_without(&next, &versions, Some(source_id))?;
+        if saved.is_some() {
+            versions.push(Version {
+                path: entry_path(source)?,
+                before: None,
+                after: source.doc.clone(),
+            });
+        }
+        let removed = saved.map(|_| source_id);
+        inventory.validate_navigation_without(&next, &versions, removed)?;
         let companion_change = (companion.source != proposed).then(|| CompanionVersion {
             before: companion.source.clone(),
             after: proposed,
@@ -274,8 +397,8 @@ impl Library {
                 companion_change.is_some(),
                 &preview.affected,
             )?,
-            withdraw: true,
-            trash: Some(source_id.into()),
+            withdraw: removed.is_some(),
+            trash: removed.map(str::to_owned),
         };
         let effect = checksum(&serde_json::to_vec(&preview).unwrap());
         preview.expected = choices.token(intent, effect, expected)?;

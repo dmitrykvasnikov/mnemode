@@ -280,13 +280,47 @@ pub(super) fn run_note(
         "new" => return super::capture::run_new(library, args, output),
         "rename" => {
             let base = library.read_note(get(args, "note").unwrap())?;
-            library.edit_note(
-                &base,
-                NoteEdit {
-                    title: get(args, "title"),
-                    body: None,
-                },
-            )?
+            let rename = |title: &str| {
+                library.edit_note(
+                    &base,
+                    NoteEdit {
+                        title: Some(title),
+                        body: None,
+                    },
+                )
+            };
+            match rename(get(args, "title").unwrap()) {
+                Err(mnemode::Error::TitleCollision(collision))
+                    if super::collision::interactive() =>
+                {
+                    let source = base.id();
+                    let id = super::collision::resolve(
+                        collision,
+                        |title| rename(title).map(|note| note.id().into()),
+                        |target, choices| {
+                            let plan = library.preview_merge(source, &target.id, choices)?;
+                            if plan.source.digest
+                                != base
+                                    .digest()
+                                    .iter()
+                                    .map(|byte| format!("{byte:02x}"))
+                                    .collect::<String>()
+                            {
+                                return Err(mnemode::Error::Conflict {
+                                    detail: "The source changed. Read the note again.".into(),
+                                });
+                            }
+                            Ok(plan)
+                        },
+                        |target, choices, expected| {
+                            library.apply_merge(source, &target.id, choices, expected)
+                        },
+                    )?;
+                    writeln!(output, "{id}")?;
+                    return Ok(());
+                }
+                result => result?,
+            }
         }
         "move" => {
             let base = library.read_note(get(args, "note").unwrap())?;
@@ -495,6 +529,20 @@ fn run_merge(library: &Library, args: &ArgMatches, output: &mut impl Write) -> R
         },
         ..MergeChoices::default()
     };
+    choose_merge_fields(args, &mut choices)?;
+    let encoded = if let Some(expected) = get(args, "expect") {
+        serde_json::to_string(&library.apply_merge(source, destination, &choices, expected)?)
+    } else {
+        serde_json::to_string(&library.preview_merge(source, destination, &choices)?)
+    };
+    writeln!(output, "{}", encoded.unwrap())?;
+    Ok(())
+}
+
+pub(super) fn choose_merge_fields(
+    args: &ArgMatches,
+    choices: &mut MergeChoices,
+) -> Result<(), Failure> {
     let values = args
         .get_many::<String>("choose")
         .unwrap_or_default()
@@ -513,12 +561,6 @@ fn run_merge(library: &Library, args: &ArgMatches, output: &mut impl Write) -> R
             return Err(Failure::usage("Supply only one choice per merge field"));
         }
     }
-    let encoded = if let Some(expected) = get(args, "expect") {
-        serde_json::to_string(&library.apply_merge(source, destination, &choices, expected)?)
-    } else {
-        serde_json::to_string(&library.preview_merge(source, destination, &choices)?)
-    };
-    writeln!(output, "{}", encoded.unwrap())?;
     Ok(())
 }
 

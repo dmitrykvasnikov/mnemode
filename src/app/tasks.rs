@@ -188,8 +188,13 @@ impl Library {
             body: Some(&body),
             title: None,
         };
-        let mut change =
-            self.publish_edits(&root, &inventory, vec![(entry, edit)], EditMode::Exact)?;
+        let mut change = self.publish_edits(
+            &root,
+            &companion,
+            &inventory,
+            vec![(entry, edit)],
+            EditMode::Exact,
+        )?;
         let note = Box::new(change.notes.remove(0));
         let offer = offer.map(|offset| note.body_range().start + offset);
         Ok(TaskChange::Saved { note, offer })

@@ -47,3 +47,8 @@ The merge retains destination identity, order of bodies and existing heading anc
 ## R01 · Exact undo for reference repairs
 
 [Reference repairs](../docs/BUILD.md#repair-a-reference-after-purge) reuse the transfer guard without withdrawal, relocation or companion edits. Metadata repairs and edits to inline links targeting retired IDs record the referring note and any destination receiving a new anchor. The guard checks the companion and other referrers on undo. This restores the original source bytes, including modification times, and dates the inverse separately. There is no format change. Ordinary saves and live reciprocal relationship edits retain their existing history rules.
+
+
+## R02 · Merge proposed note content
+
+A collision merge for a proposed note uses the same planner as a saved-note merge. The proposed document exists in memory for Markdown and metadata checks. Preview binds the rendered body, template, exact destination, inventory and field choices. Confirmation rebuilds the plan under the write lock. The guarded revision contains the changed destination and any affected library state. Undo restores those versions. Only a merge of saved notes records a source withdrawal to Trash.

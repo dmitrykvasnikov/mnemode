@@ -113,7 +113,7 @@ All commands below use `mnemode --library PATH`. A successful write prints the d
 | `capture --append NOTE [TEXT]` | Existing ordinary note by ID, unique prefix, unique title or absolute note path. | Alt+4 · Append to note |
 | `capture --template TEMPLATE [--title TITLE] [--folder FOLDER] [TEXT]` | New note in the template's configured folder or Inbox. An explicit folder overrides the configuration. | Alt+5 · Use a template |
 
-A note path includes its folder and title, for example `/Work/Meeting notes`. Escape slash and backslash inside a component as `\/` and `\\`. If a title is ambiguous, pick a path or ID. If a new title is already used in its folder, enter a different title. `library capture-target NOTE` sets the quick capture destination by ID. Omit NOTE to reset it to Inbox. Task capture always uses Inbox. If the configured note is missing or no longer ordinary, reset or update the destination.
+A note path includes its folder and title, for example `/Work/Meeting notes`. Escape slash and backslash inside a component as `\/` and `\\`. If a title is ambiguous, pick a path or ID. For a duplicate title, see [resolve a title collision](#resolve-a-title-collision). `library capture-target NOTE` sets the quick capture destination by ID. Omit NOTE to reset it to Inbox. Task capture always uses Inbox. If the configured note is missing or no longer ordinary, reset or update the destination.
 
 Create Templates subfolders with `folder create NAME --parent /Templates`. Author one with `note new TITLE --folder '/Templates/NAME' --text BODY`, or copy a saved note with `template save NOTE [--title TITLE] [--folder FOLDER]`. The TUI palette offers **Browse templates** and **Save as template**. Copies carry authored note metadata. They receive a new ID and timestamps and keep their own body.
 
@@ -171,6 +171,20 @@ For a branch rename, move or deletion, review the rows and repeat the same comma
 Branch previews show saved queries that mention `folder:` for manual review. Include `--rewrite-search ID QUERY` to preview a specific replacement alongside the branch change. Repeat the flag for additional queries and pass the same choices at confirmation.
 
 Press Ctrl+L in the terminal editor and enter the directory of an existing library. Enter opens it and Esc cancels. A dirty buffer is saved in its original library before the switch. If saving is blocked, press `k` to keep a verified private draft and switch, or Esc to remain in the current library. Switch back to review a retained draft. The incoming library starts at Home with its own buffers, index and private drafts. A failed open leaves the current buffer available. CLI selection remains per invocation through `--library`.
+
+### Resolve a title collision
+
+**New note**, **Capture as note** and **Metadata → Title** identify the existing note by folder, title and full ID. Choose **Different title** or press `r` in a capture form to keep the Markdown and enter a replacement. A renamed note keeps its ID, so inbound links still resolve. Press Esc to cancel. Titles may match in different folders.
+
+Choose **Review explicit merge** or press `m` in a capture form. Review the destination, resulting Markdown, anchor and reference changes, and any conflicting fields. Choose a value for each conflict and select **Apply reviewed merge** to save. A capture merge has only an existing destination. Merging a saved note keeps the destination ID, redirects source references and moves the saved source to Trash. A changed participant requires a fresh review. Use **Undo last transfer** or `history undo OPERATION` to restore the previous versions.
+
+With stdin, stdout and stderr attached to terminals, `note new`, `capture --note` and `note rename` also offer `r` for a different title, `m` to review an eligible merge and `c` to cancel. Type `merge` after reading the preview to confirm. Prompts go to stderr. A successful interactive write prints the note ID to stdout. The merge confirmation on stderr includes the operation ID for undo.
+
+In batch mode, a collision returns exit 4 with the existing note's folder, title and full ID on stderr and empty stdout. Repeat with a different positional title for `note new` or `note rename`, or with `capture --note --title TITLE`. Keep the original argument text or replay the same input bytes if using a pipe.
+
+For a batch merge of a proposed note, pass the existing note's full ID to `--merge-into` and preview using the original title and input. For example, `note new ПРОБА --text вторая --merge-into ID --preview` prints a JSON plan. For any field marked as a conflict, add `--choose FIELD source` or `--choose FIELD destination` and preview again. Repeat the reviewed invocation with `--expect TOKEN` in place of `--preview` to apply. The result gives `destination` and `operation`. The same flags work with `capture --note`. For two saved notes, use [the existing note merge command](#merge-notes-and-demote-folders) with the full source and destination IDs.
+
+Run `python3 -B tests/collision_smoke.py "${CARGO_TARGET_DIR:-target}/debug/mnemode"` to verify batch, interactive CLI and terminal collision handling with disposable libraries.
 
 ## Inspect and restore revisions
 
