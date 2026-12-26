@@ -3,12 +3,16 @@ use crate::{
     Error, SavedSearch,
     domain::{allocate_short_id, name_key, valid_short_id},
     format::companion::{Companion, CompanionDraft},
-    index::{self, FindOptions, FindResult},
+    index::{self, FindOptions, FindResult, catalog},
     local::{read_history, update_history},
 };
 use serde::Serialize;
 use serde_json::json;
-use std::{cmp::Reverse, collections::HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SwitchMatch {
@@ -118,14 +122,47 @@ impl Switcher {
 }
 
 impl Library {
+    /// Validate the Inbox and prepare the picker from the same inventory.
+    pub fn open_switcher(path: &Path) -> Result<(Self, Switcher), Error> {
+        let library = Self::at_path(path)?;
+        let picker = library.switcher()?;
+        Ok((library, picker))
+    }
+
     pub fn quick_switch(&self, query: &str) -> Result<Vec<SwitchMatch>, Error> {
         self.switcher()?.rank(query)
     }
 
     /// Take one read snapshot for the lifetime of a quick switcher.
     pub fn switcher(&self) -> Result<Switcher, Error> {
-        let (_root, _guard, companion, inventory) = self.scan(false)?;
-        inventory.validate_ids(&companion)?;
+        let (root, guard, companion) = self.locked_companion(false)?;
+        let names = match catalog::switch_names(&root, &companion) {
+            Some(names) => names,
+            None => {
+                let inventory = super::Inventory::load(&root, &companion, false)?;
+                inventory.inbox_index(&companion)?;
+                inventory.validate_ids(&companion)?;
+                inventory
+                    .active
+                    .iter()
+                    .filter(|entry| ordinary(entry, &companion))
+                    .map(|entry| {
+                        catalog::SwitchFields::new(
+                            &entry.doc.id,
+                            &entry.doc.title,
+                            companion.folder_path(&entry.doc.folder),
+                            entry
+                                .doc
+                                .metadata
+                                .as_ref()
+                                .map_or(&[], |meta| &meta.aliases),
+                        )
+                    })
+                    .collect()
+            }
+        };
+        drop(guard);
+        let bookmarks: HashSet<_> = companion.bookmarks.into_iter().collect();
         let history = read_history(self.path(), self.id())?;
         let recent: HashMap<_, _> = history
             .recents
@@ -133,26 +170,20 @@ impl Library {
             .enumerate()
             .map(|(position, open)| (open.id, (position, open.count)))
             .collect();
-        let candidates = inventory
-            .active
+        let candidates = names
             .into_iter()
-            .filter(|entry| ordinary(entry, &companion))
             .map(|entry| {
-                let row = SwitchMatch::new(&entry, &companion);
-                let activity = recent.get(&row.id).copied();
-                let fields = entry
-                    .doc
-                    .metadata
-                    .iter()
-                    .flat_map(|metadata| &metadata.aliases)
-                    .chain([&row.folder_path])
-                    .map(|field| name_key(field).expect("validated alias or folder path"))
-                    .collect();
+                let activity = recent.get(&entry.id).copied();
                 Candidate {
-                    row,
+                    row: SwitchMatch {
+                        bookmarked: bookmarks.contains(&entry.id),
+                        id: entry.id,
+                        title: entry.title,
+                        folder_path: entry.folder_path,
+                    },
                     activity,
-                    fields,
-                    title_key: entry.doc.title_key,
+                    fields: entry.fields,
+                    title_key: entry.title_key,
                 }
             })
             .collect();

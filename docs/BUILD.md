@@ -516,7 +516,9 @@ The local registry under `$XDG_STATE_HOME/mnemode/registry` shares the library k
 
 Indexed reads reconcile external additions, edits, renames and removals. The terminal checks an initialized cache when entering the editor. Regular indexing opens finish pending library writes under the store's recovery rules before scanning. Reconciliation scans source digests and updates changed projections in one transaction. Rebuild verifies the inventory and digests before publishing the replacement. Read-only diagnostics check freshness without initializing the cache or replaying recovery. While checking pending recovery, source counts are provisional.
 
-The shared `mnemode::index` API exposes `refresh`, `search`, `filter`, `find`, `complete_tags`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests, raw property YAML and typed values. The first indexed read upgrades a schema-1, schema-2 or schema-3 cache through the normal staged rebuild. Library files retain format v1. Use the original snapshots and checked store operations for writes.
+The shared `mnemode::index` API exposes `refresh`, `search`, `filter`, `find`, `complete_tags`, `status`, `doctor` and `rebuild`. Candidate note snapshots carry their relative source path and SHA-256 digest. Section, native link and explicit task ranges address those bytes. Snapshots expose separate ordinary, template and Trash roles. The index includes decoded aliases, tags, description, related IDs, managed digests, raw property YAML and typed values. The first indexed search or refresh upgrades schemas 1 through 7 to schema 8 through a staged rebuild. Library files retain format v1. Use the original snapshots and checked store operations for writes.
+
+Schema 8 stores a compact list of file digests and switcher fields alongside a clean index. Warm searches and picker openings check the companion, filenames and full file contents, including Templates and Trash. A changed file triggers reconciliation on search. For queries with required words in every OR branch and filters local to each note, the search reads detailed projections only for candidate notes. Queries that resolve other notes still use the full inventory. The [quality audit](QUALITY.md#r03--search-and-switch-latency) gives timings and limits.
 
 ## Search text and filter notes
 
@@ -586,6 +588,8 @@ The [Task 27 handoff](../sessions/27.md) records aggregation and stale-position 
 ## Find and open known notes
 
 Press Ctrl+P to open the terminal switcher. Typing filters the list as it stood when you opened it. Enter checks the selected ID, title and virtual folder again before opening the current contents. Close and reopen the switcher to see notes added, renamed or moved in another process.
+
+Both Ctrl+P and `switch list` can read directly from the library when the index is missing, stale or damaged. For repeated lookups in a large library, run `index rebuild` once or use `find` to refresh it. The switcher keeps the same ranking and private history after cache removal.
 
 Use `switch list QUERY` to match partial names and abbreviations against titles, aliases, virtual folder paths and note IDs. A match can use consecutive text or characters in order. Exact titles and full IDs rank ahead of other matches. Other matches are ranked by text similarity, recent opens, open count, bookmarks and the most recent selection for the same normalized switcher query. Ties use recency and then ID. Each row gives the ID, folder path and title. Duplicate titles or shared aliases can appear in separate rows.
 

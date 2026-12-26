@@ -1,4 +1,5 @@
 //! Disposable, library-scoped projections over committed sources.
+pub(crate) mod catalog;
 mod db;
 mod projection;
 mod query;
@@ -517,6 +518,9 @@ fn populate<T>(
         }
     }
     let snapshot = summarize(&sources.companion, records, State::Current, false);
+    if changed {
+        catalog::publish(db, &snapshot)?;
+    }
     let files = snapshot.report.files;
     let result = read(sources, db, snapshot)?;
     checkpoint(progress, Phase::Verify, files)?;

@@ -111,27 +111,35 @@ fn query() -> Arg {
 }
 
 pub(super) fn run_switch(
-    library: &Library,
+    path: &std::path::Path,
+    overrides: mnemode::settings::Overrides,
     args: &ArgMatches,
     output: &mut impl Write,
 ) -> Result<(), Failure> {
     let (command, args) = args.subcommand().expect("required subcommand");
-    match command {
+    let (library, picker) = match command {
         "list" => {
-            let notes = library.quick_switch(argument(args, "query"))?;
-            if args.get_flag("json") {
-                return Ok(write_json(output, &notes)?);
-            }
-            for note in notes {
-                print_note(output, &note)?;
-            }
+            let (library, picker) = Library::open_switcher(path)?;
+            (library, Some(picker))
         }
-        "open" => {
-            let query = args.get_one::<String>("query").map(String::as_str);
-            let note = library.open_switch_note(argument(args, "id"), query)?;
-            output.write_all(note.body().as_bytes())?;
-        }
+        "open" => (Library::open(path)?, None),
         _ => unreachable!("clap validates switch commands"),
+    };
+    super::preferences::warn(
+        &mnemode::settings::Settings::load(Some(&library), overrides).diagnostics,
+    );
+    if let Some(picker) = picker {
+        let notes = picker.rank(argument(args, "query"))?;
+        if args.get_flag("json") {
+            return Ok(write_json(output, &notes)?);
+        }
+        for note in notes {
+            print_note(output, &note)?;
+        }
+    } else {
+        let query = args.get_one::<String>("query").map(String::as_str);
+        let note = library.open_switch_note(argument(args, "id"), query)?;
+        output.write_all(note.body().as_bytes())?;
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ mod properties;
 mod syntax;
 
 use super::{
-    Db, IndexedNote, NoteKind, Report, Snapshot, Sources, TagFacet, count_tags,
+    Db, IndexedNote, NoteKind, Report, Snapshot, Sources, TagFacet, catalog, count_tags,
     projection::{SearchBody, context, excerpt},
     tag_key, update_with,
 };
@@ -107,13 +107,44 @@ pub(super) fn find_checked<T>(
         )
     })?;
     let now = options.now.unwrap_or_else(Timestamp::now);
-    update_with(path, false, &mut |_| true, |sources, db, snapshot| {
+    let read = |sources: &Sources, db: &Db, snapshot: Snapshot, compact: bool| {
         let scope = verify(sources)?;
-        let hits = evaluate(sources, db, &snapshot, &groups, query, now, &zone)?;
+        let context = Scope {
+            query,
+            companion: &sources.companion,
+            snapshot: &snapshot,
+            now,
+            zone: &zone,
+        };
+        let terms = compile(db, &context, &groups)?;
+        let candidates;
+        let notes = if compact {
+            // Every disjunct requires at least one positive text match.
+            // Fetch the smallest such set per disjunct, then test all terms.
+            let paths: HashSet<_> = terms
+                .iter()
+                .flat_map(|group| {
+                    group
+                        .iter()
+                        .filter_map(|term| match &term.test {
+                            Test::Words(_, paths) if !term.excluded => Some(paths),
+                            _ => None,
+                        })
+                        .min_by_key(|paths| paths.len())
+                        .expect("required text")
+                        .iter()
+                })
+                .collect();
+            candidates = db.candidates(&sources.companion, paths)?;
+            &candidates
+        } else {
+            &snapshot.notes
+        };
+        let hits = evaluate(sources, notes, &terms)?;
+        drop(terms);
         let ids: HashSet<_> = hits.iter().map(|hit| hit.id.as_str()).collect();
         let mut counts = BTreeMap::new();
-        for note in snapshot
-            .notes
+        for note in notes
             .iter()
             .filter(|note| ids.contains(note.data.id.as_str()))
         {
@@ -134,6 +165,52 @@ pub(super) fn find_checked<T>(
             },
             scope,
         ))
+    };
+    if local_text_query(&groups) {
+        let sources = Sources::open(path, false, || Ok(()))?;
+        if let Some(result) = catalog::read(&sources.root, &sources.companion, |db, catalog| {
+            let snapshot = Snapshot {
+                report: catalog.report(),
+                notes: Vec::new(),
+                facets: Vec::new(),
+            };
+            read(&sources, db, snapshot, true)
+        }) {
+            return result;
+        }
+    }
+    update_with(path, false, &mut |_| true, |sources, db, snapshot| {
+        read(sources, db, snapshot, false)
+    })
+}
+
+// Only predicates independent of other notes may use the compact view.
+// ID prefixes, relationship targets and broken links need the entire graph.
+fn local_text_query(groups: &[Vec<syntax::Atom>]) -> bool {
+    groups.iter().all(|group| {
+        group
+            .iter()
+            .any(|atom| !atom.excluded && matches!(atom.kind, Kind::Text(_)))
+            && group.iter().all(|atom| match &atom.kind {
+                Kind::Text(_) => true,
+                Kind::Field { name, .. } => matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "tag"
+                        | "title"
+                        | "alias"
+                        | "folder"
+                        | "created"
+                        | "modified"
+                        | "task"
+                        | "tasks"
+                        | "attachment"
+                        | "attachments"
+                        | "is"
+                        | "status"
+                        | "bookmark"
+                        | "bookmarked"
+                ),
+            })
     })
 }
 
@@ -157,23 +234,13 @@ impl Term<'_> {
     }
 }
 
-fn evaluate(
-    sources: &Sources,
+fn compile<'a>(
     db: &Db,
-    snapshot: &Snapshot,
+    scope: &Scope<'a>,
     groups: &[Vec<syntax::Atom>],
-    query: &str,
-    now: Timestamp,
-    zone: &TimeZone,
-) -> Result<Vec<SearchHit>, Error> {
-    let scope = Scope {
-        query,
-        companion: &sources.companion,
-        snapshot,
-        now,
-        zone,
-    };
-    let groups: Vec<Vec<_>> = groups
+) -> Result<Vec<Vec<Term<'a>>>, Error> {
+    let query = scope.query;
+    groups
         .iter()
         .map(|group| {
             group
@@ -203,14 +270,16 @@ fn evaluate(
                 })
                 .collect::<Result<_, Error>>()
         })
-        .collect::<Result<_, _>>()?;
+        .collect()
+}
 
+fn evaluate(
+    sources: &Sources,
+    notes: &[IndexedNote],
+    groups: &[Vec<Term<'_>>],
+) -> Result<Vec<SearchHit>, Error> {
     let mut hits = Vec::new();
-    for note in snapshot
-        .notes
-        .iter()
-        .filter(|note| note.kind == NoteKind::Active)
-    {
+    for note in notes.iter().filter(|note| note.kind == NoteKind::Active) {
         let mut matched = groups
             .iter()
             .filter(|group| group.iter().all(|term| term.matches(note)))

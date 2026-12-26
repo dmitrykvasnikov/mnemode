@@ -112,6 +112,36 @@ def queries(size):
         yield k, i, switch, find
 
 
+def picker_openings(args):
+    """Measure openings separately, leaving the original W12 workload unchanged."""
+    report, _ = measured(args, "index", "rebuild")
+    assert report["complete"] and not report["issues"], report
+    with pty.editor(args, home=True) as term:
+        term.expect_screen("Ctrl+Q Quit")
+        samples = []
+        replay = []
+        for _ in range(WARMUP + SAMPLES):
+            # Time new PTY bytes just as for filtering. Reconstructing the
+            # screen replays all earlier frames and grows with every sample.
+            since = len(term.output)
+            start = time.perf_counter()
+            term.send(b"\x10")
+            # The footer is drawn after the results. "No entries" itself
+            # can be split by cursor escapes over the previous Home rows.
+            term.expect(b"Esc Return", since)
+            samples.append(elapsed(start))
+            start = time.perf_counter()
+            term.expect_screen("Quick switcher:")
+            term.expect_screen("No entries")
+            replay.append(elapsed(start))
+            term.send(b"\x1b")
+            term.expect_screen("Ctrl+Q Quit")
+        term.send(pty.QUIT)
+        term.finish()
+    distribution("picker opening", samples[WARMUP:])
+    print("screen verification first/last ms", round(replay[0], 2), round(replay[-1], 2))
+
+
 def picker(args, size):
     samples = []
     with pty.editor(args, home=True) as term:
@@ -208,5 +238,10 @@ if __name__ == "__main__":
         root = Path(directory) / "library"
         os.environ["HOME"] = directory
         generate(root, size)
-        run([str(Path(sys.argv[1]).resolve()), "--library", str(root)], size)
+        args = [str(Path(sys.argv[1]).resolve()), "--library", str(root)]
+        if sys.argv[3:] == ["--open-picker"]:
+            picker_openings(args)
+        else:
+            assert not sys.argv[3:]
+            run(args, size)
         print("peak child RSS KiB", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)

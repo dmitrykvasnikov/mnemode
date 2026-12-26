@@ -736,6 +736,74 @@ fn rebuild(sandbox: &Sandbox, name: &str) -> String {
 }
 
 #[test]
+fn warm_discovery_rechecks_the_whole_inventory_and_falls_back_on_damage() {
+    let sandbox = Sandbox::new();
+    let root = seed_library(&sandbox, "lib");
+    let run = |args: &[&str]| {
+        let mut command = vec!["--library", "lib"];
+        command.extend_from_slice(args);
+        sandbox.invoke(&command, None)
+    };
+    let rank = || run(&["switch", "list", "Monads", "--json"]);
+    let find = || run(&["find", "separate", "--json"]);
+    let direct = success(rank());
+    let hits = success(find());
+    assert!(hits.contains("a7f3k9m2"));
+    let database = cache_database(&sandbox);
+    let catalog = || {
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .query_row("SELECT catalog FROM scope", [], |row| {
+                row.get::<_, Option<Vec<u8>>>(0)
+            })
+            .unwrap()
+    };
+    let payload = catalog().expect("clean index has a catalog");
+    assert_eq!(success(rank()), direct);
+    assert_eq!(success(find()), hits);
+
+    // A parseable but damaged cached title must never replace the real name.
+    let mut damaged: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    damaged["names"][0]["title"] = "Неверно".into();
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute(
+            "UPDATE scope SET catalog = ?1",
+            [serde_json::to_vec(&damaged).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(success(rank()), direct);
+    assert_eq!(success(find()), hits);
+    rebuild(&sandbox, "lib");
+
+    let note = root.join("notes/monad--a7f3k9m2.md");
+    let duplicate = root.join("trash/notes/a7f3k9m2.md");
+    fs::copy(&note, &duplicate).unwrap();
+    assert_eq!(rank().status.code(), Some(4));
+    let incomplete = find();
+    assert!(incomplete.status.success());
+    assert_eq!(incomplete.stdout, b"[]\n");
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("incomplete"));
+    assert!(catalog().is_none());
+    fs::remove_file(duplicate).unwrap();
+    assert_eq!(success(find()), hits);
+
+    let dir = root.join("notes/Вложенные");
+    fs::create_dir(&dir).unwrap();
+    let moved = dir.join(note.file_name().unwrap());
+    fs::rename(&note, &moved).unwrap();
+    let updated = success(find());
+    assert!(updated.contains("Вложенные"));
+    assert_eq!(success(find()), updated);
+    assert_eq!(success(rank()), direct);
+    fs::hard_link(&moved, root.join("alias")).unwrap();
+    assert!(!rank().status.success());
+    let unavailable = find();
+    assert_eq!(unavailable.stdout, b"[]\n");
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("incomplete"));
+}
+
+#[test]
 fn index_rebuild_recovers_the_same_results_and_source_ranges() {
     let sandbox = Sandbox::new();
     let root = seed_library(&sandbox, "lib");
@@ -816,7 +884,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
     assert_eq!(search("записать выводы"), results);
     assert_eq!(projection(study_path), study);
 
-    for version in [1, 2, 3, 4, 5, 6] {
+    for version in 1..=7 {
         let old = rusqlite::Connection::open(&database).unwrap();
         old.pragma_update(None, "user_version", version).unwrap();
         drop(old);
@@ -825,7 +893,7 @@ fn index_rebuild_recovers_the_same_results_and_source_ranges() {
         let current: u32 = upgraded
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(current, 7);
+        assert_eq!(current, 8);
         assert_eq!(projection(study_path), study);
     }
     assert_eq!(

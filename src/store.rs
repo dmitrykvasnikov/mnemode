@@ -113,6 +113,18 @@ impl Directory {
     }
 
     pub fn entries(&self) -> Result<Vec<(OsString, FileType)>, Error> {
+        let mut entries = self.list_entries(false)?;
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Ok(entries)
+    }
+
+    /// Unordered hints for cache validation only. Callers must still open
+    /// each source without following links and verify the opened file.
+    pub fn entry_hints(&self) -> Result<Vec<(OsString, FileType)>, Error> {
+        self.list_entries(true)
+    }
+
+    fn list_entries(&self, hints: bool) -> Result<Vec<(OsString, FileType)>, Error> {
         let mut entries = Vec::new();
         let dir = Dir::read_from(&self.file)
             .map_err(|source| io_error("list directory", &self.path, source))?;
@@ -120,12 +132,16 @@ impl Directory {
             let entry = entry.map_err(|source| io_error("list directory", &self.path, source))?;
             let name = OsStr::from_bytes(entry.file_name().to_bytes());
             if !matches!(name.as_bytes(), b"." | b"..") {
-                let stat = fs::statat(&self.file, name, AtFlags::SYMLINK_NOFOLLOW)
-                    .map_err(|source| io_error("inspect", &self.path.join(name), source))?;
-                entries.push((name.to_owned(), FileType::from_raw_mode(stat.st_mode)));
+                let kind = if hints && entry.file_type() != FileType::Unknown {
+                    entry.file_type()
+                } else {
+                    let stat = fs::statat(&self.file, name, AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(|source| io_error("inspect", &self.path.join(name), source))?;
+                    FileType::from_raw_mode(stat.st_mode)
+                };
+                entries.push((name.to_owned(), kind));
             }
         }
-        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Ok(entries)
     }
 

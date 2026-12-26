@@ -224,7 +224,7 @@ fn execute(matches: &ArgMatches) -> Result<(), Failure> {
         "index" => run_index(path, args, &mut output)?,
         "find" => find::run(path, args, &mut output)?,
         "tasks" => tasks::run(&open()?, args, &mut output)?,
-        "switch" => discovery::run_switch(&open()?, args, &mut output)?,
+        "switch" => discovery::run_switch(path, overrides, args, &mut output)?,
         "bookmark" => discovery::run_bookmark(&open()?, args, &mut output)?,
         "search" => discovery::run_search(&open()?, args, &mut output)?,
         "capture" => capture::run_capture(&open()?, args, &mut output)?,

@@ -261,18 +261,22 @@ impl Library {
 
     /// Open a format-v1 library and validate its Inbox before returning a handle.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let root = Directory::open(path.as_ref())?;
+        let library = Self::at_path(path.as_ref())?;
+        library.inbox()?;
+        Ok(library)
+    }
+
+    fn at_path(path: &Path) -> Result<Self, Error> {
+        let root = Directory::open(path)?;
         let companion = read_companion(&root)?;
-        let library = Self {
+        Ok(Self {
             revision_limit: DEFAULT_REVISION_LIMIT.get(),
             scope: Scope {
                 path: root.path.clone(),
                 directory: root.identity()?,
                 id: companion.id,
             },
-        };
-        library.inbox()?;
-        Ok(library)
+        })
     }
 
     pub fn id(&self) -> &str {

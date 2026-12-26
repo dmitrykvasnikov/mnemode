@@ -21,6 +21,8 @@ bin/mnemode --library "$library" library create >/dev/null
 printf '%s\n' 'Проверка сборки' | bin/mn --library "$library" capture >/dev/null
 bin/mnemode --library "$library" show | grep -F 'Проверка сборки' >/dev/null
 bin/mn --library "$library" find 'проверка' | grep -F 'Проверка' >/dev/null
+bin/mn --library "$library" switch list Inbox | grep -F '/Inbox' >/dev/null
+bin/mn --library "$library" find 'сборки' | grep -F 'Проверка сборки' >/dev/null
 bin/mn link repair --help | grep -F -- '--related' >/dev/null
 grep -F 'link repair SOURCE OLD' docs/BUILD.md >/dev/null
 bin/mn note new --help | grep -F -- '--merge-into' >/dev/null

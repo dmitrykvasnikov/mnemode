@@ -1,5 +1,6 @@
 """Task 20 knowledge navigation in disposable Linux pseudo-terminals."""
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -7,7 +8,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from editor_smoke import find
-from terminal_smoke import cli, editor, QUIT, SAVE
+from terminal_smoke import cli, editor, local_paths, QUIT, SAVE
 from workspace_smoke import BACK, DOWN, ENTER, ESCAPE, FORWARD, command
 
 TAB = b"\t"
@@ -50,6 +51,71 @@ def switch(term, query, path, *, open_picker=True):
 def query(term, text):
     command(term, "Search library")
     field(term, "Search library:", text)
+
+
+def warm_discovery(args):
+    root = Path(args[-1])
+    cli(args, "library", "create")
+    ids = []
+    for title in ("Берег", "Берега", "Лес"):
+        note = cli(args, "note", "new", title, "--text", "тихое море").decode().strip()
+        cli(args, "metadata", "aliases", note, "Береговой")
+        ids.append(note)
+    target = ids[1]
+    cli(args, "switch", "open", target, "--query", "Берег")
+    cli(args, "bookmark", "add", target)
+    cli(args, "tag", "add", target, "синий")
+
+    def ranks():
+        return [read(args, "switch", "list", text, "--json")
+                for text in ("Берег", "бргв", "", target, "/Inbox")]
+
+    def hits(text):
+        return read(args, "find", text, "--json")
+
+    direct = ranks()
+    assert [row["id"] for row in direct[0]][:2] == ids[:2]
+    assert direct[1][0]["id"] == direct[2][0]["id"] == target
+    before = hits('"тихое море"')
+    assert [row["id"] for row in before] == sorted(ids)
+    assert ranks() == direct and hits('"тихое море"') == before
+    assert [row["id"] for row in hits("море tag:синий OR лес")] == sorted(ids[1:])
+    assert [row["id"] for row in hits("море -tag:синий")] == sorted([ids[0], ids[2]])
+    assert [row["id"] for row in hits("лес OR tag:синий")] == sorted(ids[1:])
+    database, = Path(local_paths(args)["XDG_CACHE_HOME"]).glob("mnemode/indexes/*/current/index.sqlite")
+    database.unlink()
+    assert ranks() == direct and hits('"тихое море"') == before
+    path, = (root / "notes").glob(f"*--{target}.md")
+    with editor(args, home=True) as term:
+        term.expect_screen("Home")
+        query(term, "море tag:синий")
+        term.expect_screen("тихое море")
+        stat = path.stat()
+        path.write_text(path.read_text().replace("море", "поле").replace("Берега", "Дорога"))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert path.stat().st_size == stat.st_size
+        term.send(ENTER)
+        term.expect_screen("The source changed.")
+        term.send(QUIT)
+        term.finish()
+    assert ranks()[3][0]["title"] == "Дорога"
+    assert not hits("море tag:синий")
+    assert hits("поле")[0]["passages"][0]["excerpt"] == "тихое поле"
+    with editor(args, home=True) as term:
+        term.expect_screen("Home")
+        term.send(b"\x10")
+        term.expect_screen("Quick switcher:")
+        term.paste(target)
+        term.expect_screen("> /Inbox · Дорога")
+        path.unlink()
+        term.send(ENTER)
+        term.expect_screen("no active note")
+        term.send(ESCAPE)
+        term.expect_screen("Ctrl+Q Quit")
+        term.send(QUIT)
+        term.finish()
+    assert not ranks()[3] and not hits("поле")
+    assert [row["id"] for row in hits("море")] == sorted([ids[0], ids[2]])
 
 
 def switch_while_another_process_moves_a_note(args):
@@ -511,7 +577,8 @@ def management(args):
 
 if __name__ == "__main__":
     binary = str(Path(sys.argv[1]).resolve())
-    for test in (repair_purged_references, test_navigation, reference_integrity, management, switch_while_another_process_moves_a_note):
+    for test in (repair_purged_references, test_navigation, reference_integrity, management,
+                 switch_while_another_process_moves_a_note, warm_discovery):
         with tempfile.TemporaryDirectory(prefix="mnemode-knowledge-") as tmp:
             args = [binary, "--library", str(Path(tmp) / "library")]
             test(args)

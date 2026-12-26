@@ -1,7 +1,8 @@
-use super::{NoteData, Record, projection::SearchText};
+use super::{IndexedNote, NoteData, NoteKind, Projection, Record, projection::SearchText};
 use crate::{
     Error,
     domain::random_hex_id,
+    format::companion::Companion,
     store::{Directory, io_error},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -17,7 +18,7 @@ use std::{
 
 const FILE: &str = "index.sqlite";
 const CURRENT: &str = "current";
-const SCHEMA: u32 = 7;
+const SCHEMA: u32 = 8;
 
 pub(super) fn lease(
     dir: &Directory,
@@ -150,7 +151,9 @@ impl Db {
              CREATE TABLE scope (
                  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                  library TEXT NOT NULL,
-                 companion TEXT NOT NULL
+                 companion TEXT NOT NULL,
+                 catalog BLOB,
+                 catalog_digest TEXT
              );
              CREATE TABLE sources (
                  path BLOB NOT NULL UNIQUE,
@@ -160,10 +163,10 @@ impl Db {
              CREATE VIRTUAL TABLE passages USING fts5(title, body, words, tokenize='unicode61');",
         ))?;
         self.result(self.conn.pragma_update(None, "user_version", SCHEMA))?;
-        self.result(
-            self.conn
-                .execute("INSERT INTO scope VALUES (1, ?1, '')", [id]),
-        )?;
+        self.result(self.conn.execute(
+            "INSERT INTO scope (singleton, library, companion) VALUES (1, ?1, '')",
+            [id],
+        ))?;
         Ok(())
     }
 
@@ -183,12 +186,7 @@ impl Db {
             let path = PathBuf::from(OsString::from_vec(self.result(row.get(0))?));
             let fingerprint = self.result(row.get(1))?;
             let payload: String = self.result(row.get(2))?;
-            let projection = serde_json::from_str(&payload).map_err(|_| {
-                Error::invalid(
-                    Some(&self.path),
-                    "damaged index projection; run index rebuild",
-                )
-            })?;
+            let projection = self.decode(&payload)?;
             cache.insert(
                 path,
                 Record {
@@ -198,6 +196,57 @@ impl Db {
             );
         }
         Ok((companion, cache))
+    }
+
+    fn decode(&self, payload: &str) -> Result<Projection, Error> {
+        serde_json::from_str(payload).map_err(|_| {
+            Error::invalid(
+                Some(&self.path),
+                "damaged index projection; run index rebuild",
+            )
+        })
+    }
+
+    /// Only for a complete, verified catalog. FTS indexes templates and Trash too.
+    pub fn candidates(
+        &self,
+        companion: &Companion,
+        paths: HashSet<&PathBuf>,
+    ) -> Result<Vec<IndexedNote>, Error> {
+        let mut stmt = self.result(
+            self.conn
+                .prepare("SELECT fingerprint, projection FROM sources WHERE path = ?1"),
+        )?;
+        let mut notes = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !path.starts_with("notes") {
+                continue;
+            }
+            let (digest, payload): (String, String) =
+                self.result(stmt.query_row([path.as_os_str().as_bytes()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                }))?;
+            let data = match self.decode(&payload)? {
+                Projection::Note(data) if companion.folders.contains_key(&data.folder) => data,
+                _ => {
+                    return Err(Error::invalid(
+                        Some(&self.path),
+                        "invalid index candidate; run index rebuild",
+                    ));
+                }
+            };
+            if !companion.template_folders.contains(&data.folder) {
+                notes.push(IndexedNote {
+                    path: path.clone(),
+                    digest,
+                    kind: NoteKind::Active,
+                    folder_path: Some(companion.folder_path(&data.folder)),
+                    data: *data,
+                });
+            }
+        }
+        notes.sort_unstable_by(|a, b| a.data.id.cmp(&b.data.id));
+        Ok(notes)
     }
 
     pub fn matches(&self, phrase: &str) -> Result<HashSet<PathBuf>, Error> {

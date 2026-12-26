@@ -1,6 +1,6 @@
 # Session ledger
 
-Tasks **00–37** are complete on local master through `fbb08f3`. **Release on hold.** The [acceptance review](docs/RELEASE-REVIEW.md) found three failed and three unverified decisions. [R01](sessions/R01.md) is integrated through `bfad460`. [R02](sessions/R02.md) verified title collision recovery and is integrated into local master. Next is [R03](tasks/R03.md). Follow the [repair plan](sessions/release-plan.md) through R06. Task 38 waits for first-release acceptance. The F-series remains optional.
+Tasks **00–37** are complete on local master through `fbb08f3`. **Release on hold.** The [acceptance review](docs/RELEASE-REVIEW.md) found three failed and three unverified decisions. [R01](sessions/R01.md) is integrated through `bfad460`. [R02](sessions/R02.md) verified title collision recovery and is integrated into local master. [R03](sessions/R03.md) met the [warm 10k targets](docs/QUALITY.md#r03--search-and-switch-latency). Its verified changes await owner-approved local integration on `task/R03`. Next is [R04](tasks/R04.md) after integration. Follow the [repair plan](sessions/release-plan.md) through R06. Task 38 waits for first-release acceptance. The F-series remains optional.
 
 The [preview distribution build](sessions/dist.md) is done. Run [`./build.sh`](docs/INSTALL.md#build-a-preview-to-share) to rebuild the archive.
 
@@ -52,8 +52,8 @@ Suggested states include **ready**, **queued**, **in progress**, **awaiting owne
 | [37 · First release acceptance review](tasks/37.md) | Release | GPT-6.3 Astra | Medium | done | [Release review · HOLD](docs/RELEASE-REVIEW.md) · [Handoff](sessions/37.md) |
 | [R01 · Repair references after permanent deletion](tasks/R01.md) | Release repair | GPT-6.3 Astra | Extra high | done | [W2, repair checks and handoff](sessions/R01.md) · [Repair guide](docs/BUILD.md#repair-a-reference-after-purge) |
 | [R02 · Resolve title collisions without losing input](tasks/R02.md) | Release repair | GPT-6.2 Sol | Extra high | done | [W3, W4 and collision checks](sessions/R02.md) · [Collision guide](docs/BUILD.md#resolve-a-title-collision) |
-| [R03 · Reduce search and switch latency](tasks/R03.md) | Release repair | GPT-6.3 Astra | Extra high | ready | — |
-| [R04 · Show progress and cancel long operations](tasks/R04.md) | Release repair | GPT-6.3 Astra | Extra high | queued | — |
+| [R03 · Reduce search and switch latency](tasks/R03.md) | Release repair | GPT-6.3 Astra | Extra high | done | [W3, W12 and handoff](sessions/R03.md) · [Timings and profile](docs/QUALITY.md#r03--search-and-switch-latency) |
+| [R04 · Show progress and cancel long operations](tasks/R04.md) | Release repair | GPT-6.3 Astra | Extra high | ready | — |
 | [R05 · Verify Linux desktop and accessibility](tasks/R05.md) | Release repair | GPT-6.2 Sol | Extra high | queued | — |
 | [R06 · Recheck first release acceptance](tasks/R06.md) | Release repair | GPT-6.3 Astra | Extra high | queued | — |
 | [38 · Smart-folder shortcuts](tasks/38.md) | Follow-up | GPT-6.2 Sol | Extra high | queued | — |
